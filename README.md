@@ -1,11 +1,29 @@
-<div align="center">
+# Apex GT Circuito
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Proyecto web del circuito Apex GT, actualizado en octubre de 2026.
 
-  <h1>Built with AI Studio</h2>
+## Contenido
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- `src/`: código fuente de la aplicación.
+- `public/`: recursos públicos y multimedia.
+- `dist/`: compilación distribuible.
+- `package.json`: configuración y scripts del proyecto.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Ejecución local
 
-</div>
+Instala las dependencias y ejecuta el servidor de desarrollo:
+
+```bash
+npm install
+npm run dev
+```
+
+Para generar una compilación de producción:
+
+```bash
+npm run build
+```
+
+## Nota
+
+Los archivos multimedia y modelos incluidos pertenecen al material entregado con este proyecto. Revisa sus licencias antes de redistribuirlos fuera de este repositorio.
