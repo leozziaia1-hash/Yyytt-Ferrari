@@ -35,21 +35,21 @@ export interface WingCarryTransform {
   rightEndplateGripLocal: Vec3;
 }
 
-export const FRONT_WING_MOUNT_FWD = 2.14;
-export const REAR_DRS_MOUNT_FWD = -1.86;
-export const REAR_DRS_MOUNT_Y = 0.88;
+export const FRONT_WING_MOUNT_FWD = 2.60;
+export const REAR_DRS_MOUNT_FWD = -2.32;
+export const REAR_DRS_MOUNT_Y = .955;
 
 export const JACK_DIMENSIONS = {
   pivotY: 0.14,
-  pivotZ: 0.42,
+  pivotZ: 1.0,
   leverLength: 0.92,
-  /** Lever rests upright-angled (+0.34 rad from vertical toward mechanic) and pulls down/back to 1.02 rad */
+  /** Lever rests upright-angled (+0.34 rad from vertical toward mechanic) and pulls down/back to 0.88 rad */
   restLeverBackRad: 0.34,
-  liftLeverBackRad: 1.02,
+  liftLeverBackRad: 0.88,
   handleHalfWidth: 0.20,
   /** Low-profile carbon cradle slides cleanly under the front wing spoon (bottom 0.047m) */
   cradleBaseY: 0.026,
-  cradleMaxLiftY: 0.215,
+  cradleMaxLiftY: 0.20,
 } as const;
 
 function clamp01(t: number): number {
@@ -128,9 +128,9 @@ export function computeDrsCalibrationTargetLocal(
   const sweep = Math.sin(timeSec * 8.5);
   const pulse = Math.cos(timeSec * 14.0);
   return {
-    fwd: -1.84 + sweep * 0.06,
+    fwd: REAR_DRS_MOUNT_FWD + sweep * 0.06,
     latL: 0.56 + pulse * 0.05,
-    y: carElevatedY + 0.88 + sweep * 0.03,
+    y: carElevatedY + REAR_DRS_MOUNT_Y + sweep * 0.03,
   };
 }
 
@@ -230,17 +230,17 @@ export interface FrontWingSwapPhase {
  *   4. Carry new wing around ahead of front_jack to nose center, align with stubs, slide back & lock (0.56..0.88)
  *   5. Step clear with hands released (0.88..1.00)
  *
- * Poses are relative to the wing's true centroid at `FRONT_WING_MOUNT_FWD (2.14m)` so `yawY` rotates
- * the wing cleanly in place with zero 2.14m pendulum swing into front jack or tyre crew.
+ * Poses are relative to the wing's true centroid at `FRONT_WING_MOUNT_FWD (2.60m)` so `yawY` rotates
+ * the wing cleanly in place with zero 2.60m pendulum swing into front jack or tyre crew.
  */
 export function computeFrontWingSwapPhase(swapT: number): FrontWingSwapPhase {
   const t = clamp01(swapT);
 
-  // Wing endplate bottoms sit at local y=+0.03m, so y=-0.215 relative to carElevatedY=0.20 puts wing flat on tarmac (y=+0.015m)
-  // World fwd = 2.14 + 1.38 = 3.52m, latL = ±2.85m: safely >= 0.85m clear of front_jack (3.48, 0), tyre_off (2.04, ±2.02), and lollipop (5.55, 2.30)
-  const oldPark: PartLocalPose = { fwd: 1.38, latL: 2.85, y: -0.215, pitchX: 0, yawY: 0.18 };
-  const newPark: PartLocalPose = { fwd: 1.38, latL: -2.85, y: -0.215, pitchX: 0, yawY: -0.18 };
-  // Axial pull forward of +0.48m puts wing centroid at 2.62m — safely 0.86m behind front jack operator at 3.48m
+  // The lifted Ferrari sits 20 cm above the apron. Lower the two props
+  // until the leading edges rest on the ground, clear of the front jack.
+  const oldPark: PartLocalPose = { fwd: 1.18, latL: 2.85, y: -.276, pitchX: 0, yawY: 0.18 };
+  const newPark: PartLocalPose = { fwd: 1.18, latL: -2.85, y: -.276, pitchX: 0, yawY: -0.18 };
+  // Pull straight along the pins before carrying the nose sideways.
   const pullOut: PartLocalPose = { fwd: 0.48, latL: 0, y: 0.08, pitchX: -0.04, yawY: 0 };
   const mountRoot: PartLocalPose = { fwd: 0, latL: 0, y: 0, pitchX: 0, yawY: 0 };
 
@@ -425,6 +425,15 @@ export function computeFrontWingSwapPhase(swapT: number): FrontWingSwapPhase {
   };
 }
 
+// Move each mechanic inward only while handling a severed half-wing.
+// Even when both sides are missing, the pair stays 0.91 m apart.
+export function noseGripShift(swapT: number, missing: boolean): number {
+  if (!missing) return 0;
+  const stepIn = quintic01((swapT - .09) / .11);
+  const stepOut = quintic01((swapT - .44) / .10);
+  return .88 * stepIn * (1 - stepOut);
+}
+
 export type FrontJackServiceStage =
   | 'hold'
   | 'step_aside'
@@ -536,24 +545,30 @@ export interface RearDrsSwapPhase {
  */
 export function computeRearDrsSwapPhase(swapT: number): RearDrsSwapPhase {
   const t = clamp01(swapT);
-  const root: PartLocalPose = { fwd: 0, latL: 0, y: 0, pitchX: 0.12, yawY: 0 };
-  const removed: PartLocalPose = { fwd: -0.58, latL: 0.72, y: -0.14, pitchX: -0.25, yawY: -0.45 };
-  const staging: PartLocalPose = { fwd: -0.52, latL: 0.68, y: 0.18, pitchX: 0.22, yawY: 0.35 };
-
-  const lerpPose = (a: PartLocalPose, b: PartLocalPose, u: number): PartLocalPose => ({
-    fwd: a.fwd + (b.fwd - a.fwd) * u,
-    latL: a.latL + (b.latL - a.latL) * u,
-    y: a.y + (b.y - a.y) * u,
-    pitchX: a.pitchX + (b.pitchX - a.pitchX) * u,
-    yawY: a.yawY + (b.yawY - a.yawY) * u,
-  });
+  const root: PartLocalPose = { fwd: 0, latL: 0, y: 0, pitchX: 0, yawY: 0 };
+  // The full assemblies are wider than a loose flap. Keep both in view in
+  // separate bays behind the jack, lifting clear of the pins before turning.
+  const removed: PartLocalPose = { fwd: -1.78, latL: 1.28, y: -.58, pitchX: 0, yawY: 0 };
+  const staging: PartLocalPose = { fwd: -1.78, latL: 2.71, y: -.58, pitchX: 0, yawY: 0 };
+  const carry = (u: number, bay: PartLocalPose): PartLocalPose => {
+    const lift = quintic01(u / .24);
+    const turn = quintic01((u - .10) / .64);
+    const lower = quintic01((u - .69) / .31);
+    return {
+      fwd: bay.fwd * turn,
+      latL: .93 * quintic01((u - .08) / .38) + (bay.latL - .93) * quintic01((u - .59) / .36),
+      y: .22 * lift + (bay.y - .22) * lower,
+      pitchX: -.085 * Math.sin(Math.PI * u),
+      yawY: -.29 * Math.sin(Math.PI * u),
+    };
+  };
 
   if (t < 0.14) {
     return {
       stage: 'approach',
       carDrsAttached: true,
-      showDamagedFlap: false,
-      showNewFlap: false,
+      showDamagedFlap: t >= .26,
+      showNewFlap: t < .74,
       damagedFlapOffset: { ...root },
       newFlapOffset: { ...staging },
       enterBlend: quintic01(t / 0.14),
@@ -564,8 +579,8 @@ export function computeRearDrsSwapPhase(swapT: number): RearDrsSwapPhase {
     return {
       stage: 'unbolt',
       carDrsAttached: true,
-      showDamagedFlap: false,
-      showNewFlap: false,
+      showDamagedFlap: t >= .26,
+      showNewFlap: t < .74,
       damagedFlapOffset: { ...root },
       newFlapOffset: { ...staging },
       enterBlend: 1,
@@ -573,14 +588,12 @@ export function computeRearDrsSwapPhase(swapT: number): RearDrsSwapPhase {
     };
   }
   if (t < 0.48) {
-    const u = quintic01((t - 0.26) / 0.22);
-    const pose = lerpPose(root, removed, u);
-    pose.y += Math.sin(u * Math.PI) * 0.16;
+    const pose = carry((t - .26) / .22, removed);
     return {
       stage: 'pull_old',
       carDrsAttached: false,
       showDamagedFlap: true,
-      showNewFlap: false,
+      showNewFlap: t < .74,
       damagedFlapOffset: pose,
       newFlapOffset: { ...staging },
       enterBlend: 1,
@@ -588,13 +601,11 @@ export function computeRearDrsSwapPhase(swapT: number): RearDrsSwapPhase {
     };
   }
   if (t < 0.74) {
-    const u = quintic01((t - 0.48) / 0.26);
-    const pose = lerpPose(staging, root, u);
-    pose.y += Math.sin(u * Math.PI) * 0.12;
+    const pose = carry((.74 - t) / .26, staging);
     return {
       stage: 'slot_new',
       carDrsAttached: false,
-      showDamagedFlap: false,
+      showDamagedFlap: t >= .26,
       showNewFlap: true,
       damagedFlapOffset: { ...removed },
       newFlapOffset: pose,
@@ -606,8 +617,8 @@ export function computeRearDrsSwapPhase(swapT: number): RearDrsSwapPhase {
     return {
       stage: 'calibrate',
       carDrsAttached: true,
-      showDamagedFlap: false,
-      showNewFlap: false,
+      showDamagedFlap: t >= .26,
+      showNewFlap: t < .74,
       damagedFlapOffset: { ...removed },
       newFlapOffset: { ...root },
       enterBlend: 1,
@@ -617,11 +628,52 @@ export function computeRearDrsSwapPhase(swapT: number): RearDrsSwapPhase {
   return {
     stage: 'clear',
     carDrsAttached: true,
-    showDamagedFlap: false,
-    showNewFlap: false,
+    showDamagedFlap: t >= .26,
+    showNewFlap: t < .74,
     damagedFlapOffset: { ...removed },
     newFlapOffset: { ...root },
     enterBlend: 1,
     exitBlend: quintic01((t - 0.88) / 0.12),
   };
+}
+
+// The rear specialist steps outboard while the assembly passes the jack,
+// turns toward the two bays and reverses the path with the replacement.
+export function rearCarrierStep(t: number): number {
+  return quintic01((t - .26) / .127) * (1 - quintic01((t - .595) / .145));
+}
+
+export function drsCalibrationStroke(serviceT: number): number {
+  const phase = clamp01((serviceT / .94 - .74) / .14);
+  return phase > 0 && phase < 1 ? Math.sin(Math.PI * phase) ** 2 : 0;
+}
+
+// Spread the crews by a few hundredths of a second. All four finish before
+// the scheduled jack drop, including a last-minute, unannounced stop.
+const CORNER_DELAY_SECONDS = [0.042, 0, 0.093, 0.066];
+export function wheelServiceClock(time: number, duration: number, corner: number): number {
+  const lag = CORNER_DELAY_SECONDS[corner];
+  return clamp01((time - lag) / Math.max(.1, duration - lag));
+}
+
+export function gunPhase(clock: number, prepared: boolean): 'loosen' | 'torque' | 'idle' {
+  if (prepared) {
+    if (clock >= .08 && clock < .20) return 'loosen';
+    if (clock >= .79 && clock < .88) return 'torque';
+  } else {
+    if (clock >= .63 && clock < .66) return 'loosen';
+    if (clock >= .92 && clock < .96) return 'torque';
+  }
+  return 'idle';
+}
+
+export function wheelCarrierPhase(clock: number, prepared: boolean) {
+  const arrive = prepared ? .19 : .63;
+  const pickup = prepared ? .34 : .82;
+  const seat = prepared ? .70 : .915;
+  const enter = quintic01((clock - arrive) / (pickup - arrive));
+  const carry = quintic01((clock - pickup) / (seat - pickup));
+  const release = quintic01((clock - seat) / (prepared ? .10 : .045));
+  const exit = quintic01((clock - seat) / (1 - seat));
+  return { enter, carry, release, exit };
 }

@@ -36,9 +36,9 @@ describe('PitBoxLayoutMath — Unified Car-Local Frame & Anti-Clipping', () => {
     const sg = buildPitBoxFrame({ x: 704.71, y: 0, z: -110.65 }, -2.996);
     const sgFL = computeCrewSlotWorld(sg, 'tyre_tech_fl');
     const sgFR = computeCrewSlotWorld(sg, 'tyre_tech_fr');
-    // Wheel 0 (FL) in CarModel is local (-0.92, 0.33, +1.35)
-    const sgWheelFLWorld = localToWorld(sg, 1.35, 0.92, 0.33);
-    const sgWheelFRWorld = localToWorld(sg, 1.35, -0.92, 0.33);
+    // Wheel 0 (FL) in CarModel is local (-0.845, 0.357, +1.80)
+    const sgWheelFLWorld = localToWorld(sg, 1.80, 0.845, 0.357);
+    const sgWheelFRWorld = localToWorld(sg, 1.80, -0.845, 0.357);
     assert.ok(
       dist2D(sgFL.servicePos, sgWheelFLWorld) < dist2D(sgFL.servicePos, sgWheelFRWorld),
       'Singapore FL tech must stand beside FL wheel, not mirrored FR wheel'

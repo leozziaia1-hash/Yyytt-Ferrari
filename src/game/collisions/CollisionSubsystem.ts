@@ -13,6 +13,8 @@ import {
   BARRIER_MATERIAL_PROPS,
   BarrierMaterialType,
   CAR_COLLIDER_ZONES,
+  FERRARI_ZONES,
+  isZonePresent,
   ImpactZoneId,
   classifyBarrierMaterial,
   computeRigidBodyImpulse,
@@ -46,13 +48,13 @@ export class CollisionSubsystem {
   public currentScrapeIntensity: number = 0;
   public currentScrapeMaterial: BarrierMaterialType = 'concrete_armco';
 
-  // Zero-GC scratch buffers for 10-zone car collider evaluations
+  // Zero-GC scratch buffers for car collider evaluations
   private readonly _zoneWorldA: { x: number; z: number }[] = Array.from(
-    { length: CAR_COLLIDER_ZONES.length },
+    { length: Math.max(CAR_COLLIDER_ZONES.length, FERRARI_ZONES.length) },
     () => ({ x: 0, z: 0 })
   );
   private readonly _zoneWorldB: { x: number; z: number }[] = Array.from(
-    { length: CAR_COLLIDER_ZONES.length },
+    { length: Math.max(CAR_COLLIDER_ZONES.length, FERRARI_ZONES.length) },
     () => ({ x: 0, z: 0 })
   );
   private readonly _pairImpulse = createEmptyImpulseResult();
@@ -171,8 +173,10 @@ export class CollisionSubsystem {
     particles: ParticleSystem,
     audio: EngineSound,
     onAddTrauma: (amount: number) => void,
-    wallScuffs?: WallScuffSystem
+    wallScuffs?: WallScuffSystem,
+    carModel?: CarModel
   ): void {
+    const zones = carModel?.ferrari && !carModel.isCustomModel ? FERRARI_ZONES : CAR_COLLIDER_ZONES;
     const carX = physics.position.x;
     const carZ = physics.position.z;
     const yaw = physics.yaw;
@@ -186,10 +190,10 @@ export class CollisionSubsystem {
       cosY * speed - sinY * physics.lateralSpeed
     );
 
-    // Precompute all 10 world-space F1 collider zones (Zero-GC)
-    const zoneCount = CAR_COLLIDER_ZONES.length;
+    // Precompute all world-space F1 collider zones (Zero-GC)
+    const zoneCount = zones.length;
     for (let z = 0; z < zoneCount; z++) {
-      const zone = CAR_COLLIDER_ZONES[z];
+      const zone = zones[z];
       localToWorldXZ(carX, carZ, sinY, cosY, zone.localFwd, zone.localRight, this._zoneWorldA[z]);
     }
 
@@ -219,7 +223,7 @@ export class CollisionSubsystem {
         const lengthSq = obs.lengthSq ?? (dx * dx + dz * dz);
         const wallThick = 0.5;
 
-        // Evaluate all 10 F1 zones against this wall segment and pick the deepest penetration
+        // Evaluate all F1 zones against this wall segment and pick the deepest penetration
         let bestPen = 0;
         let bestZoneIdx = -1;
         let bestClosestX = 0;
@@ -228,8 +232,9 @@ export class CollisionSubsystem {
         let bestNormalZ = 0;
 
         for (let z = 0; z < zoneCount; z++) {
+          if (!isZonePresent(zones[z].id, physics.damage)) continue;
           const zp = this._zoneWorldA[z];
-          const minDistance = CAR_COLLIDER_ZONES[z].radius + wallThick;
+          const minDistance = zones[z].radius + wallThick;
 
           let t = ((zp.x - x1) * dx + (zp.z - z1) * dz) / (lengthSq || 1);
           t = Math.max(0, Math.min(1, t));
@@ -255,7 +260,7 @@ export class CollisionSubsystem {
         }
 
         if (bestZoneIdx >= 0) {
-          const zone = CAR_COLLIDER_ZONES[bestZoneIdx];
+          const zone = zones[bestZoneIdx];
           const contact = this._zoneWorldA[bestZoneIdx];
           const rX = contact.x - physics.position.x;
           const rZ = contact.z - physics.position.z;
@@ -349,8 +354,9 @@ export class CollisionSubsystem {
         let bestNormalZ = 0;
 
         for (let z = 0; z < zoneCount; z++) {
+          if (!isZonePresent(zones[z].id, physics.damage)) continue;
           const zp = this._zoneWorldA[z];
-          const minDistance = CAR_COLLIDER_ZONES[z].radius + obs.radius;
+          const minDistance = zones[z].radius + obs.radius;
           const dx = zp.x - obs.x;
           const dz = zp.z - obs.z;
           const distSq = dx * dx + dz * dz;
@@ -368,7 +374,7 @@ export class CollisionSubsystem {
         }
 
         if (bestZoneIdx >= 0) {
-          const zone = CAR_COLLIDER_ZONES[bestZoneIdx];
+          const zone = zones[bestZoneIdx];
           const contact = this._zoneWorldA[bestZoneIdx];
           const rX = contact.x - physics.position.x;
           const rZ = contact.z - physics.position.z;
@@ -599,7 +605,7 @@ export class CollisionSubsystem {
       rivalSlot.isInPit = isVehicleInPit ? isVehicleInPit(rivalSlot) : false;
     }
 
-    const zoneCount = CAR_COLLIDER_ZONES.length;
+    const playerZones = playerCarModel.ferrari && !playerCarModel.isCustomModel ? FERRARI_ZONES : CAR_COLLIDER_ZONES;
     const carbonProps = BARRIER_MATERIAL_PROPS.carbon_f1;
 
     for (let i = 0; i < carCount; i++) {
@@ -619,9 +625,14 @@ export class CollisionSubsystem {
         const sinB = Math.sin(carB.physics.yaw);
         const cosB = Math.cos(carB.physics.yaw);
 
-        for (let z = 0; z < zoneCount; z++) {
-          const zd = CAR_COLLIDER_ZONES[z];
+        const zonesA = carA.isPlayer ? playerZones : CAR_COLLIDER_ZONES;
+        const zonesB = carB.isPlayer ? playerZones : CAR_COLLIDER_ZONES;
+        for (let z = 0; z < zonesA.length; z++) {
+          const zd = zonesA[z];
           localToWorldXZ(carA.physics.position.x, carA.physics.position.z, sinA, cosA, zd.localFwd, zd.localRight, this._zoneWorldA[z]);
+        }
+        for (let z = 0; z < zonesB.length; z++) {
+          const zd = zonesB[z];
           localToWorldXZ(carB.physics.position.x, carB.physics.position.z, sinB, cosB, zd.localFwd, zd.localRight, this._zoneWorldB[z]);
         }
 
@@ -630,12 +641,14 @@ export class CollisionSubsystem {
         let bestZoneAIdx = -1;
         let bestZoneBIdx = -1;
 
-        for (let za = 0; za < zoneCount; za++) {
+        for (let za = 0; za < zonesA.length; za++) {
+          if (!isZonePresent(zonesA[za].id, carA.physics.damage)) continue;
           const pA = this._zoneWorldA[za];
-          const rA = CAR_COLLIDER_ZONES[za].radius;
-          for (let zb = 0; zb < zoneCount; zb++) {
+          const rA = zonesA[za].radius;
+          for (let zb = 0; zb < zonesB.length; zb++) {
+            if (!isZonePresent(zonesB[zb].id, carB.physics.damage)) continue;
             const pB = this._zoneWorldB[zb];
-            const minD = rA + CAR_COLLIDER_ZONES[zb].radius;
+            const minD = rA + zonesB[zb].radius;
             const pdx = pA.x - pB.x;
             const pdz = pA.z - pB.z;
             const pdistSq = pdx * pdx + pdz * pdz;
@@ -655,8 +668,8 @@ export class CollisionSubsystem {
         if (maxPen > 0 && bestZoneAIdx >= 0 && bestZoneBIdx >= 0) {
           const pA = this._zoneWorldA[bestZoneAIdx];
           const pB = this._zoneWorldB[bestZoneBIdx];
-          const zoneA = CAR_COLLIDER_ZONES[bestZoneAIdx];
-          const zoneB = CAR_COLLIDER_ZONES[bestZoneBIdx];
+          const zoneA = zonesA[bestZoneAIdx];
+          const zoneB = zonesB[bestZoneBIdx];
 
           const normalX = (pA.x - pB.x) / bestDist;
           const normalZ = (pA.z - pB.z) / bestDist;

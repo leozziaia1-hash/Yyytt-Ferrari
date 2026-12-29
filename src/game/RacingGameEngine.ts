@@ -233,7 +233,7 @@ export class RacingGameEngine {
     },
     cameraMode: 'chase',
     cameraDistance: 'medium',
-    carName: 'F1 Turbo GP',
+    carName: 'Ferrari · 16',
     isCustomCar: false,
     crewName: 'Pit Crew Apex Scuderia',
     isCustomCrew: false,
@@ -330,7 +330,7 @@ export class RacingGameEngine {
     this.raceLoopManager.playerInDrsZone = val;
   }
 
-  constructor(container: HTMLElement, initialCircuitId: CircuitId = 'square_apex') {
+  constructor(container: HTMLElement, initialCircuitId: CircuitId = 'square_apex', ferrariScene?: THREE.Group) {
     this.container = container;
     this.activeCircuit = getCircuit(initialCircuitId);
 
@@ -392,13 +392,14 @@ export class RacingGameEngine {
     this.audio = new EngineSound();
     const pPose = this.activeCircuit.gridSlots.player;
     this.physics = new VehiclePhysics(pPose.x, pPose.z, pPose.yaw);
-    this.carModel = new CarModel();
+    this.carModel = new CarModel(undefined, false, ferrariScene);
+    if (ferrariScene) this.physics.rollingRadius = .357;
     this.track = this.activeCircuit.createTrackBuilder();
     this.particles = new ParticleSystem();
     this.heatHaze = new HeatHazeEffect();
     this.speedEffect = new SpeedPostEffect(this.camera);
     this.cinematicOptics = new CinematicPostEffect(this.camera);
-    this.pitStop = new PitStopManager();
+    this.pitStop = new PitStopManager(this.carModel);
     this.careerRaceManager = new CareerRaceManager(this.scene);
     this.careerRaceManager.setCircuit(this.activeCircuit);
 
@@ -890,7 +891,8 @@ export class RacingGameEngine {
         this.particles,
         this.audio,
         (trauma) => this.cameraSystem.addTrauma(trauma),
-        this.wallScuffs
+        this.wallScuffs,
+        this.carModel
       );
       this.collisionSubsystem.checkDynamicPropCollisions(
         this.physics,

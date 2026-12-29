@@ -1,29 +1,12 @@
 /**
- * PitStopManager.ts - Ultra-Realistic Professional F1 / WEC 3D Pit Stop System
- * 
- * Hyper-Realistic Features:
- * 1. Full 14-Member Coordinated F1 Crew:
- *    - 4 Dedicated Wheel Gunners with Analytical Two-Bone IK and Paoli DP 6000 pneumatic impact wrenches.
- *    - 4 Tyre-Off Mechanics who physically dismount and carry away the used, worn race slicks.
- *    - 4 Tyre-On Mechanics who lift brand new Pirelli soft slicks from thermal stands and slide them flush onto the spindle.
- *    - Front & Rear Quick-Release Trolley Jack Operators with mechanical lever kinematics.
- *    - Front Wing Aero Tech & Radiator Cooling Specialist.
- *    - Chief Pit Controller (Lollipop Marshal) with animated digital Red/Green signal.
- * 2. True Mechanical 4-Wheel Physical Exchange:
- *    - Old worn tires detach physically from the spindle, exposing the bare ventilated carbon ceramic discs & Brembo calipers!
- *    - Dismounted tires are pulled outward into the hands of the Tyre-Off crew.
- *    - Brand new, glossy Pirelli P-Zero soft slicks arc gracefully in 3D Bézier trajectories from their tire blankets onto the axle hubs!
- *    - Monolug centerlock nuts tightened with 3000 Nm high-torque rattle, golden friction sparks, and nitrogen exhaust bursts.
- * 3. Gravity Freefall & Suspension Slam Dynamics:
- *    - Hydraulic jacks dump pressure: 1180 kg prototype drops under gravitational acceleration.
- *    - Hard suspension bump & damped dual-cycle rebound squat upon tarmac contact.
- *    - Heavy mechanical chassis thud audio and camera shock.
- * 4. Realistic F1 Team Radio & Digital Pit Gantry Timing Screen.
+ * Pit crew, tools and removable assemblies. The tyre crews use independent
+ * clocks. The two aero teams share the extended repair window.
  */
-
 import * as THREE from 'three';
+import { animateStandby, CrewMotion } from './CrewMotion';
 import { EngineSound } from '../audio/EngineSound';
 import { CarModel } from '../models/CarModel';
+import { setFerrariCompound } from '../models/Ferrari';
 import { ParticleSystem } from '../particles/ParticleSystem';
 import { VehiclePhysics, CarInputs } from '../physics/VehiclePhysics';
 import { CrewModelImporter } from '../loaders/CrewModelImporter';
@@ -47,7 +30,6 @@ import {
   localToWorld,
   REAR_WHEEL_RADIUS_M,
   REAR_WHEEL_WIDTH_M,
-  solveAnalyticalTwoBoneArm,
   SPARE_WHEEL_LOCAL,
   type PitBoxFrame,
   type PitEntryGateEvaluation,
@@ -59,6 +41,12 @@ import {
   computeFrontJackWingClearancePhase,
   computeFrontWingSwapPhase,
   computeJackKinematics,
+  noseGripShift,
+  rearCarrierStep,
+  drsCalibrationStroke,
+  wheelCarrierPhase,
+  wheelServiceClock,
+  gunPhase,
   computePitStopTiming,
   computeRearDrsSwapPhase,
   FRONT_WING_MOUNT_FWD,
@@ -71,25 +59,19 @@ export type PitStopPhase = 'none' | 'entry_autopilot' | 'docking' | 'jacks_up' |
 
 export interface ArmIKJoints {
   shoulder: THREE.Group;
-  upperArm: THREE.Mesh;
   elbow: THREE.Group;
-  forearm: THREE.Mesh;
   hand: THREE.Group;
   l1: number;
   l2: number;
   isRight: boolean;
-  restUpperDir: THREE.Vector3;
-  restForeDir: THREE.Vector3;
-  restUpperBasisInv: THREE.Quaternion;
+  target: THREE.Vector3;
+  tracking: boolean;
 }
 
 export interface LegJoints {
   hip: THREE.Group;
-  thigh: THREE.Mesh;
   knee: THREE.Group;
-  shin: THREE.Mesh;
   ankle: THREE.Group;
-  boot: THREE.Mesh;
   l1: number;
   l2: number;
   isRight: boolean;
@@ -100,6 +82,7 @@ export type CrewRoleType =
   | 'rear_jack'
   | 'tyre_tech_fl' | 'tyre_tech_fr' | 'tyre_tech_rl' | 'tyre_tech_rr'
   | 'tyre_off_fl' | 'tyre_off_fr' | 'tyre_off_rl' | 'tyre_off_rr'
+  | 'tyre_on_fl' | 'tyre_on_fr' | 'tyre_on_rl' | 'tyre_on_rr'
   | 'side_stab_l' | 'side_stab_r'
   | 'aero_front' | 'aero_front_r'
   | 'aero_rear'
@@ -127,7 +110,8 @@ export interface PitCrewMember {
   wheelIndex?: number;
   balancerCable?: THREE.Line;
   balancerHarness?: THREE.Group;
-  rig?: BuiltMechanicRig;
+  rig: BuiltMechanicRig;
+  motion: CrewMotion;
   pelvisBaseY: number;
 }
 
@@ -184,6 +168,7 @@ export interface RivalMechanicActor {
   built: ReturnType<typeof HumanCrewMeshBuilder.buildPhotorealisticMechanic>;
   isCrouched: boolean;
   hasGun: boolean;
+  motion: CrewMotion;
 
   // Pristine rest transform for exact 4s restoration
   restPos: THREE.Vector3;
@@ -210,7 +195,8 @@ export class PitStopManager {
   public rivalMechanics: RivalMechanicActor[] = [];
   private crewMembers: PitCrewMember[] = [];
   private crewByRole: Map<string, PitCrewMember> = new Map();
-  private staticStandbyCrewGroup: THREE.Group | null = null;
+  private crewTime = 0;
+  private returningToBay = false;
 
   // Zero-Allocation Reusable Static Scratch Variables
   private static readonly _sSpindlePos = new THREE.Vector3();
@@ -288,6 +274,35 @@ export class PitStopManager {
   private spareShadows: THREE.Mesh[] = [];        // Ambient occlusion contact shadow blobs
   private dismountedShadows: THREE.Mesh[] = [];   // Used wheel contact shadow blobs
   private contactShadowTex!: THREE.CanvasTexture;
+  private crewShadows!: THREE.InstancedMesh;
+  private readonly shadowTransform = new THREE.Object3D();
+
+  // Two tight sole contacts and a wider pool under the torso share one draw.
+  private updateCrewShadows(): void {
+    const mesh = this.crewShadows, transform = this.shadowTransform;
+    let index = 0;
+    const project = (group: THREE.Group, rig: BuiltMechanicRig) => {
+      transform.rotation.y = group.rotation.y;
+      transform.scale.set(.98,1,1.08);
+      transform.position.copy(group.position);
+      transform.position.y = .007;
+      transform.updateMatrix();
+      mesh.setMatrixAt(index++, transform.matrix);
+      for (const leg of [rig.leftLeg, rig.rightLeg]) {
+        leg.ankle.getWorldPosition(transform.position);
+        const strength = THREE.MathUtils.clamp(1.38 - transform.position.y*4.5, .45, 1);
+        transform.scale.set(.44*strength,1,.65*strength);
+        transform.translateZ(.062);
+        transform.position.y = .011;
+        transform.updateMatrix();
+        mesh.setMatrixAt(index++, transform.matrix);
+      }
+    };
+    if (!this.isCustomCrew) for (const m of this.crewMembers) project(m.group, m.rig);
+    for (const m of this.rivalMechanics) if(!m.isAirborne) project(m.group, m.built);
+    mesh.count = index;
+    mesh.instanceMatrix.needsUpdate = true;
+  }
   private freshPzeroStripeMat!: THREE.MeshStandardMaterial;
   private dismountedPzeroStripeMat!: THREE.MeshStandardMaterial;
 
@@ -317,7 +332,7 @@ export class PitStopManager {
   private drsToolMesh?: THREE.Object3D;
   private spareFrontWingLeftGrip?: THREE.Object3D;
   private spareFrontWingRightGrip?: THREE.Object3D;
-  private lastDrsSparkTime = 0;
+  private lastDrsPulseTime = 0;
 
   // Pit Box Geometry (Centered at x = 0, z = -110.5)
   public readonly pitCenter = new THREE.Vector3(0, 0.35, -110.5);
@@ -349,6 +364,8 @@ export class PitStopManager {
     coolantLeak: 0,
     oilLeak: 0,
     endplateRightDetached: false,
+    mainLeftMissing: false,
+    mainRightMissing: false,
   };
   public pitNeedsFrontWingSwap = false;
   public pitNeedsRearWingRepair = false;
@@ -370,9 +387,7 @@ export class PitStopManager {
   private damagedWingLiveryMats: THREE.MeshStandardMaterial[] = [];
   private damagedWingEndplateR?: THREE.Mesh;
   private pendingCameraTrauma = 0;
-  private gunBurstWheelCursor = 0;
-  private sparkWheelCursor = 0;
-  private unsubscribeRigHydrated?: () => void;
+
 
   // F1 Team Radio & TV Broadcast Metadata
   public radioMessage: string | null = null;
@@ -407,33 +422,9 @@ export class PitStopManager {
   public greenLightAlertTimer = 0;
 
   // Audio & effects single-shot triggers
-  private lastGunSoundTime = 0;
-  private lastSparkTime = 0;
-  private lastAirBurstTime = 0;
   private hasTriggeredJackUpSound = false;
   private hasTriggeredJackDownSound = false;
 
-  // Pre-allocated static scratchpads for Zero-Allocation IK and servicing loops (0 bytes GC churn!)
-  private static readonly _ikShoulderWorld = new THREE.Vector3();
-  private static readonly _ikToTarget = new THREE.Vector3();
-  private static readonly _ikTargetDir = new THREE.Vector3();
-  private static readonly _ikTorsoRight = new THREE.Vector3();
-  private static readonly _ikTorsoFwd = new THREE.Vector3();
-  private static readonly _ikTorsoUp = new THREE.Vector3();
-  private static readonly _ikPole = new THREE.Vector3();
-  private static readonly _ikLimbNormal = new THREE.Vector3();
-  private static readonly _ikBendAxis = new THREE.Vector3();
-  private static readonly _ikUpperArmDirWorld = new THREE.Vector3();
-  private static readonly _ikParentWorldQuat = new THREE.Quaternion();
-  private static readonly _ikInvParentQuat = new THREE.Quaternion();
-  private static readonly _ikLocalUpperArmDir = new THREE.Vector3();
-  private static readonly _ikQAim = new THREE.Quaternion();
-  private static readonly _ikBasisMat = new THREE.Matrix4();
-  private static readonly _ikXAxis = new THREE.Vector3();
-  private static readonly _ikYAxis = new THREE.Vector3();
-  private static readonly _ikZAxis = new THREE.Vector3();
-  private static readonly _ikShoulderWorldQuat = new THREE.Quaternion();
-  private static readonly _ikLocalForeDir = new THREE.Vector3();
   private static readonly _toolParentQuat = new THREE.Quaternion();
   private static readonly _toolParentInvQuat = new THREE.Quaternion();
   private static readonly _toolLocalPos = new THREE.Vector3();
@@ -484,7 +475,13 @@ export class PitStopManager {
   public activeCircuitId: CircuitId = 'square_apex';
   public wheelPropsGroup: THREE.Group = new THREE.Group();
 
-  constructor() {
+  // One fixed work light over the bay. Keeping it in the scene avoids a
+  // shader recompile when the crew is activated at pit entry.
+  private readonly stallLight = new THREE.PointLight(0xfff6e8, 24, 7.5, 2);
+  private readonly lastGunPhase = ['idle','idle','idle','idle'];
+  private readonly installed = [false,false,false,false];
+
+  constructor(private readonly player?: CarModel) {
     HumanCrewMeshBuilder.acquire();
     this.group = new THREE.Group();
     this.group.add(this.rivalCrewGroup);
@@ -507,9 +504,9 @@ export class PitStopManager {
   }
 
   private buildPitStallEnvironment(): void {
-    const stallGroup = new THREE.Group();
-    // Digital Pit Wall Display Board / "CAR RELEASED" sign completely removed per user request
-    this.group.add(stallGroup);
+    this.stallLight.position.copy(this.pitBoxPosition);
+    this.stallLight.position.y += 3.75;
+    this.group.add(this.stallLight);
   }
 
   private createFrontWingPropAssembly(
@@ -520,8 +517,7 @@ export class PitStopManager {
     const fw = new THREE.Group();
     fw.rotation.order = 'YXZ';
 
-    // Centered at local z = 0 (mounted at FRONT_WING_MOUNT_FWD = 2.14m on car) so rotations pivot
-    // cleanly around the wing's true centroid without lateral 2.1m swings into nearby mechanics.
+    // Rotate around the centroid of the detached assembly.
     const mainBlade = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.026, 0.44), carbonMat);
     mainBlade.position.set(0, 0.115, 0.08);
     mainBlade.castShadow = true;
@@ -600,6 +596,31 @@ export class PitStopManager {
   }
 
   private buildSpareFrontWingProp(): void {
+    const rig = this.player?.ferrari;
+    if (rig) {
+      // Snapshot the clean assemblies once. The removed assemblies are copied
+      // at the instant of release, preserving missing plates and crumple.
+      const makeProp = () => {
+        const prop = new THREE.Group();
+        prop.visible = false;
+        this.group.add(prop);
+        return prop;
+      };
+      this.spareFrontWingGroup = makeProp();
+      this.damagedFrontWingGroup = makeProp();
+      this.spareDrsFlapGroup = makeProp();
+      this.damagedDrsFlapGroup = makeProp();
+      const spare = rig.createSpareWing(true);
+      spare.position.z -= FRONT_WING_MOUNT_FWD;
+      this.spareFrontWingGroup.add(spare);
+      const rear = rig.createSpareWing(false);
+      rear.position.y -= REAR_DRS_MOUNT_Y;
+      rear.position.z -= REAR_DRS_MOUNT_FWD;
+      this.spareDrsFlapGroup.add(rear);
+      this.spareFrontWingLeftGrip = this.addWingGrip(this.spareFrontWingGroup, -1);
+      this.spareFrontWingRightGrip = this.addWingGrip(this.spareFrontWingGroup, 1);
+      return;
+    }
     const carbonMat = new THREE.MeshStandardMaterial({ color: 0x16191f, roughness: 0.42, metalness: 0.35 });
     const spareLiveryMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.30, metalness: 0.28 });
     const damagedLiveryMat = new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.72, metalness: 0.15 });
@@ -628,6 +649,54 @@ export class PitStopManager {
     this.group.add(damagedDrs);
   }
 
+  private addWingGrip(parent: THREE.Group, side: number): THREE.Object3D {
+    const marker = new THREE.Object3D();
+    marker.position.set(.92 * side, .235, -.014);
+    parent.add(marker);
+    return marker;
+  }
+
+  private captureDamagedWing(car: CarModel, front: boolean) {
+    const rig = car.ferrari;
+    const prop = front ? this.damagedFrontWingGroup : this.damagedDrsFlapGroup;
+    if (!rig || !prop) return;
+    const snapshot = (front ? rig.front : rig.rear).clone();
+    snapshot.visible = true;
+    snapshot.position.z -= front ? FRONT_WING_MOUNT_FWD : REAR_DRS_MOUNT_FWD;
+    if (!front) snapshot.position.y -= REAR_DRS_MOUNT_Y;
+    prop.clear();
+    prop.add(snapshot);
+    if (front) {
+      this.damagedFrontWingLeftGrip = this.addWingGrip(prop,-1);
+      this.damagedFrontWingRightGrip = this.addWingGrip(prop,1);
+      if (!rig.part('mainL').visible) this.damagedFrontWingLeftGrip.position.x = -.105;
+      if (!rig.part('mainR').visible) this.damagedFrontWingRightGrip.position.x = .105;
+    }
+  }
+
+  private makeFerrariWheel(i: number, used: boolean): THREE.Group {
+    const wheel = this.player!.ferrari!.part('wheel'+i).clone();
+    wheel.visible = true;
+    wheel.rotation.set(0,0,0);
+    wheel.position.set(0,0,0);
+    // Geometry is immutable. Compound, tread wear and wheel phase belong to
+    // individual wheels, including the ones already on the apron.
+    wheel.traverse(obj => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const key = obj.material.userData.mapKey;
+      if (key === 'wall' || key === 'wallR' || key === 'tread') {
+        obj.material = obj.material.clone();
+        delete obj.material.userData.ink;
+        if (key === 'tread') {
+          obj.material.roughness = used ? .96 : .81;
+          obj.material.color.setScalar(used ? 1.16 : .97);
+        }
+      }
+    });
+    setFerrariCompound(wheel, this.nextTireCompound);
+    return wheel;
+  }
+
   private tintAeroSwapProps(carModel: CarModel): void {
     const primaryHex = carModel.liveryConfig?.primaryColor || '#dc2626';
     const tmpCol = new THREE.Color(primaryHex);
@@ -648,32 +717,6 @@ export class PitStopManager {
    * Build realistic 3D Pit Crew Mechanics with articulated Two-Bone IK skeletal arms
    */
   private buildPitCrew(): void {
-    const suitMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626, // Team Rosso Corsa racing fire suit
-      roughness: 0.6,
-      metalness: 0.1,
-    });
-    const suitBlackMat = new THREE.MeshStandardMaterial({
-      color: 0x18181b, // Carbon black contrast panels
-      roughness: 0.5,
-    });
-    const helmetMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      metalness: 0.4,
-      roughness: 0.2,
-    });
-    const visorMat = new THREE.MeshPhysicalMaterial({
-      color: 0x050505,
-      metalness: 0.95,
-      roughness: 0.05,
-      clearcoat: 1.0,
-    });
-    const toolMat = new THREE.MeshStandardMaterial({
-      color: 0x475569,
-      metalness: 0.85,
-      roughness: 0.2,
-    });
-
     const createHumanCrewMember = (
       type: CrewRoleType,
       standbyPos: THREE.Vector3,
@@ -823,7 +866,7 @@ export class PitStopManager {
           const rightGrip = new THREE.Object3D();
           rightGrip.position.set(0, 0.10, 0.24);
           const leftGrip = new THREE.Object3D();
-          leftGrip.position.set(0.04, 0.24, 0.72);
+          leftGrip.position.set(0, 0.19, 0.57);
           this.lollipopSignGroup.add(rightGrip, leftGrip);
           this.lollipopRightGrip = rightGrip;
           this.lollipopLeftGrip = leftGrip;
@@ -857,6 +900,7 @@ export class PitStopManager {
         balancerCable: built.balancerCable,
         balancerHarness: built.balancerHarness,
         rig: built,
+        motion: new CrewMotion(built, this.crewMembers.length),
         pelvisBaseY: built.pelvisBaseY,
       };
     };
@@ -873,6 +917,10 @@ export class PitStopManager {
       { role: 'tyre_off_fr', hasIK: false },
       { role: 'tyre_off_rl', hasIK: false },
       { role: 'tyre_off_rr', hasIK: false },
+      { role: 'tyre_on_fl', hasIK: false },
+      { role: 'tyre_on_fr', hasIK: false },
+      { role: 'tyre_on_rl', hasIK: false },
+      { role: 'tyre_on_rr', hasIK: false },
       { role: 'side_stab_l', hasIK: false },
       { role: 'side_stab_r', hasIK: false },
       { role: 'lollipop', hasIK: false },
@@ -901,63 +949,15 @@ export class PitStopManager {
       this.crewByRole.set(m.type, m);
     }
 
-    // Build initial standby batch and rebuild automatically once the GLB model hydrates
-    this.rebuildStaticStandbyCrew();
-    if (this.unsubscribeRigHydrated) {
-      this.unsubscribeRigHydrated();
-    }
-    this.unsubscribeRigHydrated = HumanCrewMeshBuilder.onTemplateHydrated(() => {
-      this.rebuildStaticStandbyCrew();
-    });
-  }
-
-  /**
-   * Re-consolidates the 16 standby pit crew mechanics into a batched static mesh group.
-   * Called after initial crew creation, after async GLB hydration, and on circuit switch.
-   */
-  private rebuildStaticStandbyCrew(): void {
-    if (this.staticStandbyCrewGroup) {
-      this.group.remove(this.staticStandbyCrewGroup);
-    }
-    const standbyCrewGroup = new THREE.Group();
-    for (let i = 0; i < this.crewMembers.length; i++) {
-      const m = this.crewMembers[i];
-      const wasVisible = m.proceduralBody.visible;
-      m.proceduralBody.visible = true;
-      standbyCrewGroup.add(m.group.clone(true));
-      m.proceduralBody.visible = wasVisible;
-    }
-    this.staticStandbyCrewGroup = this.consolidateStaticGroup(standbyCrewGroup);
-    this.group.add(this.staticStandbyCrewGroup);
-    const showStandby = this.phase === 'none';
-    this.staticStandbyCrewGroup.visible = showStandby;
-    for (let i = 0; i < this.crewMembers.length; i++) {
-      this.crewMembers[i].proceduralBody.visible = !showStandby;
-    }
+    this.crewMembers.forEach(m => this.resetCrewPose(m));
   }
 
   /**
    * Resets any mechanic rig cleanly to standing rest pose with flat grounded boots.
    */
   private resetCrewPose(member: PitCrewMember): void {
-    if (member.pelvisGroup) {
-      member.pelvisGroup.position.y = this.getSafePelvisY(member, 0);
-      member.pelvisGroup.scale.set(1, 1, 1);
-    }
-    if (member.torsoGroup) member.torsoGroup.rotation.set(0, 0, 0);
-    if (member.headGroup) member.headGroup.rotation.set(0, 0, 0);
-    if (member.leftLeg && member.rightLeg) {
-      this.solveLegIK(member.leftLeg, 0, 0);
-      this.solveLegIK(member.rightLeg, 0, 0);
-    }
-    if (member.type === 'lollipop') {
-      this.applyLollipopKinematics(member, 0);
-    } else if (member.leftArmIK && member.rightArmIK) {
-      member.leftArmIK.shoulder.rotation.set(0.18, 0, 0);
-      member.leftArmIK.elbow.rotation.set(0.28, 0, 0);
-      member.rightArmIK.shoulder.rotation.set(0.18, 0, 0);
-      member.rightArmIK.elbow.rotation.set(0.28, 0, 0);
-    }
+    HumanCrewMeshBuilder.poseStaticMechanic(member.rig, member.type, false, false);
+    if (member.type === 'lollipop') this.applyLollipopKinematics(member, 0);
     if (member.toolMesh && member.type.startsWith('tyre_tech_')) {
       this.computeHipHolsterTransform(member, PitStopManager._sHolsterPos, PitStopManager._sHolsterQuat);
       this.setToolWorldTransform(member.toolMesh, PitStopManager._sHolsterPos, PitStopManager._sHolsterQuat);
@@ -1155,8 +1155,8 @@ export class PitStopManager {
         wheelIndex: idx,
       };
 
-      const ring = buildWheelMeshDetail(wheelGroup, idx, freshTireMat, freshRimMat, pzeroRedMat, true);
-      this.spareStripeMeshes.push(ring);
+      if (this.player?.ferrari) wheelGroup.add(this.makeFerrariWheel(idx,false));
+      else this.spareStripeMeshes.push(buildWheelMeshDetail(wheelGroup, idx, freshTireMat, freshRimMat, pzeroRedMat, true));
       this.spareWheels.push(wheelGroup);
       this.wheelPropsGroup.add(wheelGroup);
     });
@@ -1166,7 +1166,8 @@ export class PitStopManager {
       const dismountedGroup = new THREE.Group();
       dismountedGroup.visible = false;
       dismountedGroup.quaternion.copy(parkedQuat);
-      buildWheelMeshDetail(dismountedGroup, i, usedTireMat, usedRimMat, pzeroWornMat, false);
+      if (this.player?.ferrari) dismountedGroup.add(this.makeFerrariWheel(i,true));
+      else buildWheelMeshDetail(dismountedGroup, i, usedTireMat, usedRimMat, pzeroWornMat, false);
       this.dismountedWheels.push(dismountedGroup);
       this.wheelPropsGroup.add(dismountedGroup);
     }
@@ -1182,7 +1183,20 @@ export class PitStopManager {
     grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
     shadowCtx.fillStyle = grad;
     shadowCtx.fillRect(0, 0, 128, 128);
-    this.contactShadowTex = new THREE.CanvasTexture(shadowCanvas);
+    this.contactShadowTex ??= new THREE.CanvasTexture(shadowCanvas);
+    if (!this.crewShadows) {
+      this.crewShadows = new THREE.InstancedMesh(
+        new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),
+        new THREE.MeshBasicMaterial({map:this.contactShadowTex, transparent:true, depthWrite:false,
+          polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2, opacity:.72}),
+        (this.crewMembers.length + 14) * 3
+      );
+      this.crewShadows.name = 'PitCrewContactShadows';
+      this.crewShadows.count = 0;
+      this.crewShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.crewShadows.frustumCulled = false;
+      this.group.add(this.crewShadows);
+    }
 
     const shadowGeo = new THREE.PlaneGeometry(0.85, 0.85);
     shadowGeo.rotateX(-Math.PI / 2);
@@ -1294,7 +1308,7 @@ export class PitStopManager {
       (s.material as THREE.MeshBasicMaterial).opacity = 0;
     });
 
-    // Reset all 16 crew poses cleanly (garaging tyre techs during unprepared Track-B scramble)
+    // Reset all 20 crew poses cleanly (garaging tyre techs during unprepared Track-B scramble)
     for (let i = 0; i < this.crewMembers.length; i++) {
       const m = this.crewMembers[i];
       if (isUnprep && m.type.startsWith('tyre_tech_') && m.wheelIndex !== undefined) {
@@ -1347,8 +1361,7 @@ export class PitStopManager {
    * Prevents unsegmented GLB legs from sinking below the tarmac.
    */
   private getSafePelvisY(member: PitCrewMember, requestedDrop: number): number {
-    const baseY = member.rig?.pelvisBaseY ?? member.pelvisBaseY;
-    return computeSafePelvisY(baseY, requestedDrop, Boolean(member.rig?.isSegmented));
+    return computeSafePelvisY(member.rig.pelvisBaseY, requestedDrop, member.rig.isSegmented);
   }
 
   /**
@@ -1411,69 +1424,29 @@ export class PitStopManager {
     outQuat.setFromEuler(PitStopManager._sHolsterEuler);
   }
 
-  /**
-   * Analytical Two-Bone Arm Inverse Kinematics using the GLB's true diagonal rest axes
-   * (`restUpperDir`, `restForeDir`, `restUpperBasisInv`) so hands lock onto targets to the millimeter.
-   */
-  private solveTwoBoneIK(
-    arm: ArmIKJoints,
-    targetWorld: THREE.Vector3,
-    torsoQuat: THREE.Quaternion
-  ): void {
-    arm.shoulder.getWorldPosition(PitStopManager._ikShoulderWorld);
+  // Store both world contacts before solving the shared torso and limbs.
+  private targetHand(arm: ArmIKJoints, world: THREE.Vector3): void {
+    arm.target.copy(world);
+    arm.tracking = true;
+  }
 
-    // Outward & slightly backward natural human elbow pole vector
-    const torsoRight = PitStopManager._ikTorsoRight.set(arm.isRight ? -1 : 1, 0, 0).applyQuaternion(torsoQuat);
-    const torsoFwd = PitStopManager._ikTorsoFwd.set(0, 0, 1).applyQuaternion(torsoQuat);
-    const torsoUp = PitStopManager._ikTorsoUp.set(0, 1, 0).applyQuaternion(torsoQuat);
-
-    const pole = PitStopManager._ikPole
-      .copy(torsoRight)
-      .multiplyScalar(0.85)
-      .addScaledVector(torsoFwd, -0.35)
-      .addScaledVector(torsoUp, targetWorld.y < 0.45 ? 0.30 : -0.15);
-
-    const sol = solveAnalyticalTwoBoneArm(
-      PitStopManager._ikShoulderWorld,
-      targetWorld,
-      pole,
-      arm.l1,
-      arm.l2
-    );
-
-    // Build target upper-arm world frame (local X = planeNormal, local -Y = upperDir)
-    PitStopManager._ikXAxis.set(sol.planeNormal.x, sol.planeNormal.y, sol.planeNormal.z);
-    PitStopManager._ikYAxis.set(-sol.upperDir.x, -sol.upperDir.y, -sol.upperDir.z);
-    PitStopManager._ikZAxis.crossVectors(PitStopManager._ikXAxis, PitStopManager._ikYAxis).normalize();
-    PitStopManager._ikBasisMat.makeBasis(
-      PitStopManager._ikXAxis,
-      PitStopManager._ikYAxis,
-      PitStopManager._ikZAxis
-    );
-    PitStopManager._ikShoulderWorldQuat
-      .setFromRotationMatrix(PitStopManager._ikBasisMat)
-      .multiply(arm.restUpperBasisInv);
-
-    // Convert shoulder world quaternion into parent (torso) local space
-    if (arm.shoulder.parent) {
-      arm.shoulder.parent.getWorldQuaternion(PitStopManager._ikParentWorldQuat);
-      PitStopManager._ikInvParentQuat.copy(PitStopManager._ikParentWorldQuat).invert();
-      arm.shoulder.quaternion.multiplyQuaternions(
-        PitStopManager._ikInvParentQuat,
-        PitStopManager._ikShoulderWorldQuat
-      );
-    } else {
-      arm.shoulder.quaternion.copy(PitStopManager._ikShoulderWorldQuat);
+  private targetTyre(member: PitCrewMember, wheel: THREE.Vector3, forward: THREE.Vector3,
+    left: THREE.Vector3, index: number, removing: boolean, weight: number, flat: number): void {
+    const end = (index < 2 ? 1 : -1) * (removing ? 1 : -1);
+    const side = index % 2 ? -1 : 1;
+    const halfWidth = (index < 2 ? FRONT_WHEEL_WIDTH_M : REAR_WHEEL_WIDTH_M) / 2;
+    const yaw = member.group.rotation.y;
+    for (const arm of [member.rig.leftArmIK, member.rig.rightArmIK]) {
+      const sign = arm.isRight ? -1 : 1;
+      const s = sign * side * end;
+      const rest = PitStopManager._sStandbyRelaxTarget.set(sign * .24, .81, .21)
+        .applyAxisAngle(PitStopManager._sUnitY, yaw).add(member.group.position);
+      const point = PitStopManager._sTempV2.copy(wheel)
+        .addScaledVector(forward, end * (.23 + .064*s) * (1-flat))
+        .addScaledVector(left, side * ((.043 - s*halfWidth*.82) * (1-flat) - s*.226*flat));
+      point.y += (.265 - .057*s) * (1-flat) + (halfWidth+.024)*flat;
+      this.targetHand(arm, rest.lerp(point, weight));
     }
-
-    // Align resting GLB forearm axis toward solved forearmDir inside shoulder's new local frame
-    PitStopManager._ikInvParentQuat.copy(PitStopManager._ikShoulderWorldQuat).invert();
-    PitStopManager._ikLocalForeDir
-      .set(sol.forearmDir.x, sol.forearmDir.y, sol.forearmDir.z)
-      .applyQuaternion(PitStopManager._ikInvParentQuat)
-      .normalize();
-    PitStopManager._ikQAim.setFromUnitVectors(arm.restForeDir, PitStopManager._ikLocalForeDir);
-    arm.elbow.quaternion.copy(PitStopManager._ikQAim);
   }
 
   /**
@@ -1545,11 +1518,10 @@ export class PitStopManager {
       this.lollipopLeftGrip &&
       this.lollipopRightGrip
     ) {
-      member.torsoGroup.getWorldQuaternion(PitStopManager._sTechTorsoQuat);
       this.lollipopLeftGrip.getWorldPosition(PitStopManager._sGripL);
       this.lollipopRightGrip.getWorldPosition(PitStopManager._sGripR);
-      this.solveTwoBoneIK(member.leftArmIK, PitStopManager._sGripL, PitStopManager._sTechTorsoQuat);
-      this.solveTwoBoneIK(member.rightArmIK, PitStopManager._sGripR, PitStopManager._sTechTorsoQuat);
+      this.targetHand(member.leftArmIK, PitStopManager._sGripL);
+      this.targetHand(member.rightArmIK, PitStopManager._sGripR);
     }
   }
 
@@ -1588,11 +1560,10 @@ export class PitStopManager {
 
       member.group.updateMatrixWorld(true);
       if (member.leftArmIK && member.rightArmIK && member.torsoGroup) {
-        member.torsoGroup.getWorldQuaternion(PitStopManager._sTechTorsoQuat);
         rig.leftGrip.getWorldPosition(PitStopManager._sGripL);
         rig.rightGrip.getWorldPosition(PitStopManager._sGripR);
-        this.solveTwoBoneIK(member.leftArmIK, PitStopManager._sGripL, PitStopManager._sTechTorsoQuat);
-        this.solveTwoBoneIK(member.rightArmIK, PitStopManager._sGripR, PitStopManager._sTechTorsoQuat);
+        this.targetHand(member.leftArmIK, PitStopManager._sGripL);
+        this.targetHand(member.rightArmIK, PitStopManager._sGripR);
       }
     }
   }
@@ -1851,6 +1822,10 @@ export class PitStopManager {
     this.initialDamageFraction = avgDamage;
 
     const repairEst = computePitRepairEstimate({
+      endplateLeftDetached: physics.damage.endplateLeftDetached,
+      endplateRightDetached: physics.damage.endplateRightDetached,
+      frontWingLeftUpperFlapDetached: physics.damage.frontWingLeftUpperFlapDetached,
+      frontWingRightUpperFlapDetached: physics.damage.frontWingRightUpperFlapDetached,
       overallHealth: physics.damage.overallHealth,
       engineHealth: physics.damage.engineHealth,
       frontCrumple: physics.damage.frontCrumple,
@@ -1881,10 +1856,14 @@ export class PitStopManager {
       coolantLeak: physics.damage.coolantLeakIntensity || 0,
       oilLeak: physics.damage.oilLeakIntensity || 0,
       endplateRightDetached: Boolean(physics.damage.endplateRightDetached),
+      mainLeftMissing: physics.damage.frontWingLeftDetached || physics.damage.frontWingLeftDamage > .88,
+      mainRightMissing: physics.damage.frontWingRightDetached || physics.damage.frontWingRightDamage > .88,
     };
     this.pitNeedsFrontWingSwap = repairEst.hasFrontWingSwap;
     this.pitNeedsRearWingRepair = repairEst.hasRearWingRepair;
     this.pitNeedsBodyworkRepair = repairEst.hasBodyworkPatch || avgDamage > 0.05;
+    this.lastGunPhase.fill('idle');
+    this.installed.fill(false);
     this.hasAppliedFrontWingDetach = false;
     this.hasAppliedFrontWingRefit = false;
     this.hasAppliedRearDrsDetach = false;
@@ -1910,8 +1889,6 @@ export class PitStopManager {
     this.hasTriggeredJackUpSound = false;
     this.hasTriggeredJackDownSound = false;
     this.pendingCameraTrauma = 0;
-    this.gunBurstWheelCursor = 0;
-    this.sparkWheelCursor = 0;
     this.hasTriggeredChime = false;
     this.hasTriggeredRadioEntry = true;
     this.hasTriggeredRadioTyres = false;
@@ -1925,7 +1902,7 @@ export class PitStopManager {
     if (this.spareDrsFlapGroup) this.spareDrsFlapGroup.visible = false;
     if (this.damagedDrsFlapGroup) this.damagedDrsFlapGroup.visible = false;
     if (this.drsToolMesh) this.drsToolMesh.visible = false;
-    this.lastDrsSparkTime = 0;
+    this.lastDrsPulseTime = 0;
     this.jackRigs.forEach((rig) => {
       rig.cradle.position.y = JACK_DIMENSIONS.cradleBaseY;
       rig.cradle.rotation.x = 0;
@@ -1966,6 +1943,7 @@ export class PitStopManager {
   public updateSpareTireVisuals(compound: TireCompoundType): void {
     this.nextTireCompound = compound;
     const nextConfig = TIRE_COMPOUNDS[compound] || TIRE_COMPOUNDS.soft;
+    if (this.player?.ferrari) this.spareWheels.forEach(w => setFerrariCompound(w,compound));
 
     if (this.freshPzeroStripeMat) {
       this.freshPzeroStripeMat.color.setHex(nextConfig.stripeColorHex);
@@ -1999,6 +1977,48 @@ export class PitStopManager {
    * Main Pit Stop Frame Update: Coreographed Multi-Stage 4-Wheel Mechanical Simulation
    */
   public update(
+    dt: number, physics: VehiclePhysics, carModel: CarModel, particles: ParticleSystem,
+    audio: EngineSound, inputs?: CarInputs
+  ): void {
+    this.crewTime += dt;
+    const wasActive = this.phase !== 'none';
+    for (const m of this.crewMembers) m.motion.begin();
+    this.updateSequence(dt, physics, carModel, particles, audio, inputs);
+    if (wasActive && this.phase === 'none') this.returningToBay = true;
+    if (this.phase !== 'none') this.returningToBay = false;
+    for (const m of this.crewMembers) {
+      if (this.isCustomCrew) break;
+      if (this.phase === 'none' && this.returningToBay) {
+        const u = quinticSmooth((7.3 - this.cooldownTimer - (m.wheelIndex ?? 0) * .064) / 1.12);
+        m.group.position.lerpVectors(m.exitPos, m.standbyPos, u);
+        if (m.type === 'lollipop') this.applyLollipopKinematics(m, 1-u);
+        if (this.jackRigs.has(m.type)) this.applyJackKinematics(m, 0);
+        if (this.cooldownTimer < 5.55) this.resetCrewPose(m);
+      }
+      if (this.phase === 'none' && (!this.returningToBay || this.cooldownTimer < 5.55)) {
+        m.motion.idle(this.crewTime);
+        const jack = this.jackRigs.get(m.type);
+        if (jack) m.motion.hold(m.group, jack.leftGrip, jack.rightGrip, dt);
+        if (m.type === 'lollipop' && this.lollipopLeftGrip && this.lollipopRightGrip)
+          m.motion.hold(m.group, this.lollipopLeftGrip, this.lollipopRightGrip, dt);
+        continue;
+      }
+      if (m.type.startsWith('tyre_tech_') && !m.rig.leftArmIK.tracking) {
+        const tool = m.rig.toolMesh;
+        if (tool) {
+          tool.userData.rightGrip.getWorldPosition(m.rig.rightArmIK.target);
+          m.rig.rightArmIK.tracking = true;
+        }
+      }
+      const clock = this.phase === 'servicing' && m.wheelIndex !== undefined
+        ? wheelServiceClock(this.elapsedTime - 1, this.tyreServiceDuration, m.wheelIndex) : 0;
+      m.motion.update(m.group, dt, this.crewTime, clock, this.isPreparedPitStop);
+    }
+    if (this.cooldownTimer < 5.55) this.returningToBay = false;
+    this.updateCrewShadows();
+  }
+
+  private updateSequence(
     dt: number,
     physics: VehiclePhysics,
     carModel: CarModel,
@@ -2023,24 +2043,11 @@ export class PitStopManager {
       if (this.lastDisplayBoardPhase !== 'none') {
         this.updateDisplayBoard();
         this.lastDisplayBoardPhase = 'none';
-        if (this.staticStandbyCrewGroup) {
-          this.staticStandbyCrewGroup.visible = true;
-          for (let i = 0; i < this.crewMembers.length; i++) {
-            this.crewMembers[i].proceduralBody.visible = false;
-          }
-        }
       }
       this.group.visible = true;
       return;
     }
 
-    // Active pit servicing in progress (phase !== 'none'): activate individual articulated mechanics
-    if (this.staticStandbyCrewGroup && this.staticStandbyCrewGroup.visible) {
-      this.staticStandbyCrewGroup.visible = false;
-      for (let i = 0; i < this.crewMembers.length; i++) {
-        this.crewMembers[i].proceduralBody.visible = true;
-      }
-    }
     this.group.visible = true;
     this.lastDisplayBoardPhase = this.phase;
 
@@ -2061,7 +2068,7 @@ export class PitStopManager {
         physics.lateralSpeed = 0;
         physics.angularVelocity = 0;
 
-        const wheelDelta = (physics.speed / 0.33) * dt;
+        const wheelDelta = (physics.speed / physics.rollingRadius) * dt;
         for (let w = 0; w < 4; w++) {
           physics.wheelRotations[w] += wheelDelta;
         }
@@ -2151,7 +2158,7 @@ export class PitStopManager {
       physics.angularVelocity = 0;
 
       // Wheel rotation proportional to forward motion
-      const wheelDelta = (physics.speed / 0.33) * dt;
+      const wheelDelta = (physics.speed / physics.rollingRadius) * dt;
       for (let w = 0; w < 4; w++) {
         physics.wheelRotations[w] += wheelDelta;
       }
@@ -2328,7 +2335,7 @@ export class PitStopManager {
         this.hasTriggeredJackUpSound = true;
         this.pendingCameraTrauma = Math.min(1.0, this.pendingCameraTrauma + 0.22);
         const fwd = PitStopManager._sForwardDir.set(Math.sin(this.pitBoxYaw), 0, Math.cos(this.pitBoxYaw));
-        PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(fwd, 2.4);
+        PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(fwd, 2.7);
         PitStopManager._sTempV1.y = 0.12;
         particles.emitPneumaticBlast(PitStopManager._sTempV1, PitStopManager._sTempV2.set(0, 0.8, 0), 6);
         PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(fwd, -2.4);
@@ -2337,8 +2344,17 @@ export class PitStopManager {
       }
 
       const liftT = (t - 0.5) / 0.5;
+      // Use the lift window to take the first step, before the socket seats.
+      if (this.isPreparedPitStop) {
+        for (const m of this.crewMembers) {
+          if (!m.type.startsWith('tyre_tech') && !m.type.startsWith('tyre_off') && !m.type.startsWith('side_stab')) continue;
+          const preload = .57 * quinticSmooth(liftT);
+          m.group.position.lerpVectors(m.standbyPos, m.servicePos, preload);
+          this.applySteppingLocomotion(m, preload, 1, .24 * preload, .41 * preload);
+        }
+      }
       // High-pressure lift to 0.20m
-      this.carElevatedY = Math.sin(liftT * Math.PI * 0.5) * 0.20;
+      this.carElevatedY = computeJackKinematics(liftT).cradleHeightY - JACK_DIMENSIONS.cradleBaseY;
 
       // Articulated trolley jacks push lever down while raising nose & rear crash structure
       const fj = this.crewByRole.get('front_jack');
@@ -2404,17 +2420,24 @@ export class PitStopManager {
 
         this.radioMessage = `PISTOLAS ACTIVADAS · CAMBIO COMPLETO A ${compConfig.name.toUpperCase()} NUEVOS`;
         audio.triggerPitRadio('tyres');
+        if (carModel.ferrari) {
+          this.dismountedWheels.forEach((assembly, i) => {
+            setFerrariCompound(assembly, physics.tireCompound);
+            assembly.children[0].rotation.x = physics.wheelRotations[i];
+            assembly.scale.copy(carModel.ferrari!.wheelCarriers[i].scale);
+          });
+        }
         this.hasTriggeredRadioTyres = true;
       }
 
-      const areOldWheelsDismounted = this.isPreparedPitStop ? (tyreClock >= 0.22) : (tyreClock >= 0.70);
+      const areOldWheelsDismounted = wheelServiceClock(t-1,this.tyreServiceDuration,2) >= (this.isPreparedPitStop ? .20 : .70);
       if (areOldWheelsDismounted && !this.hasAppliedNewTireVisualsToCar) {
         carModel.setTireCompoundVisuals(targetComp);
         this.hasAppliedNewTireVisualsToCar = true;
       }
 
       // Real-time progressive thermal dissipation on ventilated carbon ceramic discs
-      const brakeGlow = Math.max(0.15, 1.0 - serviceT * 0.80);
+      const brakeGlow = .64 * Math.exp(-.51 * (t - 1));
       carModel.setBrakeDiscThermalGlow(brakeGlow);
 
       const spindlePos = PitStopManager._sSpindlePos;
@@ -2456,6 +2479,7 @@ export class PitStopManager {
 
       // --- PHYSICAL 4-WHEEL TIRE REPLACEMENT CHOREOGRAPHY (Car-Local Basis & Ground-Safe Rigs) ---
       for (let i = 0; i < 4; i++) {
+        const tyreClock = wheelServiceClock(t-1,this.tyreServiceDuration,i);
         carModel.getSpindleWorldTransform(i, spindlePos, axleOutDir, hubQuat);
         const spare = this.spareWheels[i];
         const dismounted = this.dismountedWheels[i];
@@ -2487,11 +2511,21 @@ export class PitStopManager {
         );
         const floorQuat = PitStopManager._sFloorQuat.multiplyQuaternions(yawRotQuat, PitStopManager._sRollRotQuat);
 
+        const start = this.isPreparedPitStop ? .20 : .70;
+        const end = this.isPreparedPitStop ? .72 : .92;
+        const usingCarrier = tyreClock >= start && tyreClock < end;
+        if (usingCarrier) {
+          const giveWay = quinticSmooth((tyreClock-start)/.078) * quinticSmooth((end-tyreClock)/.082);
+          tech.group.position.copy(tech.servicePos).addScaledVector(carSideL, outSign * .39 * giveWay);
+        }
         this.computeHipHolsterTransform(tech, PitStopManager._sHolsterPos, PitStopManager._sHolsterQuat);
         const hipHangPos = PitStopManager._sHolsterPos;
         const hipHangQuat = PitStopManager._sHolsterQuat;
 
-        const gunTipPos = PitStopManager._sGunTipPos.copy(spindlePos).addScaledVector(axleOutDir, 0.20);
+        // The socket extends 305 mm from the grip. Seat its face against
+        // the nut, not the hub centre, including live camber and compression.
+        const gunReach = .305 + wheelWidth * .5 - .004;
+        const gunTipPos = PitStopManager._sGunTipPos.copy(spindlePos).addScaledVector(axleOutDir, gunReach);
         const gunNutQuat = PitStopManager._sGunQuat.setFromUnitVectors(
           PitStopManager._sTargetAxisZ,
           PitStopManager._sTempV1.copy(axleOutDir).negate()
@@ -2504,9 +2538,9 @@ export class PitStopManager {
           // A.1 (0.00 to 0.08): STEP IN, CROUCH & DRAW PAOLI GUN TO NUT
           if (tyreClock < 0.08) {
             const w = quinticSmooth(tyreClock / 0.08);
-            tech.group.position.lerpVectors(tech.standbyPos, tech.servicePos, w);
+            tech.group.position.lerpVectors(tech.standbyPos, tech.servicePos, .57 + .43*w);
             tech.group.rotation.y = tech.baseRotY;
-            this.applySteppingLocomotion(tech, w, 1.0, 0.24 * w, 0.16 * w, 0.15 * w);
+            this.applySteppingLocomotion(tech, .57 + .43*w, 1, .24*(.57 + .43*w), .41*(.57 + .43*w), .15*w);
             if (tech.headGroup) tech.headGroup.rotation.set(0.10 * w, 0, 0);
 
             spare.visible = true;
@@ -2527,11 +2561,10 @@ export class PitStopManager {
               this.updateGunBalancerCable(tech, PitStopManager._sTempV2);
             }
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
           // A.2 (0.08 to 0.20): HIGH-TORQUE UNBOLTING
@@ -2543,7 +2576,7 @@ export class PitStopManager {
               this.solveLegIK(tech.leftLeg, 0.24, 0.15);
               this.solveLegIK(tech.rightLeg, 0.24, 0.15);
             }
-            if (tech.torsoGroup) tech.torsoGroup.rotation.set(0.16, 0, 0);
+            if (tech.torsoGroup) tech.torsoGroup.rotation.set(.41, 0, 0);
             if (tech.headGroup) tech.headGroup.rotation.set(0.10, 0, 0);
 
             spare.visible = true;
@@ -2554,26 +2587,23 @@ export class PitStopManager {
             dismounted.visible = false;
             if (dismountedShadow) dismountedShadow.visible = false;
 
-            const recoil = Math.sin(t * 68) * 0.010;
-            gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, 0.20 + recoil);
+            const recoil = (1 + Math.sin(t * 68 + i)) * .0018;
+            gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, gunReach + recoil);
             if (tech.toolMesh) {
               this.setToolWorldTransform(tech.toolMesh, gunTipPos, gunNutQuat);
               this.updateGunBalancerCable(tech, gunTipPos);
             }
-            carModel.setCenterlockNutSpin(i, -t * 150);
 
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
           // A.3 (0.20 to 0.34): TYRE-OFF YANKS WORN WHEEL OUT, GUNNER HOLSTERS & REACHES FOR FRESH SLICK
           else if (tyreClock < 0.34) {
             const w = quinticSmooth((tyreClock - 0.20) / 0.14);
-            tech.group.position.copy(tech.servicePos);
             tech.group.rotation.y = tech.baseRotY;
 
             const pelvisDrop = THREE.MathUtils.lerp(0.24, 0.20, w);
@@ -2606,27 +2636,10 @@ export class PitStopManager {
               this.slerpToolWorldTransform(tech.toolMesh, hipHangPos, hipHangQuat, Math.min(1, w * 1.4));
               this.updateGunBalancerCable(tech, hipHangPos);
             }
-
-            tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
-            const startGripR = PitStopManager._sFloorGripR.copy(gunTipPos).addScaledVector(axleOutDir, 0.04);
-            const startGripL = PitStopManager._sFloorGripL.copy(gunTipPos).addScaledVector(axleOutDir, 0.02);
-            const rackGripL = PitStopManager._sRackGripL.copy(spareBasePos).addScaledVector(carFwd, -0.20 * techRightOffset);
-            const rackGripR = PitStopManager._sRackGripR.copy(spareBasePos).addScaledVector(carFwd, 0.20 * techRightOffset);
-            const reachLift = Math.sin(w * Math.PI) * 0.14;
-            gripL.lerpVectors(startGripL, rackGripL, w);
-            gripL.y += reachLift;
-            gripR.lerpVectors(startGripR, rackGripR, w);
-            gripR.y += reachLift;
-            if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-            }
           }
-          // A.4 (0.34 to 0.56): TYRE-OFF SETS OLD TIRE FLAT AT FLOOR, GUNNER ARCS FRESH TIRE TO ALIGNPOS
+          // A.4 (0.34 to 0.56): TYRE-OFF SETS OLD TIRE FLAT AT FLOOR, CARRIER ARCS FRESH TIRE TO ALIGNPOS
           else if (tyreClock < 0.56) {
             const w = quinticSmooth((tyreClock - 0.34) / 0.22);
-            tech.group.position.copy(tech.servicePos);
             tech.group.rotation.y = tech.baseRotY;
             carModel.setWheelVisible(i, false);
 
@@ -2683,20 +2696,10 @@ export class PitStopManager {
               this.setToolWorldTransform(tech.toolMesh, hipHangPos, hipHangQuat);
               this.updateGunBalancerCable(tech, hipHangPos);
             }
-
-            tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
-            gripL.copy(spare.position).addScaledVector(carFwd, -0.20 * techRightOffset);
-            gripR.copy(spare.position).addScaledVector(carFwd, 0.20 * techRightOffset);
-            if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-            }
           }
           // A.5 (0.56 to 0.72): AXIAL SPINDLE SEATING WITH SHUDDER & ZERO-POP CAR HANDOFF
           else if (tyreClock < 0.72) {
             const w = quinticSmooth((tyreClock - 0.56) / 0.16);
-            tech.group.position.copy(tech.servicePos);
             tech.group.rotation.y = tech.baseRotY;
             dismounted.visible = true;
             dismounted.position.copy(floorPos);
@@ -2712,7 +2715,7 @@ export class PitStopManager {
               this.solveLegIK(tech.leftLeg, pelvisDrop, 0.15);
               this.solveLegIK(tech.rightLeg, pelvisDrop, 0.15);
             }
-            if (tech.torsoGroup) tech.torsoGroup.rotation.set(0.15, 0, 0);
+            if (tech.torsoGroup) tech.torsoGroup.rotation.set(.36, 0, 0);
             if (tech.headGroup) tech.headGroup.rotation.set(0.10, 0, 0);
 
             const alignPos = PitStopManager._sAlignPos.copy(spindlePos).addScaledVector(axleOutDir, 0.46);
@@ -2750,16 +2753,6 @@ export class PitStopManager {
               this.setToolWorldTransform(tech.toolMesh, hipHangPos, hipHangQuat);
               this.updateGunBalancerCable(tech, hipHangPos);
             }
-
-            tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
-            const wheelPos = spare.visible ? spare.position : spindlePos;
-            gripL.copy(wheelPos).addScaledVector(carFwd, -0.20 * techRightOffset);
-            gripR.copy(wheelPos).addScaledVector(carFwd, 0.20 * techRightOffset);
-            if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-            }
           }
           // A.6 (0.72 to 0.88): SMOOTH 6-DOF UNHOLSTER & 3000 Nm FASTENING
           else if (tyreClock < 0.88) {
@@ -2784,7 +2777,7 @@ export class PitStopManager {
               this.solveLegIK(tech.leftLeg, pelvisDrop, 0.15);
               this.solveLegIK(tech.rightLeg, pelvisDrop, 0.15);
             }
-            if (tech.torsoGroup) tech.torsoGroup.rotation.set(0.16, 0, 0);
+            if (tech.torsoGroup) tech.torsoGroup.rotation.set(.41, 0, 0);
             if (tech.headGroup) tech.headGroup.rotation.set(0.12, 0, 0);
 
             if (w < 0.30) {
@@ -2795,21 +2788,19 @@ export class PitStopManager {
                 this.updateGunBalancerCable(tech, PitStopManager._sTempV2);
               }
             } else {
-              const recoil = Math.sin(t * 72) * 0.012;
-              gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, 0.20 + recoil);
+              const recoil = (1 + Math.sin(t * 72 + i)) * .0018;
+              gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, gunReach + recoil);
               if (tech.toolMesh) {
                 this.setToolWorldTransform(tech.toolMesh, gunTipPos, gunNutQuat);
                 this.updateGunBalancerCable(tech, gunTipPos);
               }
-              carModel.setCenterlockNutSpin(i, t * 160);
             }
 
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
           // A.7 (0.88 to 1.00): 6-DOF HOLSTER, STEP TO EXITPOS & CONTINUOUS IK HAND SIGNAL
@@ -2829,7 +2820,7 @@ export class PitStopManager {
 
             tech.group.position.lerpVectors(tech.servicePos, tech.exitPos, u);
             tech.group.rotation.y = tech.baseRotY;
-            this.applySteppingLocomotion(tech, u, 1.5, 0.24 * (1 - u), 0.16 * (1 - u), 0.15 * (1 - u));
+            this.applySteppingLocomotion(tech, u, 1.5, 0.24 * (1 - u),  .41 * (1 - u), 0.15 * (1 - u));
             if (tech.headGroup) tech.headGroup.rotation.set(-0.12 * u, (isLeft ? -0.15 : 0.15) * u, 0);
 
             this.computeHipHolsterTransform(tech, hipHangPos, hipHangQuat);
@@ -2840,13 +2831,13 @@ export class PitStopManager {
             }
 
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             // Smooth continuous IK hand raise for LEFT hand + smooth IK holster rest for RIGHT hand
             tech.leftArmIK?.shoulder.getWorldPosition(PitStopManager._sHandRaiseStart);
             const raisedSignalPos = PitStopManager._sSignalTarget
               .copy(PitStopManager._sHandRaiseStart)
               .addScaledVector(carSideL, outSign * 0.14);
-            raisedSignalPos.y += 0.56;
+            raisedSignalPos.y += .48;
+            raisedSignalPos.addScaledVector(carFwd, isLeft ? -.16 : .16);
 
             sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
             const startLeft = PitStopManager._sFloorGripL.copy(gripL);
@@ -2859,8 +2850,8 @@ export class PitStopManager {
             gripR.lerpVectors(gripR, rightHipRest, Math.min(1, u * 1.25));
 
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
         }
@@ -2921,12 +2912,11 @@ export class PitStopManager {
             }
 
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             gripL.copy(spare.position).addScaledVector(techSide, 0.19);
             gripR.copy(spare.position).addScaledVector(techSide, -0.19);
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
           // 2. SUB-PHASE B.2 (0.12 to 0.48): SPRINT TO PIT BOX ROUNDING WINGS & JACKS (CAR-LOCAL POLYLINE!)
@@ -2993,12 +2983,11 @@ export class PitStopManager {
             }
 
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             gripL.copy(spare.position).addScaledVector(side, 0.19);
             gripR.copy(spare.position).addScaledVector(side, -0.19);
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
           // 3. SUB-PHASE B.3 (0.48 to 0.58): ARRIVAL STEP, CROUCH & SET DOWN FRESH TIRE IN ITS OWN BAY
@@ -3037,12 +3026,11 @@ export class PitStopManager {
             }
 
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             gripL.copy(spare.position).addScaledVector(carFwd, -0.19 * techRightOffset);
             gripR.copy(spare.position).addScaledVector(carFwd, 0.19 * techRightOffset);
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
           // 4. SUB-PHASE B.4 (0.58 to 0.70): DRAW WHEEL GUN & UNBOLT CENTERLOCK NUT
@@ -3057,7 +3045,7 @@ export class PitStopManager {
               this.solveLegIK(tech.leftLeg, pelvisDrop, 0.15);
               this.solveLegIK(tech.rightLeg, pelvisDrop, 0.15);
             }
-            if (tech.torsoGroup) tech.torsoGroup.rotation.set(0.16, 0, 0);
+            if (tech.torsoGroup) tech.torsoGroup.rotation.set(.41, 0, 0);
             if (tech.headGroup) tech.headGroup.rotation.set(0.12, 0, 0);
 
             spare.visible = true;
@@ -3069,8 +3057,8 @@ export class PitStopManager {
             dismounted.visible = false;
             if (dismountedShadow) dismountedShadow.visible = false;
 
-            const recoil = Math.sin(t * 70) * 0.010;
-            gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, 0.20 + recoil);
+            const recoil = (1 + Math.sin(t * 70 + i)) * .0018;
+            gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, gunReach + recoil);
 
             if (w < 0.30) {
               const drawT = quinticSmooth(w / 0.30);
@@ -3084,7 +3072,6 @@ export class PitStopManager {
                 this.setToolWorldTransform(tech.toolMesh, gunTipPos, gunNutQuat);
                 this.updateGunBalancerCable(tech, gunTipPos);
               }
-              carModel.setCenterlockNutSpin(i, -t * 150);
             } else {
               const dockT = quinticSmooth((w - 0.80) / 0.20);
               if (tech.toolMesh) {
@@ -3095,7 +3082,6 @@ export class PitStopManager {
             }
 
             tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
             sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
             if (w >= 0.80) {
               const reachT = quinticSmooth((w - 0.80) / 0.20);
@@ -3105,14 +3091,13 @@ export class PitStopManager {
               gripR.lerp(rackGripR, reachT);
             }
             if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+              this.targetHand(tech.rightArmIK, gripR);
+              this.targetHand(tech.leftArmIK, gripL);
             }
           }
           // 5. SUB-PHASE B.5 (0.70 to 0.82): TYRE-OFF PULLS WORN TIRE FLAT, TECH PREPARES FRESH TIRE
           else if (tyreClock < 0.82) {
             const w = quinticSmooth((tyreClock - 0.70) / 0.12);
-            tech.group.position.copy(tech.servicePos);
             tech.group.rotation.y = tech.baseRotY;
 
             const pelvisDrop = 0.24;
@@ -3163,20 +3148,10 @@ export class PitStopManager {
                 (dismountedShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.2, 0.75 - h * 1.5);
               }
             }
-
-            tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
-            gripL.copy(freshRestPos).addScaledVector(carFwd, -0.20 * techRightOffset);
-            gripR.copy(freshRestPos).addScaledVector(carFwd, 0.20 * techRightOffset);
-            if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-            }
           }
           // 6. SUB-PHASE B.6 (0.82 to 0.92): LIFT FRESH TIRE FROM FRESH BAY & SLIDE ONTO SPINDLE
           else if (tyreClock < 0.92) {
             const w = quinticSmooth((tyreClock - 0.82) / 0.10);
-            tech.group.position.copy(tech.servicePos);
             tech.group.rotation.y = tech.baseRotY;
 
             const pelvisDrop = 0.25;
@@ -3235,16 +3210,6 @@ export class PitStopManager {
                 carModel.setWheelVisible(i, false);
               }
             }
-
-            tech.group.updateMatrixWorld(true);
-            tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
-            const wheelCenter = spare.visible ? spare.position : spindlePos;
-            gripL.copy(wheelCenter).addScaledVector(carFwd, -0.19 * techRightOffset);
-            gripR.copy(wheelCenter).addScaledVector(carFwd, 0.19 * techRightOffset);
-            if (tech.leftArmIK && tech.rightArmIK) {
-              this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-              this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-            }
           }
           // 7. SUB-PHASE B.7 (0.92 to 1.00): FAST TORQUING, STEP BACK & CONTINUOUS IK SIGNAL OK
           else {
@@ -3261,28 +3226,26 @@ export class PitStopManager {
             dismounted.position.copy(floorPos);
             dismounted.quaternion.copy(floorQuat);
 
-            const recoil = Math.sin(t * 75) * 0.010;
-            gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, 0.20 + recoil);
+            const recoil = (1 + Math.sin(t * 75 + i)) * .0018;
+            gunTipPos.copy(spindlePos).addScaledVector(axleOutDir, gunReach + recoil);
 
             if (w < 0.55) {
               if (tech.toolMesh) {
                 this.setToolWorldTransform(tech.toolMesh, gunTipPos, gunNutQuat);
                 this.updateGunBalancerCable(tech, gunTipPos);
               }
-              carModel.setCenterlockNutSpin(i, t * 160);
 
               tech.group.updateMatrixWorld(true);
-              tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
               sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
               if (tech.leftArmIK && tech.rightArmIK) {
-                this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-                this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+                this.targetHand(tech.rightArmIK, gripR);
+                this.targetHand(tech.leftArmIK, gripL);
               }
             } else {
               const u = quinticSmooth((w - 0.55) / 0.45);
               tech.group.position.lerpVectors(tech.servicePos, tech.exitPos, u);
               tech.group.rotation.y = tech.baseRotY;
-              this.applySteppingLocomotion(tech, u, 1.4, 0.24 * (1 - u), 0.16 * (1 - u), 0.15 * (1 - u));
+              this.applySteppingLocomotion(tech, u, 1.4, 0.24 * (1 - u),  .41 * (1 - u), 0.15 * (1 - u));
               if (tech.headGroup) tech.headGroup.rotation.set(-0.12 * u, 0, 0);
 
               this.computeHipHolsterTransform(tech, hipHangPos, hipHangQuat);
@@ -3293,12 +3256,12 @@ export class PitStopManager {
               }
 
               tech.group.updateMatrixWorld(true);
-              tech.torsoGroup?.getWorldQuaternion(techTorsoQuat);
               tech.leftArmIK?.shoulder.getWorldPosition(PitStopManager._sHandRaiseStart);
               const raisedSignalPos = PitStopManager._sSignalTarget
                 .copy(PitStopManager._sHandRaiseStart)
                 .addScaledVector(carSideL, outSign * 0.14);
-              raisedSignalPos.y += 0.56;
+              raisedSignalPos.y += .48;
+              raisedSignalPos.addScaledVector(carFwd, isLeft ? -.16 : .16);
 
               sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
               gripL.lerp(raisedSignalPos, Math.min(1, u * 1.35));
@@ -3307,44 +3270,62 @@ export class PitStopManager {
               gripR.lerp(rightHipRest, Math.min(1, u * 1.25));
 
               if (tech.leftArmIK && tech.rightArmIK) {
-                this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
-                this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
+                this.targetHand(tech.rightArmIK, gripR);
+                this.targetHand(tech.leftArmIK, gripL);
               }
             }
           }
         }
-      }
 
-      // --- HIGH-SPEED PNEUMATIC IMPACT WRENCH SOUNDS, AIR BLASTS, TORQUE SPARKS & CRYOGENIC NITROGEN ---
-      const isBolting = this.isPreparedPitStop
-        ? ((tyreClock < 0.21) || (tyreClock > 0.74 && tyreClock < 0.89))
-        : ((tyreClock > 0.58 && tyreClock < 0.70) || (tyreClock > 0.92 && tyreClock < 0.98));
+        const phase = gunPhase(tyreClock,this.isPreparedPitStop);
+        const socket = tech.toolMesh?.getObjectByName('socket');
+        const lamp = tech.toolMesh?.getObjectByName('torqueLamp') as THREE.Mesh<THREE.SphereGeometry,THREE.MeshBasicMaterial> | undefined;
+        const signedRate = (isLeft ? -1 : 1) * (phase === 'loosen' ? -150 : 160);
+        if (socket && phase !== 'idle') {
+          socket.rotation.y += signedRate * dt;
+          carModel.setCenterlockNutSpin(i, socket.rotation.y);
+        }
+        if (phase !== this.lastGunPhase[i]) {
+          if (phase !== 'idle') {
+            audio.triggerWheelGunRattle();
+            const exhaust = PitStopManager._sTempV2.copy(spindlePos).addScaledVector(axleOutDir,gunReach+.035);
+            particles.emitPneumaticBlast(exhaust,axleOutDir,3);
+          } else if (this.lastGunPhase[i] === 'torque') {
+            this.pendingCameraTrauma = Math.min(.38, this.pendingCameraTrauma + .042);
+          }
+          this.lastGunPhase[i] = phase;
+        }
+        const torqued = tyreClock >= (this.isPreparedPitStop ? .88 : .96);
+        lamp?.material.color.setHex(torqued ? 0x18ff79 : phase === 'idle' ? 0x393e42 : 0xffaa11);
+        if (dismounted.visible && !spare.visible && !this.installed[i]) {
+          this.installed[i] = true;
+          physics.isPunctured[i] = false;
+          physics.tireWear[i] = 0;
+          physics.wheelRotations[i] = 0;
+        }
 
-      if (isBolting && t - this.lastGunSoundTime > 0.24) {
-        audio.triggerWheelGunRattle();
-        this.lastGunSoundTime = t;
-      }
-
-      if (isBolting && t - this.lastAirBurstTime > 0.16) {
-        const cornerIdx = this.gunBurstWheelCursor % 4;
-        this.gunBurstWheelCursor++;
-        carModel.getSpindleWorldTransform(cornerIdx, spindlePos, axleOutDir, hubQuat);
-        particles.emitPneumaticBlast(spindlePos, axleOutDir, 4);
-        particles.emitCryogenicNitrogenPlume(spindlePos, axleOutDir, 4);
-        this.lastAirBurstTime = t;
-      }
-
-      const isSparks = this.isPreparedPitStop
-        ? (tyreClock > 0.74 && tyreClock < 0.89)
-        : (tyreClock > 0.90 && tyreClock < 0.98);
-
-      if (isSparks && t - this.lastSparkTime > 0.11) {
-        const cornerIdx = this.sparkWheelCursor % 4;
-        this.sparkWheelCursor++;
-        carModel.getSpindleWorldTransform(cornerIdx, spindlePos, axleOutDir, hubQuat);
-        particles.emitNutTorqueSparks(spindlePos, 9);
-        this.pendingCameraTrauma = Math.min(1.0, this.pendingCameraTrauma + 0.065);
-        this.lastSparkTime = t;
+        // One operator stays with the wrench while a third mechanic brings
+        // in the fresh slick. Hands follow the rim, then release on seating.
+        const carrier = this.crewByRole.get(`tyre_on_${cornerName}`);
+        if (carrier && carrier.leftArmIK && carrier.rightArmIK && carrier.torsoGroup) {
+          const timing = wheelCarrierPhase(tyreClock,this.isPreparedPitStop);
+          const {enter, carry, release, exit} = timing;
+          carrier.group.position.lerpVectors(carrier.standbyPos,carrier.servicePos,carry).lerp(carrier.exitPos,exit);
+          const turn = (isLeft ? 1 : -1) * (isFront ? 1 : -1);
+          carrier.group.rotation.y = carrier.baseRotY + turn * .76 * enter * (1 - carry);
+          const weight = enter*(1-release);
+          this.applySteppingLocomotion(carrier, exit>0 ? exit : carry,1.3,.31*weight,.54*weight,.17*weight);
+          if (weight > .001) {
+            const target = spare.visible ? spare.position : spindlePos;
+            this.targetTyre(carrier, target, carFwd, carSideL, i, false, weight, 0);
+          }
+        }
+        if (usingCarrier && tech.toolMesh && tech.leftArmIK && tech.rightArmIK && tech.torsoGroup) {
+          tech.group.updateMatrixWorld(true);
+          sampleGunGrips(tech, gunTipPos, axleOutDir, techRightOffset);
+          this.targetHand(tech.leftArmIK, gripL);
+          this.targetHand(tech.rightArmIK, gripR);
+        }
       }
 
       // Front jack: steps cleanly aside after lifting if front wing is being swapped, then returns before jacks_down
@@ -3388,6 +3369,7 @@ export class PitStopManager {
       const tyreCorners = ['fl', 'fr', 'rl', 'rr'] as const;
       const offReadyStartT = this.isPreparedPitStop ? 0.0 : 0.48;
       for (let ci = 0; ci < 4; ci++) {
+        const tyreClock = wheelServiceClock(t-1,this.tyreServiceDuration,ci);
         const offTech = this.crewByRole.get(`tyre_off_${tyreCorners[ci]}`);
         if (!offTech) continue;
         if (tyreClock < offReadyStartT) {
@@ -3397,40 +3379,27 @@ export class PitStopManager {
           continue;
         }
         const localT = (tyreClock - offReadyStartT) / Math.max(0.2, 1.0 - offReadyStartT);
-        const enterW = quinticSmooth(Math.min(1.0, localT / 0.14));
-        const exitW = localT > 0.66 ? quinticSmooth(Math.min(1.0, (localT - 0.66) / 0.24)) : 0;
-        const crouchAmt = 0.20 * enterW * (1 - exitW);
-
-        if (exitW > 0) {
-          offTech.group.position.lerpVectors(offTech.servicePos, offTech.exitPos, exitW);
-          this.applySteppingLocomotion(offTech, exitW, 1.5, crouchAmt, 0.24 * (1 - exitW), 0.12 * (1 - exitW));
-        } else {
-          offTech.group.position.lerpVectors(offTech.standbyPos, offTech.servicePos, enterW);
-          this.applySteppingLocomotion(offTech, enterW, 1.2, crouchAmt, 0.24 * enterW, 0.14 * enterW);
-        }
-        offTech.group.rotation.y = offTech.baseRotY;
-
+        const early = this.isPreparedPitStop;
+        const start = early ? .57 : 0;
+        const enter = start + (1-start) * quinticSmooth(localT / .14);
+        const lower = quinticSmooth((tyreClock - (early ? .34 : .75)) / (early ? .22 : .07));
+        const withdraw = quinticSmooth((tyreClock - (early ? .56 : .82)) / (early ? .105 : .05));
+        const exit = quinticSmooth((tyreClock - (early ? .68 : .87)) / (early ? .275 : .13));
+        const grip = quinticSmooth(localT / .17) * (1-withdraw);
+        const end = ci < 2 ? 1 : -1, side = ci % 2 ? -1 : 1;
         const worn = this.dismountedWheels[ci];
-        if (worn && worn.visible && exitW < 0.25 && offTech.leftArmIK && offTech.rightArmIK && offTech.torsoGroup) {
-          offTech.group.updateMatrixWorld(true);
-          offTech.torsoGroup.getWorldQuaternion(techTorsoQuat);
-          gripL.copy(worn.position).addScaledVector(carFwd, 0.22);
-          gripR.copy(worn.position).addScaledVector(carFwd, -0.22);
-          this.solveTwoBoneIK(offTech.leftArmIK, gripL, techTorsoQuat);
-          this.solveTwoBoneIK(offTech.rightArmIK, gripR, techTorsoQuat);
-        } else if (offTech.leftArmIK && offTech.rightArmIK && offTech.torsoGroup) {
-          // Poised ready beside wheel perimeter before pull-off, or lowering hands cleanly at exit
-          offTech.group.updateMatrixWorld(true);
-          offTech.torsoGroup.getWorldQuaternion(techTorsoQuat);
+        // Back out with the tyre. Turn toward the landing spot before
+        // releasing the sidewalls so the arms never reach behind the spine.
+        offTech.group.position.lerpVectors(offTech.standbyPos, offTech.servicePos, enter)
+          .addScaledVector(carSideL, side * ((ci < 2 ? 1.06 : .86) * lower
+            - (ci < 2 ? .18 : .4) * grip * (1-lower)))
+          .addScaledVector(carFwd, end * .79 * lower).lerp(offTech.exitPos, exit);
+        offTech.group.rotation.y = offTech.baseRotY + side * end * .64 * lower * (1-exit);
+        this.applySteppingLocomotion(offTech, exit || lower || enter, 1.2, .22*grip, .31*grip, .15);
+        if (grip > .001) {
           carModel.getSpindleWorldTransform(ci, spindlePos, axleOutDir, hubQuat);
-          const readyBlend = enterW * (1 - exitW);
-          const readyPos = PitStopManager._sTempV1.copy(spindlePos).addScaledVector(axleOutDir, 0.22);
-          offTech.pelvisGroup?.getWorldPosition(PitStopManager._sStandbyRelaxTarget);
-          PitStopManager._sStandbyRelaxTarget.y -= 0.16;
-          gripL.lerpVectors(PitStopManager._sStandbyRelaxTarget, readyPos, readyBlend).addScaledVector(carFwd, 0.22 * readyBlend);
-          gripR.lerpVectors(PitStopManager._sStandbyRelaxTarget, readyPos, readyBlend).addScaledVector(carFwd, -0.22 * readyBlend);
-          this.solveTwoBoneIK(offTech.leftArmIK, gripL, techTorsoQuat);
-          this.solveTwoBoneIK(offTech.rightArmIK, gripR, techTorsoQuat);
+          this.targetTyre(offTech, worn.visible ? worn.position : spindlePos,
+            carFwd, carSideL, ci, true, grip, lower);
         }
       }
 
@@ -3442,7 +3411,8 @@ export class PitStopManager {
       for (const spec of sideStabSpecs) {
         const stab = this.crewByRole.get(spec.role);
         if (!stab) continue;
-        const enterW = quinticSmooth(Math.min(1.0, tyreClock / 0.12));
+        const start = this.isPreparedPitStop ? .57 : 0;
+        const enterW = start + (1 - start) * quinticSmooth(tyreClock / .12);
         const exitW = tyreClock > 0.88 ? quinticSmooth(Math.min(1.0, (tyreClock - 0.88) / 0.12)) : 0;
         const drop = 0.12 * enterW * (1 - exitW);
         if (exitW > 0) {
@@ -3462,8 +3432,8 @@ export class PitStopManager {
           podBase.y = this.carElevatedY + 0.56;
           gripL.copy(podBase).addScaledVector(carFwd, spec.latSign * 0.22);
           gripR.copy(podBase).addScaledVector(carFwd, -spec.latSign * 0.22);
-          this.solveTwoBoneIK(stab.leftArmIK, gripL, techTorsoQuat);
-          this.solveTwoBoneIK(stab.rightArmIK, gripR, techTorsoQuat);
+          this.targetHand(stab.leftArmIK, gripL);
+          this.targetHand(stab.rightArmIK, gripR);
         }
       }
 
@@ -3506,9 +3476,10 @@ export class PitStopManager {
 
         // Toggle car wing atomically with exact zero-pop handoff at FRONT_WING_MOUNT_FWD
         if (!fwSwapPhase.carWingAttached && !this.hasAppliedFrontWingDetach) {
+          this.captureDamagedWing(carModel,true);
           this.hasAppliedFrontWingDetach = true;
           carModel.setFrontWingAssemblyVisible(false);
-          const popPos = PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(carFwd, 2.02);
+          const popPos = PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(carFwd, FRONT_WING_MOUNT_FWD);
           popPos.y = this.carElevatedY + 0.24;
           particles.emitPneumaticBlast(popPos, PitStopManager._sTempV2.set(0, 0.7, 0), 5);
           audio.triggerWheelGunRattle();
@@ -3530,10 +3501,10 @@ export class PitStopManager {
           physics.damage.frontWingRightDamage = 0;
           physics.damage.frontCrumple = 0;
           carModel.repairFrontWingVisuals();
-          const lockPos = PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(carFwd, 2.08);
+          const lockPos = PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(carFwd, FRONT_WING_MOUNT_FWD);
           lockPos.y = this.carElevatedY + 0.22;
           particles.emitPneumaticBlast(lockPos, PitStopManager._sTempV2.set(0, 1, 0), 6);
-          particles.emitNutTorqueSparks(lockPos, 6);
+
           this.pendingCameraTrauma = Math.min(1.0, this.pendingCameraTrauma + 0.16);
           audio.triggerWheelGunRattle();
           this.radioMessage = this.pitNeedsRearWingRepair
@@ -3549,9 +3520,9 @@ export class PitStopManager {
             applyLocalPropPose(
               this.damagedFrontWingGroup,
               FRONT_WING_MOUNT_FWD,
-              this.carElevatedY,
+              this.carElevatedY + .01,
               fwSwapPhase.damagedWingPose,
-              -0.025
+              -.07
             );
           }
         }
@@ -3561,9 +3532,9 @@ export class PitStopManager {
             applyLocalPropPose(
               this.spareFrontWingGroup,
               FRONT_WING_MOUNT_FWD,
-              this.carElevatedY,
+              this.carElevatedY + .01,
               fwSwapPhase.newWingPose,
-              -0.025
+              -.07
             );
           }
         }
@@ -3602,9 +3573,11 @@ export class PitStopManager {
               tech.servicePos,
               fwSwapPhase.enterBlend
             );
+            const missing = isLeftSide ? this.pitInitialDamage.mainLeftMissing : this.pitInitialDamage.mainRightMissing;
+            const stepIn = noseGripShift(serviceT / .88, missing);
             basePos
               .addScaledVector(carFwd, fwSwapPhase.mechanicOffsetFwd)
-              .addScaledVector(carSideL, fwSwapPhase.mechanicOffsetLatL);
+              .addScaledVector(carSideL, fwSwapPhase.mechanicOffsetLatL + (isLeftSide ? -stepIn : stepIn));
             const carryOffsetDist = Math.hypot(fwSwapPhase.mechanicOffsetFwd, fwSwapPhase.mechanicOffsetLatL);
             const walkBlend = fwSwapPhase.enterBlend < 0.99
               ? fwSwapPhase.enterBlend
@@ -3630,8 +3603,9 @@ export class PitStopManager {
             }
             tech.group.rotation.y = targetYaw;
 
-            const drop = 0.22 * fwSwapPhase.crouch;
-            this.applySteppingLocomotion(tech, walkBlend, 1.8, drop, 0.24 * fwSwapPhase.crouch, 0.13 * fwSwapPhase.crouch);
+            const drop = .335 * fwSwapPhase.crouch;
+            this.applySteppingLocomotion(tech, walkBlend, 1.8, drop, .63 * fwSwapPhase.crouch, .13 * fwSwapPhase.crouch);
+            if (tech.headGroup) tech.headGroup.rotation.x = .18 * fwSwapPhase.crouch;
 
             if (tech.leftArmIK && tech.rightArmIK && tech.torsoGroup) {
               tech.group.updateMatrixWorld(true);
@@ -3648,18 +3622,18 @@ export class PitStopManager {
                 gripR.copy(PitStopManager._sTempV2).addScaledVector(carFwd, isLeftSide ? -0.08 : 0.08);
                 gripL.y += 0.025;
                 gripR.y -= 0.025;
-                this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-                this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
+                this.targetHand(tech.leftArmIK, gripL);
+                this.targetHand(tech.rightArmIK, gripR);
               } else if (fwSwapPhase.handsTarget === 'car_wing') {
                 const ep = PitStopManager._sTempV2
                   .copy(this.pitBoxPosition)
                   .addScaledVector(carFwd, FRONT_WING_MOUNT_FWD + 0.02)
-                  .addScaledVector(carSideL, isLeftSide ? 0.88 : -0.88);
-                ep.y = this.carElevatedY + 0.18 + Math.sin(t * 14.0) * 0.015;
+                  .addScaledVector(carSideL, (isLeftSide ? 1 : -1) * (.92 - stepIn * .925));
+                ep.y = this.carElevatedY + .235 + Math.sin(t * 14) * .009;
                 gripL.copy(ep).addScaledVector(carFwd, 0.08);
                 gripR.copy(ep).addScaledVector(carFwd, -0.08);
-                this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-                this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
+                this.targetHand(tech.leftArmIK, gripL);
+                this.targetHand(tech.rightArmIK, gripR);
               } else {
                 tech.leftArmIK.shoulder.rotation.set(0.28, 0, 0);
                 tech.leftArmIK.elbow.rotation.set(0.42, 0, 0);
@@ -3698,8 +3672,8 @@ export class PitStopManager {
             ep.y = this.carElevatedY + 0.20 + workWave * 0.025;
             gripL.copy(ep).addScaledVector(carFwd, 0.08);
             gripR.copy(ep).addScaledVector(carFwd, -0.08);
-            this.solveTwoBoneIK(tech.leftArmIK, gripL, techTorsoQuat);
-            this.solveTwoBoneIK(tech.rightArmIK, gripR, techTorsoQuat);
+            this.targetHand(tech.leftArmIK, gripL);
+            this.targetHand(tech.rightArmIK, gripR);
           }
         } else {
           const u = quinticSmooth(Math.min(1.0, (serviceT - minorDoneT) / 0.18));
@@ -3723,8 +3697,11 @@ export class PitStopManager {
       if (aeroRear) {
         if (needsAnyRearWork || this.pitNeedsBodyworkRepair) {
           if (this.pitNeedsRearWingRepair) {
-            const rwSwapPhase = computeRearDrsSwapPhase(Math.max(0, Math.min(1.0, serviceT / 0.94)));
+            const rwSwapT = Math.max(0, Math.min(1, serviceT / .94));
+            const rwSwapPhase = computeRearDrsSwapPhase(rwSwapT);
+            carModel.drsTestStroke = drsCalibrationStroke(serviceT);
             if (!rwSwapPhase.carDrsAttached && !this.hasAppliedRearDrsDetach) {
+              this.captureDamagedWing(carModel,false);
               this.hasAppliedRearDrsDetach = true;
               carModel.setDrsFlapVisible(false);
               const popPos = PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(carFwd, REAR_DRS_MOUNT_FWD);
@@ -3743,20 +3720,21 @@ export class PitStopManager {
               const rwPos = PitStopManager._sTempV1.copy(this.pitBoxPosition).addScaledVector(carFwd, REAR_DRS_MOUNT_FWD);
               rwPos.y = this.carElevatedY + REAR_DRS_MOUNT_Y;
               particles.emitPneumaticBlast(rwPos, PitStopManager._sTempV2.set(0, 0.8, 0), 6);
-              particles.emitNutTorqueSparks(rwPos, 7);
+
               this.pendingCameraTrauma = Math.min(1.0, this.pendingCameraTrauma + 0.14);
               audio.triggerWheelGunRattle();
               this.radioMessage = 'ALERÓN TRASERO Y DRS NUEVOS · BAJANDO GATOS';
             }
 
             carModel.setDrsFlapVisible(rwSwapPhase.carDrsAttached);
+            if (carModel.ferrari) carModel.ferrari.rear.visible = rwSwapPhase.carDrsAttached;
             if (this.damagedDrsFlapGroup) {
               this.damagedDrsFlapGroup.visible = rwSwapPhase.showDamagedFlap;
               if (rwSwapPhase.showDamagedFlap) {
                 applyLocalPropPose(
                   this.damagedDrsFlapGroup,
                   REAR_DRS_MOUNT_FWD,
-                  this.carElevatedY + REAR_DRS_MOUNT_Y,
+                  this.carElevatedY + REAR_DRS_MOUNT_Y + .01,
                   rwSwapPhase.damagedFlapOffset,
                   0.05
                 );
@@ -3768,7 +3746,7 @@ export class PitStopManager {
                 applyLocalPropPose(
                   this.spareDrsFlapGroup,
                   REAR_DRS_MOUNT_FWD,
-                  this.carElevatedY + REAR_DRS_MOUNT_Y,
+                  this.carElevatedY + REAR_DRS_MOUNT_Y + .01,
                   rwSwapPhase.newFlapOffset,
                   0.05
                 );
@@ -3794,20 +3772,22 @@ export class PitStopManager {
               aeroRear.group.position
                 .lerpVectors(aeroRear.standbyPos, aeroRear.servicePos, rwSwapPhase.enterBlend)
                 .addScaledVector(carFwd, -0.24 * Math.sin(rwSwapPhase.enterBlend * Math.PI));
-              aeroRear.group.rotation.y = aeroRear.baseRotY;
+              const step = rearCarrierStep(rwSwapT);
+              aeroRear.group.position.addScaledVector(carFwd, -.48 * step).addScaledVector(carSideL, .95 * step);
+              aeroRear.group.rotation.y = aeroRear.baseRotY + step * 2.26;
               this.applySteppingLocomotion(
                 aeroRear,
-                rwSwapPhase.enterBlend,
+                step > 0 ? step : rwSwapPhase.enterBlend,
                 1.2,
-                0.16 * rwSwapPhase.enterBlend,
-                0.20 * rwSwapPhase.enterBlend,
-                0.11 * rwSwapPhase.enterBlend
+                .16 * rwSwapPhase.enterBlend + .15 * step,
+                .20 * rwSwapPhase.enterBlend + .36 * step,
+                .11 * rwSwapPhase.enterBlend
               );
               if (aeroRear.headGroup) aeroRear.headGroup.rotation.set(-0.22 * rwSwapPhase.enterBlend, 0, 0);
 
-              const targetObj = rwSwapPhase.showDamagedFlap
+              const targetObj = rwSwapPhase.stage === 'pull_old'
                 ? this.damagedDrsFlapGroup
-                : rwSwapPhase.showNewFlap
+                : rwSwapPhase.stage === 'slot_new'
                   ? this.spareDrsFlapGroup
                   : undefined;
               const drsLocal = computeDrsCalibrationTargetLocal(t, this.carElevatedY);
@@ -3817,7 +3797,24 @@ export class PitStopManager {
                 .addScaledVector(carSideL, drsLocal.latL);
               drsWorld.y = drsLocal.y;
               if (targetObj) {
-                drsWorld.copy(targetObj.position).addScaledVector(carSideL, 0.38);
+                // Shift the grip along the replacement as it clears the rack.
+                // Keep the shoulders facing the crossbar through the turn.
+                const rack = rwSwapPhase.stage === 'slot_new'
+                  ? THREE.MathUtils.smoothstep(rwSwapPhase.newFlapOffset.latL, 1.03, 2.71) : 0;
+                drsWorld.copy(targetObj.position).addScaledVector(carSideL, .43 - .98 * rack);
+                drsWorld.y += .05;
+                const toGrip = PitStopManager._sTempV2.copy(drsWorld)
+                  .addScaledVector(carSideL, .08).sub(aeroRear.group.position);
+                toGrip.y = 0;
+                const distance = toGrip.length();
+                if (distance > .66) {
+                  aeroRear.group.position.addScaledVector(toGrip, (distance - .66) / distance);
+                }
+                if (distance > .18) {
+                  const yaw = aeroRear.group.rotation.y;
+                  const facing = getNearestAngle(yaw, Math.atan2(toGrip.x, toGrip.z));
+                  aeroRear.group.rotation.y = THREE.MathUtils.lerp(yaw, facing, .8 * step);
+                }
               }
               if (aeroRear.leftArmIK && aeroRear.rightArmIK && aeroRear.torsoGroup) {
                 aeroRear.group.updateMatrixWorld(true);
@@ -3825,8 +3822,8 @@ export class PitStopManager {
                 gripR.copy(drsWorld);
                 gripL.copy(drsWorld).addScaledVector(carSideL, 0.16);
                 gripL.y -= 0.08;
-                this.solveTwoBoneIK(aeroRear.rightArmIK, gripR, techTorsoQuat);
-                this.solveTwoBoneIK(aeroRear.leftArmIK, gripL, techTorsoQuat);
+                this.targetHand(aeroRear.rightArmIK, gripR);
+                this.targetHand(aeroRear.leftArmIK, gripL);
               }
               const showTool = rwSwapPhase.stage === 'unbolt' || rwSwapPhase.stage === 'calibrate';
               if (this.drsToolMesh) {
@@ -3836,9 +3833,9 @@ export class PitStopManager {
                   this.setToolWorldTransform(this.drsToolMesh, drsWorld, techTorsoQuat);
                 }
               }
-              if (showTool && t - this.lastDrsSparkTime > 0.22) {
-                particles.emitNutTorqueSparks(drsWorld, 3);
-                this.lastDrsSparkTime = t;
+              if (showTool && t - this.lastDrsPulseTime > 0.22) {
+                particles.emitPneumaticBlast(drsWorld, carSideL, 1);
+                this.lastDrsPulseTime = t;
               }
             }
           } else {
@@ -3877,17 +3874,17 @@ export class PitStopManager {
                 gripR.copy(drsWorld);
                 gripL.copy(drsWorld).addScaledVector(carSideL, 0.16);
                 gripL.y -= 0.08;
-                this.solveTwoBoneIK(aeroRear.rightArmIK, gripR, techTorsoQuat);
-                this.solveTwoBoneIK(aeroRear.leftArmIK, gripL, techTorsoQuat);
+                this.targetHand(aeroRear.rightArmIK, gripR);
+                this.targetHand(aeroRear.leftArmIK, gripL);
               }
               if (this.drsToolMesh) {
                 this.drsToolMesh.visible = true;
                 aeroRear.torsoGroup?.getWorldQuaternion(techTorsoQuat);
                 this.setToolWorldTransform(this.drsToolMesh, drsWorld, techTorsoQuat);
               }
-              if (needsAnyRearWork && t - this.lastDrsSparkTime > 0.24) {
-                particles.emitNutTorqueSparks(drsWorld, 3);
-                this.lastDrsSparkTime = t;
+              if (needsAnyRearWork && t - this.lastDrsPulseTime > 0.24) {
+                particles.emitPneumaticBlast(drsWorld, carSideL, 1);
+                this.lastDrsPulseTime = t;
               }
             } else {
               const u = quinticSmooth(Math.min(1.0, (serviceT - rwDoneT) / 0.14));
@@ -4262,11 +4259,6 @@ export class PitStopManager {
       this.currentCrewName = importedData.name;
       this.customCrewProto = importedData.rootGroup;
 
-      // Hide consolidated static procedural crew during custom crew usage
-      if (this.staticStandbyCrewGroup) {
-        this.staticStandbyCrewGroup.visible = false;
-      }
-
       this.crewMembers.forEach((m) => {
         const clone = importedData.rootGroup.clone(true);
         m.customBody = clone;
@@ -4295,7 +4287,7 @@ export class PitStopManager {
         m.group.remove(m.customBody);
         m.customBody = undefined;
       }
-      m.proceduralBody.visible = (this.phase !== 'none');
+      m.proceduralBody.visible = true;
     });
 
     if (this.customCrewProto) {
@@ -4303,18 +4295,9 @@ export class PitStopManager {
       this.customCrewProto = null;
     }
 
-    if (this.staticStandbyCrewGroup) {
-      this.staticStandbyCrewGroup.visible = (this.phase === 'none');
-    }
   }
 
-  /**
-   * Build 3D Pit Crew Mechanics and Equipment for Garage 02 (Rival/Player 2 at X = 22.0)
-   * Guaranteed: EXACTLY TWO garages with mechanics in the entire pit lane (Garage 01 at -22.0, Garage 02 at +22.0)
-   * Separated by 44 meters with the central VIP Paddock Club Lounge in between.
-   * 
-   * Fully static matrix-frozen architecture (0 CPU bone calculations & 0 texture uploads during races)
-   */
+  // One neighbouring team on the short circuit and two at Marina Bay.
   private buildRivalPitCrewsAndGarages(): void {
     const isSingapore = this.activeCircuitId === 'singapore_marina';
     const pBox = this.pitBoxPosition;
@@ -4369,17 +4352,6 @@ export class PitStopManager {
       color: 0x18181b,
       roughness: 0.5,
     });
-    const visorMat = new THREE.MeshPhysicalMaterial({
-      color: 0x050505,
-      metalness: 0.95,
-      roughness: 0.05,
-      clearcoat: 1.0,
-    });
-    const toolMat = new THREE.MeshStandardMaterial({
-      color: 0x475569,
-      metalness: 0.85,
-      roughness: 0.2,
-    });
     const alloyRimMat = new THREE.MeshStandardMaterial({
       color: 0x27272a,
       metalness: 0.9,
@@ -4400,16 +4372,6 @@ export class PitStopManager {
       const teamL = isSingapore ? L : new THREE.Vector3(0, 0, 1);
       const teamR = isSingapore ? R : new THREE.Vector3(0, 0, -1);
 
-      const suitMat = new THREE.MeshStandardMaterial({
-        color: team.suitColor,
-        roughness: 0.6,
-        metalness: 0.1,
-      });
-      const helmetMat = new THREE.MeshStandardMaterial({
-        color: team.helmetColor,
-        metalness: 0.4,
-        roughness: 0.2,
-      });
       const jackMat = new THREE.MeshStandardMaterial({
         color: team.jackColor,
         metalness: 0.75,
@@ -4433,7 +4395,7 @@ export class PitStopManager {
         const built = HumanCrewMeshBuilder.buildPhotorealisticMechanic(
           role,
           teamConfig,
-          false
+          hasGun
         );
 
         HumanCrewMeshBuilder.poseStaticMechanic(built, role, isCrouched, hasGun);
@@ -4446,6 +4408,7 @@ export class PitStopManager {
           role,
           group: mech,
           built,
+          motion: new CrewMotion(built, this.rivalMechanics.length),
           isCrouched,
           hasGun,
           restPos: new THREE.Vector3(x, 0, z),
@@ -4559,6 +4522,7 @@ export class PitStopManager {
    */
   public configureForCircuit(circuitId: CircuitId): void {
     this.activeCircuitId = circuitId;
+    this.returningToBay = false;
     const isSingapore = circuitId === 'singapore_marina';
 
     let pBox: THREE.Vector3;
@@ -4578,6 +4542,8 @@ export class PitStopManager {
     }
 
     this.pitBoxPosition.copy(pBox);
+    this.stallLight.position.copy(pBox);
+    this.stallLight.position.y += 3.75;
     this.pitBoxYaw = pYaw;
 
     // 1. Reposition all active player pit crew members using the unified right-handed CarModel frame
@@ -4602,9 +4568,6 @@ export class PitStopManager {
     if (this.damagedDrsFlapGroup) this.damagedDrsFlapGroup.visible = false;
     if (this.drsToolMesh) this.drsToolMesh.visible = false;
 
-    // 2. Re-consolidate static standby crew batch mesh
-    this.rebuildStaticStandbyCrew();
-
     // 3. Clear and rebuild wheel props for the circuit
     while (this.wheelPropsGroup.children.length > 0) {
       this.wheelPropsGroup.remove(this.wheelPropsGroup.children[0]);
@@ -4620,6 +4583,15 @@ export class PitStopManager {
     // 4. Clear and rebuild rival pit crews for the circuit
     while (this.rivalCrewGroup.children.length > 0) {
       this.rivalCrewGroup.remove(this.rivalCrewGroup.children[0]);
+    }
+    for (const m of this.rivalMechanics) {
+      m.built.skeleton.dispose();
+      m.built.toolMesh?.traverse(obj => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          obj.material.dispose();
+        }
+      });
     }
     this.rivalMechanics = [];
     this.buildRivalPitCrewsAndGarages();
@@ -4671,7 +4643,16 @@ export class PitStopManager {
 
     for (let i = 0; i < this.rivalMechanics.length; i++) {
       const mech = this.rivalMechanics[i];
-      if (!mech.isAirborne) continue;
+      if (!mech.isAirborne) {
+        const t = this.crewTime + 1.77 * i;
+        animateStandby(mech.built, t, mech.isCrouched);
+        const gun = mech.built.toolMesh;
+        if (gun) {
+          gun.position.y = .765 + .008 * Math.sin(t*2.7);
+          mech.motion.hold(mech.group, gun.userData.leftGrip, gun.userData.rightGrip, dt);
+        }
+        continue;
+      }
 
       mech.airborneTimer += dt;
 
@@ -4786,11 +4767,10 @@ export class PitStopManager {
    * Complete cleanup of pit crew meshes, geometries, and materials
    */
   public dispose(): void {
-    if (this.unsubscribeRigHydrated) {
-      this.unsubscribeRigHydrated();
-      this.unsubscribeRigHydrated = undefined;
-    }
+    for (const m of this.crewMembers) m.rig.skeleton.dispose();
+    for (const m of this.rivalMechanics) m.built.skeleton.dispose();
     this.restoreDefaultCrew();
+    this.crewShadows.dispose();
     HumanCrewMeshBuilder.release();
 
     if (this.pitWallDisplayTex) {

@@ -7,6 +7,7 @@
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { RacingGameEngine, GameTelemetry, CameraDistanceMode, CameraViewMode, GraphicsQualityPreset, EngineAudioLayersState } from './game/RacingGameEngine';
+import { FERRARI_NAME, loadFerrari } from './game/models/Ferrari';
 import { HUD } from './components/HUD';
 import { PauseMenu } from './components/PauseMenu';
 import { TouchControls } from './components/TouchControls';
@@ -66,6 +67,7 @@ export default function App() {
 
   // Game UI & Start States
   const [hasStarted, setHasStarted] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isStartingLightsActive, setIsStartingLightsActive] = useState(false);
   const [selectedCircuit, setSelectedCircuit] = useState<CircuitId>('square_apex');
@@ -101,7 +103,7 @@ export default function App() {
   const [rivalLap, setRivalLap] = useState(1);
 
   // 3D Model Management
-  const [car1Name, setCar1Name] = useState('F1 Turbo GP (Host)');
+  const [car1Name, setCar1Name] = useState(FERRARI_NAME);
   const [car2Name, setCar2Name] = useState('F1 Turbo GP (Rival)');
   const [crewName, setCrewName] = useState('Pit Crew Apex Scuderia');
   const [showModelModal, setShowModelModal] = useState(false);
@@ -143,7 +145,7 @@ export default function App() {
     },
     cameraMode: 'chase',
     cameraDistance: 'medium',
-    carName: 'F1 Turbo GP',
+    carName: FERRARI_NAME,
     isCustomCar: false,
     crewName: 'Pit Crew Apex Scuderia',
     isCustomCrew: false,
@@ -540,6 +542,7 @@ export default function App() {
       setSelectedCircuit(config.circuitId);
       setPendingRaceConfig(config);
       setIsFadingOutLoading(false);
+      setLoadError(false);
       setIsLoadingRace(true);
       setLoadingProgress(6);
       setLoadingStageText('Preparando trazado oficial de competición...');
@@ -557,7 +560,10 @@ export default function App() {
 
         let eng = engineRef.current;
         if (!eng && containerRef.current) {
-          eng = new RacingGameEngine(containerRef.current, config.circuitId);
+          setLoadingStageText('Montando el Ferrari · 16 y sus componentes...');
+          const ferrari = await loadFerrari();
+          if (!containerRef.current) return;
+          eng = new RacingGameEngine(containerRef.current, config.circuitId, ferrari);
           engineRef.current = eng;
           eng.cinematicDirector.onShotChange = (info) => setCinematicShotInfo(info);
           eng.subscribeTelemetry((t) => setTelemetry(t));
@@ -668,7 +674,8 @@ export default function App() {
         console.error('Error during circuit loading:', err);
         setIsFadingOutLoading(false);
         setIsLoadingRace(false);
-        setHasStarted(true);
+        setHasStarted(false);
+        setLoadError(true);
       }
     },
     []
@@ -1045,18 +1052,20 @@ export default function App() {
 
     customFilesRef.current[uploadTarget] = file;
 
-    // Lazily instantiate engine if needed to parse and validate 3D model
-    if (!engineRef.current && containerRef.current) {
-      const eng = new RacingGameEngine(containerRef.current, selectedCircuit);
-      engineRef.current = eng;
-    }
-
-    if (!engineRef.current) return;
-
     setIsLoadingFile(true);
     setUploadMessage({ type: 'info', text: `Procesando y cargando modelo 3D "${file.name}"...` });
 
     try {
+      // Lazily instantiate engine if needed to parse and validate 3D model
+      if (!engineRef.current && containerRef.current) {
+        const ferrari = await loadFerrari();
+        if (!containerRef.current) return;
+        const eng = new RacingGameEngine(containerRef.current, selectedCircuit, ferrari);
+        engineRef.current = eng;
+      }
+
+      if (!engineRef.current) return;
+
       if (uploadTarget === 'car1') {
         const res = await engineRef.current.loadCustomCar(file);
         if (res.success) {
@@ -1113,6 +1122,13 @@ export default function App() {
 
   return (
     <div className="relative w-full h-full min-w-full min-h-full overflow-hidden bg-neutral-950 font-sans select-none touch-none">
+      {loadError && (
+        <div role="alert" className="absolute inset-x-4 top-4 z-[9999] mx-auto flex max-w-lg items-center gap-3 rounded-xl bg-neutral-900 p-4 text-sm text-white shadow-xl">
+          <AlertCircle className="shrink-0 text-red-500" />
+          No se pudo cargar la carrera. Vuelve a intentarlo desde el menú.
+          <button aria-label="Cerrar" onClick={() => setLoadError(false)}><X size={20} /></button>
+        </div>
+      )}
       {/* Hidden File Input for 3D Models */}
       <input
         ref={modelFileInputRef}

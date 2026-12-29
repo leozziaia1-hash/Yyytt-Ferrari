@@ -29,6 +29,8 @@ export type ImpactZoneId =
   | 'WHEEL_RR'
   | 'SIDEPOD_L'
   | 'SIDEPOD_R'
+  | 'RW_L'
+  | 'RW_R'
   | 'REAR_DIFFUSER_WING';
 
 export interface CarColliderZone {
@@ -170,6 +172,38 @@ export const CAR_COLLIDER_ZONES: readonly CarColliderZone[] = [
   { id: 'WHEEL_RR', localFwd: -1.32, localRight: 0.80, radius: 0.46, height: 0.38 },
   { id: 'REAR_DIFFUSER_WING', localFwd: -1.96, localRight: 0.0, radius: 0.54, height: 0.46 },
 ];
+
+// The Ferrari is 5.42 m long with 3.60 m between hubs. The outboard rear
+// contacts can shear one support independently of a central gearbox impact.
+export const FERRARI_ZONES: readonly CarColliderZone[] = [
+  { id: 'NOSE_TIP', localFwd: 2.60, localRight: 0, radius: .35, height: .17 },
+  { id: 'FW_L', localFwd: 2.45, localRight: -.72, radius: .32, height: .16 },
+  { id: 'FW_R', localFwd: 2.45, localRight: .72, radius: .32, height: .16 },
+  { id: 'WHEEL_FL', localFwd: 1.80, localRight: -.78, radius: .32, height: .36 },
+  { id: 'WHEEL_FR', localFwd: 1.80, localRight: .78, radius: .32, height: .36 },
+  { id: 'SIDEPOD_L', localFwd: .17, localRight: -.47, radius: .48, height: .41 },
+  { id: 'SIDEPOD_R', localFwd: .17, localRight: .47, radius: .48, height: .41 },
+  { id: 'WHEEL_RL', localFwd: -1.80, localRight: -.77, radius: .34, height: .36 },
+  { id: 'WHEEL_RR', localFwd: -1.80, localRight: .77, radius: .34, height: .36 },
+  { id: 'REAR_DIFFUSER_WING', localFwd: -2.05, localRight: 0, radius: .43, height: .48 },
+  { id: 'RW_L', localFwd: -2.20, localRight: -.45, radius: .25, height: .77 },
+  { id: 'RW_R', localFwd: -2.20, localRight: .45, radius: .25, height: .77 },
+  { id: 'SIDEPOD_L', localFwd: -.70, localRight: -.42, radius: .46, height: .32 },
+  { id: 'SIDEPOD_R', localFwd: -.70, localRight: .42, radius: .46, height: .32 },
+];
+
+export function isZonePresent(id: ImpactZoneId, damage: {
+  frontWingLeftDetached: boolean; frontWingRightDetached: boolean;
+  rearWingLeftDetached: boolean; rearWingRightDetached: boolean;
+}): boolean {
+  switch (id) {
+    case 'FW_L': return !damage.frontWingLeftDetached;
+    case 'FW_R': return !damage.frontWingRightDetached;
+    case 'RW_L': return !damage.rearWingLeftDetached;
+    case 'RW_R': return !damage.rearWingRightDetached;
+    default: return true;
+  }
+}
 
 export interface ImpulseResult {
   /** Change in world X velocity (m/s) */
@@ -488,6 +522,16 @@ export function computeZoneDamageDelta(
       if (scaledKmh > 34) out.loosenRearWing = true;
       if (scaledKmh > 44) out.detachRearWingR = true;
       if (scaledKmh > 88) out.punctureWheelIdx = 3;
+      break;
+
+    case 'RW_L':
+    case 'RW_R':
+      out.loosenRearWing = true;
+      out.wingDamageAdd = .10 + sev * .72;
+      out.breakDrs = scaledKmh > 42;
+      out.detachRearWingL = zoneId === 'RW_L' && scaledKmh > 27;
+      out.detachRearWingR = zoneId === 'RW_R' && scaledKmh > 27;
+      out.rearCrumpleAdd = sev * .21;
       break;
 
     case 'REAR_DIFFUSER_WING':

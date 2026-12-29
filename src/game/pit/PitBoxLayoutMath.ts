@@ -50,6 +50,7 @@ export type PitCrewLayoutRole =
   | 'tyre_off_fr'
   | 'tyre_off_rl'
   | 'tyre_off_rr'
+  | 'tyre_on_fl' | 'tyre_on_fr' | 'tyre_on_rl' | 'tyre_on_rr'
   | 'side_stab_l'
   | 'side_stab_r'
   | 'aero_front'
@@ -86,13 +87,13 @@ export interface CrewSlotWorld {
  * and wheel 1 (FR) & wheel 3 (RR) sit at +X_local (`latL < 0`).
  */
 export const CAR_ENVELOPE_LOCAL = {
-  frontWing: { minFwd: 1.98, maxFwd: 2.48, minLatL: -0.985, maxLatL: 0.985 } as Box2DLocal,
-  rearWing: { minFwd: -2.12, maxFwd: -1.52, minLatL: -0.78, maxLatL: 0.78 } as Box2DLocal,
-  body: { minFwd: -1.70, maxFwd: 1.98, minLatL: -0.78, maxLatL: 0.78 } as Box2DLocal,
-  wheelFL: { minFwd: 1.02, maxFwd: 1.68, minLatL: 0.77, maxLatL: 1.07 } as Box2DLocal,
-  wheelFR: { minFwd: 1.02, maxFwd: 1.68, minLatL: -1.07, maxLatL: -0.77 } as Box2DLocal,
-  wheelRL: { minFwd: -1.70, maxFwd: -1.00, minLatL: 0.77, maxLatL: 1.15 } as Box2DLocal,
-  wheelRR: { minFwd: -1.70, maxFwd: -1.00, minLatL: -1.15, maxLatL: -0.77 } as Box2DLocal,
+  frontWing: { minFwd: 2.26, maxFwd: 2.95, minLatL: -1.02, maxLatL: 1.02 },
+  rearWing: { minFwd: -2.47, maxFwd: -1.85, minLatL: -.63, maxLatL: .63 },
+  body: { minFwd: -1.70, maxFwd: 1.98, minLatL: -.89, maxLatL: .89 },
+  wheelFL: { minFwd: 1.437, maxFwd: 2.163, minLatL: .687, maxLatL: 1.004 },
+  wheelFR: { minFwd: 1.437, maxFwd: 2.163, minLatL: -1.004, maxLatL: -.687 },
+  wheelRL: { minFwd: -2.163, maxFwd: -1.437, minLatL: .605, maxLatL: 1.004 },
+  wheelRR: { minFwd: -2.163, maxFwd: -1.437, minLatL: -1.004, maxLatL: -.605 },
 } as const;
 
 export const CAR_KEEP_OUT_BOXES: readonly Box2DLocal[] = [
@@ -111,20 +112,20 @@ export const MIN_CAR_CLEARANCE_M = 0.28;
 export const MIN_CREW_SPACING_M = 0.72;
 
 /** Front/Rear Pirelli dimensions matching CarModel.ts buildWheels() */
-export const FRONT_WHEEL_RADIUS_M = 0.33;
-export const FRONT_WHEEL_WIDTH_M = 0.30;
-export const REAR_WHEEL_RADIUS_M = 0.35;
-export const REAR_WHEEL_WIDTH_M = 0.38;
+export const FRONT_WHEEL_RADIUS_M = .363;
+export const FRONT_WHEEL_WIDTH_M = .316;
+export const REAR_WHEEL_RADIUS_M = .363;
+export const REAR_WHEEL_WIDTH_M = .398;
 
 /**
  * Spare wheel thermal stand positions in car-local coordinates.
  * Positioned safely outside side_stab travel corridor (fwd=0) and tyre_tech service zones.
  */
 export const SPARE_WHEEL_LOCAL: readonly Local2D[] = [
-  { fwd: 0.68, latL: 2.34 },  // 0: FL
-  { fwd: 0.68, latL: -2.34 }, // 1: FR
-  { fwd: -0.68, latL: 2.34 }, // 2: RL
-  { fwd: -0.68, latL: -2.34 },// 3: RR
+  { fwd: 1.01, latL: 2.34 },  // 0: FL
+  { fwd: 1.01, latL: -2.34 }, // 1: FR
+  { fwd: -1.01, latL: 2.34 }, // 2: RL
+  { fwd: -1.01, latL: -2.34 },// 3: RR
 ];
 
 /**
@@ -132,10 +133,10 @@ export const SPARE_WHEEL_LOCAL: readonly Local2D[] = [
  * front aero mechanics detach/replace the front wing, keeping both operator and
  * his 1.04m quick-lift trolley jack strictly clear of wings, carriers, and lollipop.
  */
-export const FRONT_JACK_WING_ASIDE_LOCAL: Local2D = { fwd: 5.25, latL: 0.78 };
+export const FRONT_JACK_WING_ASIDE_LOCAL: Local2D = { fwd: 5.78, latL: 0.78 };
 
 /**
- * Car-local slot table for the full 16-specialist F1 pit crew.
+ * Car-local slot table for the full 20-specialist F1 pit crew.
  * Every servicePos, standbyPos, and exitPos is strictly outside the car safety envelope
  * and respects >= MIN_CREW_SPACING_M between every pair of mechanics.
  */
@@ -143,9 +144,9 @@ export const PIT_CREW_LOCAL_SLOTS: readonly CrewSlotSpec[] = [
   {
     role: 'front_jack',
     standbyLocal: { fwd: 3.98, latL: 1.95 },
-    serviceLocal: { fwd: 3.48, latL: 0.0 },
+    serviceLocal: { fwd: 3.76, latL: 0.0 },
     exitLocal: { fwd: 4.35, latL: 2.05 },
-    lookTargetLocal: { fwd: 2.40, latL: 0.0 },
+    lookTargetLocal: { fwd: 2.70, latL: 0.0 },
     baseRotYOffset: Math.PI, // faces -forward (nose)
   },
   {
@@ -158,80 +159,95 @@ export const PIT_CREW_LOCAL_SLOTS: readonly CrewSlotSpec[] = [
   },
   {
     role: 'tyre_tech_fl',
-    standbyLocal: { fwd: 1.28, latL: 2.86 },
-    serviceLocal: { fwd: 1.26, latL: 1.88 },
-    exitLocal: { fwd: 1.28, latL: 3.22 },
+    standbyLocal: { fwd: 1.76, latL: 2.86 },
+    serviceLocal: { fwd: 1.76, latL: 1.78 },
+    exitLocal: { fwd: 1.76, latL: 3.22 },
     floorRestLocal: { fwd: 2.68, latL: 2.66 },
-    lookTargetLocal: { fwd: 1.35, latL: 0.92 },
+    lookTargetLocal: { fwd: 1.80, latL: 0.845 },
     baseRotYOffset: Math.PI / 2,
     wheelIndex: 0,
   },
   {
     role: 'tyre_tech_fr',
-    standbyLocal: { fwd: 1.28, latL: -2.86 },
-    serviceLocal: { fwd: 1.26, latL: -1.88 },
-    exitLocal: { fwd: 1.28, latL: -3.22 },
+    standbyLocal: { fwd: 1.76, latL: -2.86 },
+    serviceLocal: { fwd: 1.76, latL: -1.78 },
+    exitLocal: { fwd: 1.76, latL: -3.22 },
     floorRestLocal: { fwd: 2.68, latL: -2.66 },
-    lookTargetLocal: { fwd: 1.35, latL: -0.92 },
+    lookTargetLocal: { fwd: 1.80, latL: -0.845 },
     baseRotYOffset: -Math.PI / 2,
     wheelIndex: 1,
   },
   {
     role: 'tyre_tech_rl',
-    standbyLocal: { fwd: -1.28, latL: 2.86 },
-    serviceLocal: { fwd: -1.26, latL: 1.92 },
-    exitLocal: { fwd: -1.28, latL: 3.22 },
+    standbyLocal: { fwd: -1.76, latL: 2.86 },
+    serviceLocal: { fwd: -1.76, latL: 1.78 },
+    exitLocal: { fwd: -1.76, latL: 3.22 },
     floorRestLocal: { fwd: -2.68, latL: 2.66 },
-    lookTargetLocal: { fwd: -1.35, latL: 0.96 },
+    lookTargetLocal: { fwd: -1.80, latL: 0.804 },
     baseRotYOffset: Math.PI / 2,
     wheelIndex: 2,
   },
   {
     role: 'tyre_tech_rr',
-    standbyLocal: { fwd: -1.28, latL: -2.86 },
-    serviceLocal: { fwd: -1.26, latL: -1.92 },
-    exitLocal: { fwd: -1.28, latL: -3.22 },
+    standbyLocal: { fwd: -1.76, latL: -2.86 },
+    serviceLocal: { fwd: -1.76, latL: -1.78 },
+    exitLocal: { fwd: -1.76, latL: -3.22 },
     floorRestLocal: { fwd: -2.68, latL: -2.66 },
-    lookTargetLocal: { fwd: -1.35, latL: -0.96 },
+    lookTargetLocal: { fwd: -1.80, latL: -0.804 },
     baseRotYOffset: -Math.PI / 2,
     wheelIndex: 3,
   },
   {
     role: 'tyre_off_fl',
-    standbyLocal: { fwd: 2.06, latL: 3.55 },
-    serviceLocal: { fwd: 2.04, latL: 2.02 },
-    exitLocal: { fwd: 2.06, latL: 3.95 },
-    lookTargetLocal: { fwd: 1.35, latL: 0.92 },
+    standbyLocal: { fwd: 2.50, latL: 3.55 },
+    serviceLocal: { fwd: 2.50, latL: 1.84 },
+    exitLocal: { fwd: 2.50, latL: 3.95 },
+    lookTargetLocal: { fwd: 1.80, latL: 0.845 },
     baseRotYOffset: Math.PI * 0.65,
     wheelIndex: 0,
   },
   {
     role: 'tyre_off_fr',
-    standbyLocal: { fwd: 2.06, latL: -3.55 },
-    serviceLocal: { fwd: 2.04, latL: -2.02 },
-    exitLocal: { fwd: 2.06, latL: -3.95 },
-    lookTargetLocal: { fwd: 1.35, latL: -0.92 },
+    standbyLocal: { fwd: 2.50, latL: -3.55 },
+    serviceLocal: { fwd: 2.50, latL: -1.84 },
+    exitLocal: { fwd: 2.50, latL: -3.95 },
+    lookTargetLocal: { fwd: 1.80, latL: -0.845 },
     baseRotYOffset: -Math.PI * 0.65,
     wheelIndex: 1,
   },
   {
     role: 'tyre_off_rl',
-    standbyLocal: { fwd: -2.06, latL: 3.55 },
-    serviceLocal: { fwd: -2.04, latL: 2.04 },
-    exitLocal: { fwd: -2.06, latL: 3.95 },
-    lookTargetLocal: { fwd: -1.35, latL: 0.96 },
+    standbyLocal: { fwd: -2.50, latL: 3.55 },
+    serviceLocal: { fwd: -2.50, latL: 2.04 },
+    exitLocal: { fwd: -2.50, latL: 3.95 },
+    lookTargetLocal: { fwd: -1.80, latL: 0.804 },
     baseRotYOffset: Math.PI * 0.35,
     wheelIndex: 2,
   },
   {
     role: 'tyre_off_rr',
-    standbyLocal: { fwd: -2.06, latL: -3.55 },
-    serviceLocal: { fwd: -2.04, latL: -2.04 },
-    exitLocal: { fwd: -2.06, latL: -3.95 },
-    lookTargetLocal: { fwd: -1.35, latL: -0.96 },
+    standbyLocal: { fwd: -2.50, latL: -3.55 },
+    serviceLocal: { fwd: -2.50, latL: -2.04 },
+    exitLocal: { fwd: -2.50, latL: -3.95 },
+    lookTargetLocal: { fwd: -1.80, latL: -0.804 },
     baseRotYOffset: -Math.PI * 0.35,
     wheelIndex: 3,
   },
+  // The wheel carrier waits behind the cradle on the inboard side of each
+  // axle, leaving the impact wrench and the outgoing wheel separate paths.
+  ...(['fl','fr','rl','rr'] as const).map((corner, wheelIndex): CrewSlotSpec => {
+    const end = wheelIndex < 2 ? 1 : -1;
+    const side = wheelIndex % 2 ? -1 : 1;
+    return {
+      role: `tyre_on_${corner}`,
+      standbyLocal: { fwd: end * .91, latL: side * 2.94 },
+      serviceLocal: { fwd: end * 1.01, latL: side * 1.63 },
+      exitLocal: { fwd: end * .91, latL: side * 3.32 },
+      lookTargetLocal: { fwd: end * 1.80, latL: side * .85 },
+      baseRotYOffset: side * Math.PI / 2,
+      wheelIndex,
+    };
+  }),
   {
     role: 'side_stab_l',
     standbyLocal: { fwd: 0.0, latL: 2.95 },
@@ -258,26 +274,26 @@ export const PIT_CREW_LOCAL_SLOTS: readonly CrewSlotSpec[] = [
   },
   {
     role: 'aero_front',
-    standbyLocal: { fwd: 3.12, latL: 2.95 },
-    serviceLocal: { fwd: 2.62, latL: 1.28 },
-    exitLocal: { fwd: 3.12, latL: 3.45 },
-    lookTargetLocal: { fwd: 2.16, latL: 0.62 },
+    standbyLocal: { fwd: 3.42, latL: 2.95 },
+    serviceLocal: { fwd: 3.18, latL: 1.335 },
+    exitLocal: { fwd: 3.42, latL: 3.45 },
+    lookTargetLocal: { fwd: 2.60, latL: 0.62 },
     baseRotYOffset: Math.PI * 0.62,
   },
   {
     role: 'aero_front_r',
-    standbyLocal: { fwd: 3.12, latL: -2.95 },
-    serviceLocal: { fwd: 2.62, latL: -1.28 },
-    exitLocal: { fwd: 3.12, latL: -3.45 },
-    lookTargetLocal: { fwd: 2.16, latL: -0.62 },
+    standbyLocal: { fwd: 3.42, latL: -2.95 },
+    serviceLocal: { fwd: 3.18, latL: -1.335 },
+    exitLocal: { fwd: 3.42, latL: -3.45 },
+    lookTargetLocal: { fwd: 2.60, latL: -0.62 },
     baseRotYOffset: -Math.PI * 0.62,
   },
   {
     role: 'aero_rear',
-    standbyLocal: { fwd: -3.06, latL: 2.80 },
-    serviceLocal: { fwd: -2.42, latL: 1.06 },
-    exitLocal: { fwd: -3.06, latL: 3.30 },
-    lookTargetLocal: { fwd: -1.86, latL: 0.52 },
+    standbyLocal: { fwd: -3.38, latL: 2.80 },
+    serviceLocal: { fwd: -2.88, latL: 1.06 },
+    exitLocal: { fwd: -3.38, latL: 3.30 },
+    lookTargetLocal: { fwd: -2.32, latL: 0.52 },
     baseRotYOffset: Math.PI * 0.35,
   },
 ];
@@ -493,29 +509,29 @@ function evalPrecomputedPolyline2D(
 const SCRAMBLE_WAYPOINTS_LOCAL: readonly (readonly Local2D[])[] = [
   // 0: FL — straight down wheel-gun lane cleanly between side_stab_l and tyre_off_fl
   [
-    { fwd: 1.26, latL: 15.0 },
-    { fwd: 1.26, latL: 2.86 },
+    { fwd: 1.76, latL: 15.0 },
+    { fwd: 1.76, latL: 2.86 },
   ],
   // 1: FR — wide perimeter arc strictly ahead of lollipop (5.55) and outside aero_front_r (-3.45) & tyre_off_fr (-3.95)
   [
     { fwd: 2.55, latL: 15.0 },
     { fwd: 6.55, latL: 6.20 },
     { fwd: 6.55, latL: -4.65 },
-    { fwd: 1.26, latL: -4.65 },
-    { fwd: 1.26, latL: -2.86 },
+    { fwd: 1.76, latL: -4.65 },
+    { fwd: 1.76, latL: -2.86 },
   ],
   // 2: RL — straight down wheel-gun lane cleanly between side_stab_l and tyre_off_rl
   [
-    { fwd: -1.26, latL: 15.0 },
-    { fwd: -1.26, latL: 2.86 },
+    { fwd: -1.76, latL: 15.0 },
+    { fwd: -1.76, latL: 2.86 },
   ],
   // 3: RR — wide perimeter arc strictly behind rear_jack (-3.72) & aero_rear (-3.06) and outside tyre_off_rr (-3.95)
   [
     { fwd: -2.55, latL: 15.0 },
     { fwd: -5.15, latL: 6.20 },
     { fwd: -5.15, latL: -4.65 },
-    { fwd: -1.26, latL: -4.65 },
-    { fwd: -1.26, latL: -2.86 },
+    { fwd: -1.76, latL: -4.65 },
+    { fwd: -1.76, latL: -2.86 },
   ],
 ];
 
@@ -544,10 +560,10 @@ export function computeScramblePathLocal(wheelIndex: number): [Local2D, Local2D,
   const garageLatL = 15.0; // Garage bay offset behind pit apron on the sideL side
   if (wheelIndex === 0) {
     return [
-      { fwd: 1.26, latL: garageLatL },
-      { fwd: 1.26, latL: 10.0 },
-      { fwd: 1.26, latL: 5.5 },
-      { fwd: 1.26, latL: 2.86 },
+      { fwd: 1.76, latL: garageLatL },
+      { fwd: 1.76, latL: 10.0 },
+      { fwd: 1.76, latL: 5.5 },
+      { fwd: 1.76, latL: 2.86 },
     ];
   }
   if (wheelIndex === 1) {
@@ -555,22 +571,22 @@ export function computeScramblePathLocal(wheelIndex: number): [Local2D, Local2D,
       { fwd: 2.55, latL: garageLatL },
       { fwd: 6.55, latL: 6.2 },
       { fwd: 6.55, latL: -4.65 },
-      { fwd: 1.26, latL: -2.86 },
+      { fwd: 1.76, latL: -2.86 },
     ];
   }
   if (wheelIndex === 2) {
     return [
-      { fwd: -1.26, latL: garageLatL },
-      { fwd: -1.26, latL: 10.0 },
-      { fwd: -1.26, latL: 5.5 },
-      { fwd: -1.26, latL: 2.86 },
+      { fwd: -1.76, latL: garageLatL },
+      { fwd: -1.76, latL: 10.0 },
+      { fwd: -1.76, latL: 5.5 },
+      { fwd: -1.76, latL: 2.86 },
     ];
   }
   return [
     { fwd: -2.55, latL: garageLatL },
     { fwd: -5.15, latL: 6.2 },
     { fwd: -5.15, latL: -4.65 },
-    { fwd: -1.26, latL: -2.86 },
+    { fwd: -1.76, latL: -2.86 },
   ];
 }
 

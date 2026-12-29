@@ -120,6 +120,7 @@ export class VehiclePhysics {
   // Telemetry & Grip (Pacejka Non-Linear Slip Dynamics)
   public slipRatio: number = 0;
   public isDrifting: boolean = false;
+  public rollingRadius = 2.05 / (2 * Math.PI);
   public wheelRotations = [0, 0, 0, 0];
   public visualSteerAngle: number = 0;
   public slipAngleRear: number = 0;
@@ -1016,7 +1017,7 @@ export class VehiclePhysics {
     this.roll += (targetRoll - this.roll) * Math.min(1.0, 18.0 * clampedDt);
 
     // --- 9. FORWARD WHEEL ROLLING (BLOQUEO DETIENE LAS 4 RUEDAS) ---
-    const wheelRotSpeed = this.speed / (2.05 / (2 * Math.PI));
+    const wheelRotSpeed = this.speed / this.rollingRadius;
     if (isLockupActive) {
       // Las 4 ruedas se bloquean inmóviles arrastrándose sobre el asfalto (lockup)
     } else {

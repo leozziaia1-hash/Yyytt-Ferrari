@@ -1433,14 +1433,14 @@ export class ParticleSystem {
         puff = {
           position: new THREE.Vector3(),
           velocity: new THREE.Vector3(),
-          size: 0.22,
-          maxSize: 1.1,
+          size: 0.048,
+          maxSize: 0.29,
           rotation: 0,
           rotationSpeed: 0,
-          opacity: 0.85,
-          maxOpacity: 0.85,
+          opacity: 0.14,
+          maxOpacity: 0.14,
           life: 0,
-          maxLife: 0.35,
+          maxLife: 0.16,
           colorR: 0.98,
           colorG: 0.99,
           colorB: 1.0,
@@ -1452,7 +1452,7 @@ export class ParticleSystem {
         puff = this.popOldest(this.smokePuffs)!;
       }
 
-      const speed = 3.2 + Math.random() * 4.2;
+      const speed = 1.4 + Math.random() * 1.8;
       puff.position.set(
         pos.x + (Math.random() - 0.5) * 0.08,
         pos.y + (Math.random() - 0.5) * 0.08,
@@ -1463,14 +1463,14 @@ export class ParticleSystem {
         dir.y * speed + (Math.random() - 0.5) * 0.8,
         dir.z * speed + (Math.random() - 0.5) * 0.8
       );
-      puff.size = 0.22;
-      puff.maxSize = 1.1 + Math.random() * 0.4;
+      puff.size = 0.048;
+      puff.maxSize = 0.24 + Math.random() * 0.10;
       puff.rotation = Math.random() * Math.PI * 2;
       puff.rotationSpeed = (Math.random() - 0.5) * 3.5;
-      puff.opacity = 0.85;
-      puff.maxOpacity = 0.85;
+      puff.opacity = 0.14;
+      puff.maxOpacity = 0.14;
       puff.life = 0;
-      puff.maxLife = 0.35 + Math.random() * 0.18;
+      puff.maxLife = 0.11 + Math.random() * 0.07;
       puff.colorR = 0.98;
       puff.colorG = 0.99;
       puff.colorB = 1.0;

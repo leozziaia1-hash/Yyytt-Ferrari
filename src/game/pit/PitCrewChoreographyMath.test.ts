@@ -19,6 +19,12 @@ import {
   FRONT_WING_MOUNT_FWD,
   JACK_DIMENSIONS,
   MAX_PIT_STOP_TOTAL_SECONDS,
+  gunPhase,
+  noseGripShift,
+  rearCarrierStep,
+  drsCalibrationStroke,
+  wheelCarrierPhase,
+  wheelServiceClock,
 } from './PitCrewChoreographyMath';
 
 function quinticSmooth(tRaw: number): number {
@@ -70,9 +76,9 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
   it('keeps DRS calibration target tightly bounded around rear wing actuator height', () => {
     for (let t = 0; t < 2.0; t += 0.1) {
       const target = computeDrsCalibrationTargetLocal(t, 0.20);
-      assert.ok(target.fwd >= -1.92 && target.fwd <= -1.76);
+      assert.ok(Math.abs(target.fwd + 2.32) <= .061);
       assert.ok(target.latL >= 0.48 && target.latL <= 0.64);
-      assert.ok(target.y >= 1.03 && target.y <= 1.13);
+      assert.ok(Math.abs(target.y - 1.155) <= .031);
     }
   });
 
@@ -125,7 +131,7 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
     assert.equal(locked.showDamagedWing, true);
   });
 
-  it('detaches old rear DRS flap and slots replacement before calibration', () => {
+  it('keeps both rear assemblies distinct while exchanging them and cycling the DRS', () => {
     const start = computeRearDrsSwapPhase(0.10);
     assert.equal(start.carDrsAttached, true);
     const pull = computeRearDrsSwapPhase(0.35);
@@ -137,7 +143,13 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
     const cal = computeRearDrsSwapPhase(0.82);
     assert.equal(cal.carDrsAttached, true);
     assert.equal(cal.showNewFlap, false);
-    assert.equal(cal.showDamagedFlap, false);
+    assert.equal(cal.showDamagedFlap, true);
+    assert.deepEqual(cal.damagedFlapOffset, slot.damagedFlapOffset);
+    assert.deepEqual(start.newFlapOffset, pull.newFlapOffset);
+    assert.ok(start.newFlapOffset.latL - cal.damagedFlapOffset.latL > 1.3);
+    assert.equal(drsCalibrationStroke(.53), 0);
+    assert.ok(drsCalibrationStroke(.81 * .94) > .99);
+    assert.equal(drsCalibrationStroke(.9), 0);
   });
 
   it('steps front_jack clear before wing detachment, avoids wing-mesh intersection, and returns before jacks_down', () => {
@@ -204,35 +216,38 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
       }
 
       if (p.exitBlend > 0) continue;
-      const curL = {
-        fwd: lerp2D(slotByRole.get('aero_front')!.standbyLocal, aeroL, p.enterBlend).fwd + p.mechanicOffsetFwd,
-        latL: lerp2D(slotByRole.get('aero_front')!.standbyLocal, aeroL, p.enterBlend).latL + p.mechanicOffsetLatL,
-      };
-      const curR = {
-        fwd: lerp2D(slotByRole.get('aero_front_r')!.standbyLocal, aeroR, p.enterBlend).fwd + p.mechanicOffsetFwd,
-        latL: lerp2D(slotByRole.get('aero_front_r')!.standbyLocal, aeroR, p.enterBlend).latL + p.mechanicOffsetLatL,
-      };
-      for (const [name, pt] of [
-        ['aero_front', curL],
-        ['aero_front_r', curR],
-      ] as const) {
-        for (const [obsName, obs] of [
-          ['front_jack', frontJack],
-          ['lollipop', lollipop],
-          ['tyre_off_fl', tyreOffFL],
-          ['tyre_off_fr', tyreOffFR],
+      for (const missing of [true, false]) {
+        const curL = {
+          fwd: lerp2D(slotByRole.get('aero_front')!.standbyLocal, aeroL, p.enterBlend).fwd + p.mechanicOffsetFwd,
+          latL: lerp2D(slotByRole.get('aero_front')!.standbyLocal, aeroL, p.enterBlend).latL + p.mechanicOffsetLatL - noseGripShift(fwSwapT, missing),
+        };
+        const curR = {
+          fwd: lerp2D(slotByRole.get('aero_front_r')!.standbyLocal, aeroR, p.enterBlend).fwd + p.mechanicOffsetFwd,
+          latL: lerp2D(slotByRole.get('aero_front_r')!.standbyLocal, aeroR, p.enterBlend).latL + p.mechanicOffsetLatL + noseGripShift(fwSwapT, missing),
+        };
+        assert.ok(Math.abs(curL.latL - curR.latL) >= MIN_CREW_SPACING_M);
+        for (const [name, pt] of [
+          ['aero_front', curL],
+          ['aero_front_r', curR],
         ] as const) {
-          const d = Math.hypot(pt.fwd - obs.fwd, pt.latL - obs.latL);
-          assert.ok(
-            d >= MIN_CREW_SPACING_M,
-            `Collision during wing swap serviceT=${serviceT.toFixed(2)}: ${name} vs ${obsName} = ${d.toFixed(3)}m`
-          );
+          for (const [obsName, obs] of [
+            ['front_jack', frontJack],
+            ['lollipop', lollipop],
+            ['tyre_off_fl', tyreOffFL],
+            ['tyre_off_fr', tyreOffFR],
+          ] as const) {
+            const d = Math.hypot(pt.fwd - obs.fwd, pt.latL - obs.latL);
+            assert.ok(
+              d >= MIN_CREW_SPACING_M,
+              `Collision during wing swap serviceT=${serviceT.toFixed(2)}: ${name} vs ${obsName} = ${d.toFixed(3)}m`
+            );
+          }
         }
       }
     }
   });
 
-  it('guarantees ALL 16 mechanics stay >= MIN_CREW_SPACING_M apart at every 0.02s frame across all 5 scenarios', () => {
+  it('guarantees all 20 mechanics stay >= MIN_CREW_SPACING_M apart at every 0.02s frame across all 5 scenarios', () => {
     const scenarios = [
       { name: 'Prepared tyres only', isPrepared: true, rawTyre: 2.9, repairExtra: 0, fwSwap: false, fwMinor: false, rwSwap: false, rwMinor: false },
       { name: 'Prepared full front+rear wing swap', isPrepared: true, rawTyre: 2.9, repairExtra: 5.5, fwSwap: true, fwMinor: true, rwSwap: true, rwMinor: true },
@@ -281,8 +296,19 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
             currentPos.set(role, { ...slotByRole.get(role)!.serviceLocal });
           }
 
+          // Fresh-wheel carriers start independently, as in PitStopManager.
+          for (let i = 0; i < 4; i++) {
+            const role = `tyre_on_${corners[i]}` as PitCrewLayoutRole;
+            const spec = slotByRole.get(role)!;
+            const clock = wheelServiceClock(t - 1, tyreDur, i);
+            const {carry, exit} = wheelCarrierPhase(clock, sc.isPrepared);
+            const inbound = lerp2D(spec.standbyLocal, spec.serviceLocal, carry);
+            currentPos.set(role, lerp2D(inbound, spec.exitLocal, exit));
+          }
+
           // Tyre techs
           for (let i = 0; i < 4; i++) {
+            const tyreClock = wheelServiceClock(t - 1, tyreDur, i);
             const role = `tyre_tech_${corners[i]}` as PitCrewLayoutRole;
             const spec = slotByRole.get(role)!;
             if (sc.isPrepared) {
@@ -319,6 +345,7 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
           // Tyre-off specialists
           const offStart = sc.isPrepared ? 0.0 : 0.48;
           for (let i = 0; i < 4; i++) {
+            const tyreClock = wheelServiceClock(t - 1, tyreDur, i);
             const role = `tyre_off_${corners[i]}` as PitCrewLayoutRole;
             const spec = slotByRole.get(role)!;
             if (tyreClock < offStart) {
@@ -386,7 +413,9 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
               currentPos.set('aero_rear', pt);
             } else {
               const pt = lerp2D(rearSpec.standbyLocal, rearSpec.serviceLocal, rw.enterBlend);
-              pt.fwd -= 0.24 * Math.sin(rw.enterBlend * Math.PI);
+              const step = rearCarrierStep(serviceT / .94);
+              pt.fwd -= 0.24 * Math.sin(rw.enterBlend * Math.PI) + .48 * step;
+              pt.latL += .95 * step;
               currentPos.set('aero_rear', pt);
             }
           } else if (sc.rwMinor) {
@@ -421,7 +450,7 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
           }
         }
 
-        // Assert ALL 16*15/2 = 120 pairs maintain >= MIN_CREW_SPACING_M
+        // Assert all 190 pairs maintain >= MIN_CREW_SPACING_M
         for (let a = 0; a < PIT_CREW_LOCAL_SLOTS.length; a++) {
           for (let b = a + 1; b < PIT_CREW_LOCAL_SLOTS.length; b++) {
             const ra = PIT_CREW_LOCAL_SLOTS[a].role;
@@ -440,3 +469,26 @@ describe('PitCrewChoreographyMath — Jack Lever, Wing Carry & DRS Kinematics', 
   });
 });
 
+
+it('stages each wheel independently and completes torque before jack release', () => {
+  for (const prepared of [true, false]) {
+    const duration = prepared ? 2.9 : 5.7;
+    const clocks = new Set<number>();
+    for (let i = 0; i < 4; i++) {
+      clocks.add(wheelServiceClock(.25, duration, i));
+      const phases = new Set<string>();
+      for (let frame = 0; frame < duration * 120; frame++) {
+        const clock = wheelServiceClock(frame / 120, duration, i);
+        const phase = gunPhase(clock, prepared);
+        const carrier = wheelCarrierPhase(clock, prepared);
+        if (phase === 'loosen') assert.equal(carrier.carry, 0);
+        if (phase === 'torque') assert.equal(carrier.carry, 1);
+        phases.add(phase);
+      }
+      assert.deepEqual([...phases], ['idle', 'loosen', 'torque']);
+      assert.equal(wheelServiceClock(duration, duration, i), 1);
+      assert.equal(wheelCarrierPhase(1, prepared).exit, 1);
+    }
+    assert.equal(clocks.size, 4);
+  }
+});

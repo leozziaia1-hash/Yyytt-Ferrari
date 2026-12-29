@@ -75,3 +75,22 @@ describe('PitCameraDirectorMath — Car-Local Multi-Angle Pit Broadcast Shots', 
     assert.ok(distC1 >= 4.0);
   });
 });
+
+it('follows the wheel crew on scheduled and surprise stops and cuts to both damaged assemblies', () => {
+  const frame = buildPitBoxFrame({x: 0, y: 0, z: 0}, 0);
+  const shot = (time: number, prepared: boolean, repair = false) => {
+    const duration = prepared ? 2.9 : 5.5;
+    const service = repair ? 8 : duration;
+    return computePitBroadcastShot(frame, {
+      phase: 'servicing', elapsedTime: 1 + time * service, totalDuration: service + 1.6,
+      carElevatedY: .2, tyreServiceDuration: duration, isPrepared: prepared,
+      needsFrontWingSwap: repair, needsRearWingRepair: repair,
+    });
+  };
+  assert.equal(shot(.36, true).id, 'wheel_detail');
+  assert.equal(shot(.36, false).id, 'service_sweep');
+  assert.equal(shot(.83, false).id, 'wheel_detail');
+  assert.equal(shot(.24, true, true).id, 'wing_swap');
+  assert.equal(shot(.53, true, true).id, 'drs_rear');
+  assert.equal(shot(.7, true, true).id, 'wing_swap');
+});

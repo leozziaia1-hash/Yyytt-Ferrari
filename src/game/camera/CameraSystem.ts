@@ -29,12 +29,13 @@ export class CameraSystem {
   public smoothedCamYaw: number = 0;
   public currentTargetFov: number = 58.0;
   public speedBuffetingTime: number = 0;
+  private lastPitShot?: string;
   public cameraTrauma: number = 0;
 
   private static readonly DIST_PRESETS: Record<CameraDistanceMode, CameraDistPreset> = {
-    near: { baseDist: 4.2, baseHeight: 1.68, lookAhead: 4.2, targetY: 0.86 },
-    medium: { baseDist: 5.9, baseHeight: 2.18, lookAhead: 5.2, targetY: 0.98 },
-    far: { baseDist: 8.9, baseHeight: 3.25, lookAhead: 6.8, targetY: 1.20 },
+    near: { baseDist: 5.55, baseHeight: 1.68, lookAhead: 3.2, targetY: 0.24 },
+    medium: { baseDist: 6.62, baseHeight: 2.25, lookAhead: 3.85, targetY: 0.40 },
+    far: { baseDist: 8.9, baseHeight: 3.25, lookAhead: 6, targetY: 0.72 },
   };
 
   constructor(camera: THREE.PerspectiveCamera) {
@@ -100,6 +101,7 @@ export class CameraSystem {
       pitStop.phase === 'jacks_up' ||
       pitStop.phase === 'servicing' ||
       pitStop.phase === 'jacks_down';
+    if (!isStationaryPitService) this.lastPitShot = undefined;
     const isReleased =
       pitStop.phase === 'released' ||
       pitStop.phase === 'exit_autopilot' ||
@@ -176,14 +178,22 @@ export class CameraSystem {
         carElevatedY: pitStop.carElevatedY,
         needsFrontWingSwap: pitStop.pitNeedsFrontWingSwap,
         needsRearWingRepair: pitStop.pitNeedsRearWingRepair,
+        tyreServiceDuration: pitStop.tyreServiceDuration,
+        isPrepared: pitStop.isPreparedPitStop,
       });
 
       pitStop.broadcastCamName = shot.label;
-      this.currentTargetFov = shot.fov;
+      const portraitScale = THREE.MathUtils.clamp(1.13 / this.camera.aspect, 1, 2.1);
+      this.currentTargetFov = 2 * THREE.MathUtils.radToDeg(
+        Math.atan(Math.tan(THREE.MathUtils.degToRad(shot.fov * .5)) * portraitScale)
+      );
 
-      // Fluid broadcast gimbal damping
-      const camPosLerp = 1.0 - Math.exp(-5.8 * dt);
-      const camTargetLerp = 1.0 - Math.exp(-7.2 * dt);
+      // Cut between cameras so the lens never travels through the cockpit
+      // or crew. Smooth dolly and tracking movement within a single shot.
+      const cut = shot.id !== this.lastPitShot;
+      this.lastPitShot = shot.id;
+      const camPosLerp = cut ? 1 : 1.0 - Math.exp(-5.8 * dt);
+      const camTargetLerp = cut ? 1 : 1.0 - Math.exp(-7.2 * dt);
 
       this.cameraPos.x += (shot.position.x - this.cameraPos.x) * camPosLerp;
       this.cameraPos.y += (shot.position.y - this.cameraPos.y) * camPosLerp;
@@ -193,7 +203,7 @@ export class CameraSystem {
       this.cameraTarget.y += (shot.target.y - this.cameraTarget.y) * camTargetLerp;
       this.cameraTarget.z += (shot.target.z - this.cameraTarget.z) * camTargetLerp;
 
-      const fovDelta = (this.currentTargetFov - this.camera.fov) * Math.min(1.0, 6.5 * dt);
+      const fovDelta = (this.currentTargetFov - this.camera.fov) * (cut ? 1 : Math.min(1.0, 6.5 * dt));
       if (Math.abs(fovDelta) > 0.002) {
         this.camera.fov += fovDelta;
         this.camera.updateProjectionMatrix();
@@ -319,7 +329,7 @@ export class CameraSystem {
       this.cameraPos.copy(this.camera.position);
       this.cameraTarget.set(
         carPos.x + camForwardX * distConfig.lookAhead,
-        carPos.y + distConfig.targetY,
+        carPos.y + effectiveTargetY,
         carPos.z + camForwardZ * distConfig.lookAhead
       );
 
@@ -337,9 +347,9 @@ export class CameraSystem {
 
     } else if (this.cameraMode === 'bumper') {
       this.camera.position.set(
-        carPos.x + forwardX * 2.52,
+        carPos.x + forwardX * 3.02,
         carPos.y + 0.40,
-        carPos.z + forwardZ * 2.52
+        carPos.z + forwardZ * 3.02
       );
       this.camera.lookAt(
         carPos.x + forwardX * 45.0,

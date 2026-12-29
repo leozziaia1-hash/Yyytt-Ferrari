@@ -42,6 +42,10 @@ export interface PitDamageInput {
   engineHealth: number;
   frontCrumple: number;
   rearCrumple: number;
+  endplateLeftDetached?: boolean;
+  endplateRightDetached?: boolean;
+  frontWingLeftUpperFlapDetached?: boolean;
+  frontWingRightUpperFlapDetached?: boolean;
   frontWingLeftDamage: number;
   frontWingRightDamage: number;
   frontWingLeftDetached: boolean;
@@ -170,7 +174,10 @@ export const MAX_EXTRA_REPAIR_SECONDS = 5.4;
 export function computePitRepairEstimate(damage: PitDamageInput): PitRepairEstimate {
   const fwMax = Math.max(damage.frontWingLeftDamage, damage.frontWingRightDamage);
   const hasFrontWingSwap =
-    damage.frontWingLeftDetached || damage.frontWingRightDetached || fwMax >= 0.55;
+    damage.frontWingLeftDetached || damage.frontWingRightDetached ||
+    !!damage.endplateLeftDetached || !!damage.endplateRightDetached ||
+    !!damage.frontWingLeftUpperFlapDetached || !!damage.frontWingRightUpperFlapDetached ||
+    damage.frontCrumple >= .36 || fwMax > .35;
   const hasMinorFwAdjust = !hasFrontWingSwap && fwMax >= 0.16;
 
   const hasRearWingRepair =

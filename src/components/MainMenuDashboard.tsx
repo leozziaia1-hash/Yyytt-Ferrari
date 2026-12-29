@@ -405,7 +405,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
     await onCreateRoom({
       playerName: playerName.trim() || 'Piloto Anfitrión',
       laps: mpLaps,
-      car1Name: 'F1 Turbo GP (Host)',
+      car1Name: 'Ferrari · 16',
       car2Name: 'F1 Turbo GP (Rival)',
       crewName: 'Pit Crew Scuderia',
       cameraDistance,

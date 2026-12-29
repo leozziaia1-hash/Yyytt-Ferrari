@@ -15,6 +15,7 @@
  */
 
 import * as THREE from 'three';
+import { DRS_HINGE, FERRARI_NAME, FerrariRig, setFerrariCompound } from './Ferrari';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { safeMergeBufferGeometries, safeMergeAndDispose } from '../utils/GeometryUtils';
 import { DamageState } from '../physics/VehiclePhysics';
@@ -181,7 +182,7 @@ export class CarModel {
   private mechanicalMetalMat!: THREE.MeshStandardMaterial;
   private haloMaterial!: THREE.MeshStandardMaterial;
   private goldMetalMat!: THREE.MeshStandardMaterial;
-  private centerlockNuts: THREE.Mesh[] = [];
+  private centerlockNuts: THREE.Object3D[] = [];
   public contactShadowMesh?: THREE.Mesh;
   private underbodyShadowTexture?: THREE.CanvasTexture;
   private underbodyShadowMaterial?: THREE.MeshBasicMaterial;
@@ -211,24 +212,276 @@ export class CarModel {
   private drsPointLight!: THREE.PointLight;
   private drsRockerArmLeft!: THREE.Mesh;
   private drsRockerArmRight!: THREE.Mesh;
+  public drsTestStroke = 0;
   private currentDrsAngle: number = 0.12; // Initial state: 0.12 rad (Closed High Downforce Mode)
   private drsVelocity: number = 0;
 
-  constructor(livery?: TeamLiveryConfig, isAi: boolean = false) {
+  public readonly ferrari?: FerrariRig;
+
+  constructor(livery?: TeamLiveryConfig, isAi: boolean = false, ferrariScene?: THREE.Group) {
     this.isAi = isAi;
     this.liveryConfig = livery || RACE_TEAMS[0];
     this.group = new THREE.Group();
     // Offset procedural body & wheels downward by 0.34m to cancel physics Y=0.35 elevation,
     // ensuring the tire contact patches and underfloor sit flush on the tarmac (Y=0.01) with zero floating.
     this.proceduralBodyGroup.position.set(0, -0.34, 0);
-    this.createLiveryTexture();
-    this.initMaterials();
-    this.buildCarBody();
-    this.buildWheels();
-    this.buildLights();
+    if (ferrariScene) {
+      this.currentModelName = FERRARI_NAME;
+      this.ferrari = new FerrariRig(ferrariScene, this.proceduralBodyGroup);
+      this.bindFerrari(this.ferrari);
+    } else {
+      this.createLiveryTexture();
+      this.initMaterials();
+      this.buildCarBody();
+      this.buildWheels();
+      this.buildLights();
+    }
     this.buildExhausts();
     this.buildUnderbodyContactShadow();
     this.ensureCastShadows();
+  }
+
+  private buildHelmet(carBodyGroup: THREE.Group): void {
+    // Driver Helmet Assembly with G-Force Inertial Head Movement
+    this.driverHelmet = new THREE.Group();
+    this.driverHelmet.position.set(0, 0.58, 0.04);
+
+    // 1. Aerodynamic Teardrop Helmet Shell with Gloss Clearcoat Automotive Finish (Batched Cranium & Chin)
+    const helmetColor = this.liveryConfig.accentColor
+      ? new THREE.Color(this.liveryConfig.accentColor)
+      : new THREE.Color(0xf1f5f9);
+    this.helmetShellMat = new THREE.MeshPhysicalMaterial({
+      color: helmetColor,
+      roughness: 0.16,
+      metalness: 0.35,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.025,
+      ior: 1.52,
+      envMapIntensity: 1.4,
+    });
+    const helmetCraniumGeo = new THREE.SphereGeometry(0.126, 24, 20);
+    helmetCraniumGeo.scale(0.92, 1.0, 1.10); // Sculpted aerodynamic racing profile
+
+    const chinGeo = new THREE.CylinderGeometry(0.086, 0.106, 0.072, 18);
+    chinGeo.scale(0.95, 1.0, 1.18);
+    chinGeo.translate(0, -0.048, 0.042);
+
+    const mergedHelmetShell = safeMergeAndDispose([helmetCraniumGeo, chinGeo]);
+    if (mergedHelmetShell) {
+      const helmetShellMesh = new THREE.Mesh(mergedHelmetShell, this.helmetShellMat);
+      helmetShellMesh.castShadow = true;
+      this.driverHelmet.add(helmetShellMesh);
+    }
+
+    // Chin Air Intake Scoop (Frontal airflow grille)
+    const chinVentGeo = new THREE.BoxGeometry(0.045, 0.016, 0.012);
+    const chinVent = new THREE.Mesh(chinVentGeo, new THREE.MeshBasicMaterial({ color: 0x09090b }));
+    chinVent.position.set(0, -0.045, 0.138);
+    this.driverHelmet.add(chinVent);
+
+    // 3. Multilayer Chromatic Iridium Mirrored Visor (Reflects sky, track & Halo)
+    this.helmetVisorMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1e293b,
+      roughness: 0.025,
+      metalness: 0.94,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      ior: 1.65,
+      reflectivity: 0.96,
+      envMapIntensity: 2.2,
+    });
+    // Curved visor following the eyeport arc
+    const visorGeo = new THREE.CylinderGeometry(0.124, 0.124, 0.044, 20, 1, true, -Math.PI * 0.36, Math.PI * 0.72);
+    const visorMesh = new THREE.Mesh(visorGeo, this.helmetVisorMat);
+    visorMesh.rotation.y = 0;
+    visorMesh.position.set(0, 0.014, 0.022);
+    this.driverHelmet.add(visorMesh);
+
+    // Visor Sunstrip / Sponsor Banner Band
+    const sunstripGeo = new THREE.CylinderGeometry(0.1245, 0.1245, 0.012, 20, 1, true, -Math.PI * 0.36, Math.PI * 0.72);
+    const sunstripMat = new THREE.MeshStandardMaterial({
+      color: 0x09090b,
+      roughness: 0.45,
+      metalness: 0.1,
+    });
+    const sunstripMesh = new THREE.Mesh(sunstripGeo, sunstripMat);
+    sunstripMesh.rotation.y = 0;
+    sunstripMesh.position.set(0, 0.032, 0.022);
+    this.driverHelmet.add(sunstripMesh);
+
+    // 4. Rear Aerodynamic Gurney Flap / Nape Diffuser Crest (Translucent Smoked Polycarbonate)
+    const napeSpoilerGeo = new THREE.BoxGeometry(0.11, 0.016, 0.055);
+    const napeSpoilerMat = new THREE.MeshPhysicalMaterial({
+      color: 0x334155,
+      transparent: true,
+      opacity: 0.65,
+      roughness: 0.12,
+      metalness: 0.1,
+      transmission: this.ferrari ? 0 : 0.6,
+      ior: 1.5,
+    });
+    const napeSpoiler = new THREE.Mesh(napeSpoilerGeo, napeSpoilerMat);
+    napeSpoiler.position.set(0, 0.035, -0.092);
+    napeSpoiler.rotation.x = -0.38;
+    this.driverHelmet.add(napeSpoiler);
+
+    // 5. Technical Satin Carbon HANS Device Collar (Around driver's neck base)
+    const hansGeo = new THREE.TorusGeometry(0.116, 0.022, 8, 18, Math.PI * 1.35);
+    const hansMesh = new THREE.Mesh(hansGeo, this.carbonMaterial);
+    hansMesh.rotation.x = Math.PI * 0.52;
+    hansMesh.rotation.z = -Math.PI * 0.675;
+    hansMesh.position.set(0, -0.075, -0.015);
+    this.driverHelmet.add(hansMesh);
+
+    carBodyGroup.add(this.driverHelmet);
+
+  }
+
+  private createFractureFactory() {
+    // --- Layer 3: Multi-Ply Composite Tear Stubs (Carbon Splinters + Nomex Core + Sheared Fibers) ---
+    const nomexCoreTex = this.nomexTearTexture ?? (this.nomexTearTexture = createNomexHoneycombTexture());
+    const frayedCarbonMat = new THREE.MeshStandardMaterial({
+      color: 0x16191f,
+      roughness: 0.84,
+      metalness: 0.18,
+      side: THREE.DoubleSide,
+    });
+    const frayedNomexMat = new THREE.MeshStandardMaterial({
+      map: nomexCoreTex,
+      color: 0xdca95a,
+      roughness: 0.80,
+      metalness: 0.06,
+      side: THREE.DoubleSide,
+    });
+    const frayedFiberMat = new THREE.MeshStandardMaterial({
+      color: 0xadb5c2,
+      roughness: 0.90,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+
+    const buildCompositeTearCluster = (scale: number = 1.0): THREE.Group => {
+      const cluster = new THREE.Group();
+      const carbonGeos: THREE.BufferGeometry[] = [];
+      const fiberGeos: THREE.BufferGeometry[] = [];
+      for (let f = 0; f < 10; f++) {
+        const shardLen = (0.10 + (f % 4) * 0.042) * scale;
+        const blade = new THREE.ConeGeometry((0.011 + (f % 3) * 0.004) * scale, shardLen, 3);
+        blade.scale(1.0, 1.0, 0.34);
+        blade.rotateZ(-Math.PI / 2 + ((f % 5) - 2) * 0.24);
+        blade.rotateY(((f % 3) - 1) * 0.32);
+        blade.translate(shardLen * 0.35, ((f % 3) - 1) * 0.022 * scale, ((f % 4) - 1.5) * 0.036 * scale);
+        carbonGeos.push(blade);
+      }
+      for (let t = 0; t < 8; t++) {
+        const hairLen = (0.09 + (t % 3) * 0.035) * scale;
+        const hair = new THREE.CylinderGeometry(0.0012 * scale, 0.0032 * scale, hairLen, 3);
+        hair.rotateZ(-Math.PI / 2 + ((t % 5) - 2) * 0.28);
+        hair.rotateY(((t % 3) - 1) * 0.38);
+        hair.translate(hairLen * 0.55, ((t % 3) - 1) * 0.018 * scale, ((t % 4) - 1.5) * 0.028 * scale);
+        fiberGeos.push(hair);
+      }
+      const mergedCarbon = safeMergeAndDispose(carbonGeos);
+      if (mergedCarbon) cluster.add(new THREE.Mesh(mergedCarbon, frayedCarbonMat));
+      const mergedFibers = safeMergeAndDispose(fiberGeos);
+      if (mergedFibers) cluster.add(new THREE.Mesh(mergedFibers, frayedFiberMat));
+      const coreWedge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.052 * scale, 0.028 * scale, 0.095 * scale),
+        frayedNomexMat
+      );
+      coreWedge.position.set(0.018 * scale, 0, 0);
+      coreWedge.rotation.z = 0.08;
+      cluster.add(coreWedge);
+      return cluster;
+    };
+
+    return buildCompositeTearCluster;
+  }
+
+  private bindFerrari(rig: FerrariRig): void {
+    this.group.add(this.proceduralBodyGroup, this.customModelGroup);
+    this.noseMesh = rig.nose;
+    this.frontWingGroup = rig.front;
+    this.frontWingLeftGroup = rig.left;
+    this.frontWingRightGroup = rig.right;
+    this.frontWingLeftMainGroup = rig.part('mainL');
+    this.frontWingRightMainGroup = rig.part('mainR');
+    this.frontWingLeftUpperFlapGroup = rig.part('upperL');
+    this.frontWingRightUpperFlapGroup = rig.part('upperR');
+    this.endplateLeftGroup = rig.part('frontEndL');
+    this.endplateRightGroup = rig.part('frontEndR');
+    this.wingGroup = rig.rear;
+    this.rwPylonLeft = rig.part('pylonL');
+    this.rwPylonRight = rig.part('pylonR');
+    this.rwEndplateLeft = rig.part('rearEndL');
+    this.rwEndplateRight = rig.part('rearEndR');
+    this.drsPivotGroup = rig.part('drs');
+    this.currentDrsAngle = 0;
+    // Rotate around the actual fractured joints instead of the centre of the car.
+    rig.front.pivot = new THREE.Vector3(0, .30, 1.97);
+    rig.left.pivot = new THREE.Vector3(-.10, .14, 2.64);
+    rig.right.pivot = new THREE.Vector3(.10, .14, 2.64);
+    rig.rear.pivot = new THREE.Vector3(0, .45, -1.85);
+    this.taillightMaterial = rig.rainLight;
+    this.exhaustGlowMat = rig.surface('exhaust','Inconel quemado').material;
+    this.brakeDiscMaterial = rig.brakes;
+    this.steeringWheel = rig.part('steering');
+    this.carbonMaterial = rig.surface('body','Carbono · seco').material;
+    this.buildHelmet(this.proceduralBodyGroup);
+    this.driverHelmet.position.set(0, .797, .124);
+    this.driverHelmet.scale.setScalar(1.09);
+    const stripe = new THREE.Mesh(
+      new THREE.SphereGeometry(.127, 32, 4, 0, 2*Math.PI, .85, .115),
+      new THREE.MeshStandardMaterial({ color: 0xf6f6f2, roughness: .32 })
+    );
+    stripe.scale.set(.92, 1, 1.10);
+    this.driverHelmet.add(stripe);
+    this.helmetShellMat?.color.setHex(0xe32626);
+    for (const name of ['Verde', 'Diodos', 'Azul']) {
+      const row = rig.surface('steering', name);
+      row.material = row.material.clone();
+      this.revLedMeshes.push(row);
+    }
+    const fracture = this.createFractureFactory();
+    const tear = (parent: THREE.Group, x:number, y:number, z:number, yaw:number) => {
+      const cluster = fracture(.75);
+      cluster.position.set(x,y,z);
+      cluster.rotation.y = yaw;
+      cluster.visible = false;
+      parent.add(cluster);
+      return cluster;
+    };
+    this.frayedFwLeftGroup = tear(rig.front,-.10,.14,2.68,Math.PI);
+    this.frayedFwRightGroup = tear(rig.front,.10,.14,2.68,0);
+    this.frayedNoseGroup = tear(rig.front,0,.17,2.79,-Math.PI/2);
+    this.frayedRwLeftGroup = tear(rig.rear,-.082,.77,-1.98,Math.PI);
+    this.frayedRwRightGroup = tear(rig.rear,.082,.77,-1.98,0);
+    // Bulkhead exposed when the complete nose assembly is unlatched.
+    const bulkhead = new THREE.Mesh(new THREE.CylinderGeometry(.15,.15,.025,16),this.carbonMaterial);
+    bulkhead.rotation.x = Math.PI/2;
+    bulkhead.scale.z = .5;
+    bulkhead.position.set(0,.365,1.958);
+    this.proceduralBodyGroup.add(bulkhead);
+
+    const tetherMat = new THREE.MeshStandardMaterial({color:0xc59338,roughness:.7});
+    for (let i=0; i<4; i++) {
+      const pivot = rig.sockets[i];
+      const wheel = rig.part('wheel'+i);
+      this.wheelPivots.push(pivot);
+      if (i<2) this.wheelPivotsFront.push(pivot);
+      this.wheelMeshes.push(wheel);
+      this.centerlockNuts.push(rig.part('nut'+i));
+      const tread = rig.surface('wheel'+i,'Neumático · banda');
+      tread.material = tread.material.clone();
+      this.tireMeshList.push(tread);
+      this.brakeDiscs.push(rig.rotors[i]);
+      const tether = new THREE.Mesh(new THREE.CylinderGeometry(.006,.006,1,7),tetherMat);
+      this.zylonTetherAnchors.push({ x: i%2 ? .18 : -.18, y:.34, z:pivot.position.z });
+      this.zylonTetherMeshes.push(tether);
+      tether.visible = false;
+      this.proceduralBodyGroup.add(tether);
+    }
+    this.setTireCompoundVisuals('soft');
   }
 
   /**
@@ -251,6 +504,7 @@ export class CarModel {
         if (obj === this.contactShadowMesh) {
           obj.castShadow = false;
         } else if (
+          (this.ferrari && obj.geometry.attributes.position?.count > 550) ||
           obj === this.noseMesh ||
           (Array.isArray(obj.material)
             ? obj.material.some((m) => shadowMaterials.has(m))
@@ -2398,63 +2652,7 @@ export class CarModel {
 
     carBodyGroup.add(frontWingGroup);
 
-    // --- Layer 3: Multi-Ply Composite Tear Stubs (Carbon Splinters + Nomex Core + Sheared Fibers) ---
-    const nomexCoreTex = this.nomexTearTexture ?? (this.nomexTearTexture = createNomexHoneycombTexture());
-    const frayedCarbonMat = new THREE.MeshStandardMaterial({
-      color: 0x16191f,
-      roughness: 0.84,
-      metalness: 0.18,
-      side: THREE.DoubleSide,
-    });
-    const frayedNomexMat = new THREE.MeshStandardMaterial({
-      map: nomexCoreTex,
-      color: 0xdca95a,
-      roughness: 0.80,
-      metalness: 0.06,
-      side: THREE.DoubleSide,
-    });
-    const frayedFiberMat = new THREE.MeshStandardMaterial({
-      color: 0xadb5c2,
-      roughness: 0.90,
-      metalness: 0.04,
-      side: THREE.DoubleSide,
-    });
-
-    const buildCompositeTearCluster = (scale: number = 1.0): THREE.Group => {
-      const cluster = new THREE.Group();
-      const carbonGeos: THREE.BufferGeometry[] = [];
-      const fiberGeos: THREE.BufferGeometry[] = [];
-      for (let f = 0; f < 10; f++) {
-        const shardLen = (0.10 + (f % 4) * 0.042) * scale;
-        const blade = new THREE.ConeGeometry((0.011 + (f % 3) * 0.004) * scale, shardLen, 3);
-        blade.scale(1.0, 1.0, 0.34);
-        blade.rotateZ(-Math.PI / 2 + ((f % 5) - 2) * 0.24);
-        blade.rotateY(((f % 3) - 1) * 0.32);
-        blade.translate(shardLen * 0.35, ((f % 3) - 1) * 0.022 * scale, ((f % 4) - 1.5) * 0.036 * scale);
-        carbonGeos.push(blade);
-      }
-      for (let t = 0; t < 8; t++) {
-        const hairLen = (0.09 + (t % 3) * 0.035) * scale;
-        const hair = new THREE.CylinderGeometry(0.0012 * scale, 0.0032 * scale, hairLen, 3);
-        hair.rotateZ(-Math.PI / 2 + ((t % 5) - 2) * 0.28);
-        hair.rotateY(((t % 3) - 1) * 0.38);
-        hair.translate(hairLen * 0.55, ((t % 3) - 1) * 0.018 * scale, ((t % 4) - 1.5) * 0.028 * scale);
-        fiberGeos.push(hair);
-      }
-      const mergedCarbon = safeMergeAndDispose(carbonGeos);
-      if (mergedCarbon) cluster.add(new THREE.Mesh(mergedCarbon, frayedCarbonMat));
-      const mergedFibers = safeMergeAndDispose(fiberGeos);
-      if (mergedFibers) cluster.add(new THREE.Mesh(mergedFibers, frayedFiberMat));
-      const coreWedge = new THREE.Mesh(
-        new THREE.BoxGeometry(0.052 * scale, 0.028 * scale, 0.095 * scale),
-        frayedNomexMat
-      );
-      coreWedge.position.set(0.018 * scale, 0, 0);
-      coreWedge.rotation.z = 0.08;
-      cluster.add(coreWedge);
-      return cluster;
-    };
-
+    const buildCompositeTearCluster = this.createFractureFactory();
     this.frayedFwRightGroup = buildCompositeTearCluster(1.0);
     this.frayedFwRightGroup.position.set(0.155, 0.118, 2.18);
     this.frayedFwRightGroup.visible = false;
@@ -3046,99 +3244,7 @@ export class CarModel {
       carBodyGroup.add(beltMesh);
     }
 
-    // Driver Helmet Assembly with G-Force Inertial Head Movement
-    this.driverHelmet = new THREE.Group();
-    this.driverHelmet.position.set(0, 0.58, 0.04);
-
-    // 1. Aerodynamic Teardrop Helmet Shell with Gloss Clearcoat Automotive Finish (Batched Cranium & Chin)
-    const helmetColor = this.liveryConfig.accentColor
-      ? new THREE.Color(this.liveryConfig.accentColor)
-      : new THREE.Color(0xf1f5f9);
-    this.helmetShellMat = new THREE.MeshPhysicalMaterial({
-      color: helmetColor,
-      roughness: 0.16,
-      metalness: 0.35,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.025,
-      ior: 1.52,
-      envMapIntensity: 1.4,
-    });
-    const helmetCraniumGeo = new THREE.SphereGeometry(0.126, 24, 20);
-    helmetCraniumGeo.scale(0.92, 1.0, 1.10); // Sculpted aerodynamic racing profile
-
-    const chinGeo = new THREE.CylinderGeometry(0.086, 0.106, 0.072, 18);
-    chinGeo.scale(0.95, 1.0, 1.18);
-    chinGeo.translate(0, -0.048, 0.042);
-
-    const mergedHelmetShell = safeMergeAndDispose([helmetCraniumGeo, chinGeo]);
-    if (mergedHelmetShell) {
-      const helmetShellMesh = new THREE.Mesh(mergedHelmetShell, this.helmetShellMat);
-      helmetShellMesh.castShadow = true;
-      this.driverHelmet.add(helmetShellMesh);
-    }
-
-    // Chin Air Intake Scoop (Frontal airflow grille)
-    const chinVentGeo = new THREE.BoxGeometry(0.045, 0.016, 0.012);
-    const chinVent = new THREE.Mesh(chinVentGeo, new THREE.MeshBasicMaterial({ color: 0x09090b }));
-    chinVent.position.set(0, -0.045, 0.138);
-    this.driverHelmet.add(chinVent);
-
-    // 3. Multilayer Chromatic Iridium Mirrored Visor (Reflects sky, track & Halo)
-    this.helmetVisorMat = new THREE.MeshPhysicalMaterial({
-      color: 0x1e293b,
-      roughness: 0.025,
-      metalness: 0.94,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      ior: 1.65,
-      reflectivity: 0.96,
-      envMapIntensity: 2.2,
-    });
-    // Curved visor following the eyeport arc
-    const visorGeo = new THREE.CylinderGeometry(0.124, 0.124, 0.044, 20, 1, true, -Math.PI * 0.36, Math.PI * 0.72);
-    const visorMesh = new THREE.Mesh(visorGeo, this.helmetVisorMat);
-    visorMesh.rotation.y = Math.PI;
-    visorMesh.position.set(0, 0.014, 0.022);
-    this.driverHelmet.add(visorMesh);
-
-    // Visor Sunstrip / Sponsor Banner Band
-    const sunstripGeo = new THREE.CylinderGeometry(0.1245, 0.1245, 0.012, 20, 1, true, -Math.PI * 0.36, Math.PI * 0.72);
-    const sunstripMat = new THREE.MeshStandardMaterial({
-      color: 0x09090b,
-      roughness: 0.45,
-      metalness: 0.1,
-    });
-    const sunstripMesh = new THREE.Mesh(sunstripGeo, sunstripMat);
-    sunstripMesh.rotation.y = Math.PI;
-    sunstripMesh.position.set(0, 0.032, 0.022);
-    this.driverHelmet.add(sunstripMesh);
-
-    // 4. Rear Aerodynamic Gurney Flap / Nape Diffuser Crest (Translucent Smoked Polycarbonate)
-    const napeSpoilerGeo = new THREE.BoxGeometry(0.11, 0.016, 0.055);
-    const napeSpoilerMat = new THREE.MeshPhysicalMaterial({
-      color: 0x334155,
-      transparent: true,
-      opacity: 0.65,
-      roughness: 0.12,
-      metalness: 0.1,
-      transmission: 0.6,
-      ior: 1.5,
-    });
-    const napeSpoiler = new THREE.Mesh(napeSpoilerGeo, napeSpoilerMat);
-    napeSpoiler.position.set(0, 0.035, -0.092);
-    napeSpoiler.rotation.x = -0.38;
-    this.driverHelmet.add(napeSpoiler);
-
-    // 5. Technical Satin Carbon HANS Device Collar (Around driver's neck base)
-    const hansGeo = new THREE.TorusGeometry(0.116, 0.022, 8, 18, Math.PI * 1.35);
-    const hansMesh = new THREE.Mesh(hansGeo, this.carbonMaterial);
-    hansMesh.rotation.x = Math.PI * 0.52;
-    hansMesh.rotation.z = -Math.PI * 0.675;
-    hansMesh.position.set(0, -0.075, -0.015);
-    this.driverHelmet.add(hansMesh);
-
-    carBodyGroup.add(this.driverHelmet);
-
+    this.buildHelmet(carBodyGroup);
     this.proceduralBodyGroup.add(carBodyGroup);
     this.group.add(this.proceduralBodyGroup);
     this.group.add(this.customModelGroup);
@@ -3381,7 +3487,7 @@ export class CarModel {
    * Builds dual titanium/inconel exhaust tips and dynamic backfire flames
    */
   private buildExhausts(): void {
-    const exhaustPositions = [
+    const exhaustPositions = this.ferrari ? [{x:0, y:.478, z:-2.259}] : [
       { x: -0.065, y: 0.44, z: -1.48 },
       { x: 0.065, y: 0.44, z: -1.48 },
     ];
@@ -3397,7 +3503,7 @@ export class CarModel {
       const pipeGeo = new THREE.CylinderGeometry(0.038, 0.042, 0.16, 14, 1, true);
       pipeGeo.rotateX(Math.PI / 2);
       const pipeMesh = new THREE.Mesh(pipeGeo, this.exhaustGlowMat);
-      tipGroup.add(pipeMesh);
+      if (!this.ferrari) tipGroup.add(pipeMesh);
 
       const flameGeo = new THREE.ConeGeometry(0.055, 0.38, 10, 4, true);
       flameGeo.rotateX(-Math.PI / 2);
@@ -3452,7 +3558,7 @@ export class CarModel {
 
     if (!this.isAi) {
       this.exhaustPointLight = new THREE.PointLight(0xff6600, 0, 6, 2);
-      this.exhaustPointLight.position.set(0, 0.44, -1.65);
+      this.exhaustPointLight.position.set(0, 0.46, this.ferrari ? -2.37 : -1.65);
       this.proceduralBodyGroup.add(this.exhaustPointLight);
     }
   }
@@ -3484,14 +3590,13 @@ export class CarModel {
   public setWheelVisible(wheelIdx: number, visible: boolean): void {
     if (this.wheelMeshes[wheelIdx]) {
       this.wheelMeshes[wheelIdx].visible = visible;
+      if (this.ferrari) this.ferrari.exposedHubs[wheelIdx].visible = !visible;
     }
   }
 
   public setAllWheelsVisible(visible: boolean = true): void {
     for (let i = 0; i < 4; i++) {
-      if (this.wheelMeshes[i]) {
-        this.wheelMeshes[i].visible = visible;
-      }
+      this.setWheelVisible(i, visible);
     }
   }
 
@@ -3513,6 +3618,10 @@ export class CarModel {
     const config = TIRE_COMPOUNDS[compound] || TIRE_COMPOUNDS.soft;
     const colorHexStr = `#${config.stripeColorHex.toString(16).padStart(6, '0')}`;
     this.currentTireCompoundColor = colorHexStr;
+    if (this.ferrari) {
+      this.wheelMeshes.forEach((wheel, i) => setFerrariCompound(wheel, config.id, this.ferrari!.wheelBlur[i]));
+      return;
+    }
     const newSidewallTex = this.createTireSidewallTexture(colorHexStr);
     const newBlurTex = this.createWheelRadialBlurTexture(colorHexStr);
     this.tireStripeMaterials.forEach((mat) => {
@@ -3601,6 +3710,12 @@ export class CarModel {
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
 
+    if (this.ferrari) {
+      this.wingGroup.localToWorld(leftTip.set(-.60,.95,-2.36));
+      this.wingGroup.localToWorld(rightTip.set(.60,.95,-2.36));
+      rearDir.set(-sinY,0,-cosY);
+      return;
+    }
     const wingLocalZ = -1.82;
     const wingLocalY = 0.92;
     const wingHalfW = 0.74;
@@ -3630,8 +3745,8 @@ export class CarModel {
     let leftScraping = false;
     let rightScraping = false;
 
-    if (this.frontWingLeftGroup && this.frontWingLeftGroup.visible && this.frontWingLeftMainGroup?.visible) {
-      this._scratchWingL.set(-0.95, 0.04, 2.24);
+    if (this.frontWingGroup.visible && this.frontWingLeftGroup && this.frontWingLeftGroup.visible && this.frontWingLeftMainGroup?.visible) {
+      this._scratchWingL.set(-0.95, this.ferrari ? .108 : .04, this.ferrari ? 2.65 : 2.24);
       this.frontWingLeftGroup.localToWorld(this._scratchWingL);
       leftOut.copy(this._scratchWingL);
       if (leftOut.y <= 0.06 || this.frontWingDragIntensity.left > 0.04) {
@@ -3642,8 +3757,8 @@ export class CarModel {
       leftOut.set(0, -999, 0);
     }
 
-    if (this.frontWingRightGroup && this.frontWingRightGroup.visible && this.frontWingRightMainGroup?.visible) {
-      this._scratchWingR.set(0.95, 0.04, 2.24);
+    if (this.frontWingGroup.visible && this.frontWingRightGroup && this.frontWingRightGroup.visible && this.frontWingRightMainGroup?.visible) {
+      this._scratchWingR.set(0.95, this.ferrari ? .108 : .04, this.ferrari ? 2.65 : 2.24);
       this.frontWingRightGroup.localToWorld(this._scratchWingR);
       rightOut.copy(this._scratchWingR);
       if (rightOut.y <= 0.06 || this.frontWingDragIntensity.right > 0.04) {
@@ -3708,6 +3823,12 @@ export class CarModel {
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
 
+    if (this.ferrari) {
+      this.proceduralBodyGroup.localToWorld(leftPipe.set(-.022,.478,-2.26));
+      this.proceduralBodyGroup.localToWorld(rightPipe.set(.022,.478,-2.26));
+      rearDir.set(-sinY,0,-cosY);
+      return;
+    }
     const pipeZ = -1.48;
     const pipeY = 0.44;
     const pipeDist = 0.065;
@@ -3817,6 +3938,16 @@ export class CarModel {
   }
 
   public repairWingVisuals(): void {
+    this.ferrari?.updateBody(0,0,0);
+    this.ferrari?.wheelCarriers.forEach((carrier,i) => {
+      carrier.scale.setScalar(1);
+      this.ferrari!.updateSuspension(i,0,false);
+    });
+    if (this.ferrari) {
+      this.ferrari.part('bridge').position.z = 0;
+      this.frayedFwLeftGroup.position.z = this.frayedFwRightGroup.position.z = 2.68;
+      this.frayedNoseGroup.position.z = 2.79;
+    }
     this.frontWingLeftOsc = { roll: 0, pitch: 0, y: 0 };
     this.frontWingLeftVel = { roll: 0, pitch: 0, y: 0 };
     this.frontWingRightOsc = { roll: 0, pitch: 0, y: 0 };
@@ -3829,7 +3960,8 @@ export class CarModel {
     this.rearWingOscVel = { roll: 0, pitch: 0, yaw: 0, y: 0, z: 0 };
     this.drsOscAngle = { roll: 0, pitch: 0 };
     this.drsOscVel = { roll: 0, pitch: 0 };
-    this.currentDrsAngle = 0.12;
+    this.drsTestStroke = 0;
+    this.currentDrsAngle = this.ferrari ? 0 : .12;
     (Object.keys(this._prevPartDetached) as DetachablePartId[]).forEach((k) => {
       this._prevPartDetached[k] = false;
     });
@@ -3866,8 +3998,9 @@ export class CarModel {
     }
     if (this.drsPivotGroup) {
       this.drsPivotGroup.visible = true;
-      this.drsPivotGroup.position.set(0, 0.88, -1.86);
-      this.drsPivotGroup.rotation.set(0.12, 0, 0);
+      if (this.ferrari) this.drsPivotGroup.position.copy(DRS_HINGE);
+      else this.drsPivotGroup.position.set(0, .88, -1.86);
+      this.drsPivotGroup.rotation.set(this.currentDrsAngle, 0, 0);
     }
     if (this.noseMesh?.morphTargetInfluences) {
       this.noseMesh.morphTargetInfluences[0] = 0;
@@ -3914,6 +4047,11 @@ export class CarModel {
 
   /** Restores only the front wing & nosecone visuals (leaving rear wing untouched until its crew finishes). */
   public repairFrontWingVisuals(): void {
+    if (this.ferrari) {
+      this.ferrari.part('bridge').position.z = 0;
+      this.frayedFwLeftGroup.position.z = this.frayedFwRightGroup.position.z = 2.68;
+      this.frayedNoseGroup.position.z = 2.79;
+    }
     this.frontWingLeftOsc = { roll: 0, pitch: 0, y: 0 };
     this.frontWingLeftVel = { roll: 0, pitch: 0, y: 0 };
     this.frontWingRightOsc = { roll: 0, pitch: 0, y: 0 };
@@ -3968,7 +4106,8 @@ export class CarModel {
     this.rearWingOscVel = { roll: 0, pitch: 0, yaw: 0, y: 0, z: 0 };
     this.drsOscAngle = { roll: 0, pitch: 0 };
     this.drsOscVel = { roll: 0, pitch: 0 };
-    this.currentDrsAngle = 0.12;
+    this.drsTestStroke = 0;
+    this.currentDrsAngle = this.ferrari ? 0 : .12;
     this._prevPartDetached.rw_endplate_l = false;
     this._prevPartDetached.rw_endplate_r = false;
     if (this.rwEndplateLeft) this.rwEndplateLeft.visible = true;
@@ -3982,8 +4121,9 @@ export class CarModel {
     }
     if (this.drsPivotGroup) {
       this.drsPivotGroup.visible = true;
-      this.drsPivotGroup.position.set(0, 0.88, -1.86);
-      this.drsPivotGroup.rotation.set(0.12, 0, 0);
+      if (this.ferrari) this.drsPivotGroup.position.copy(DRS_HINGE);
+      else this.drsPivotGroup.position.set(0, .88, -1.86);
+      this.drsPivotGroup.rotation.set(this.currentDrsAngle, 0, 0);
     }
     if (this.frayedRwLeftGroup) this.frayedRwLeftGroup.visible = false;
     if (this.frayedRwRightGroup) this.frayedRwRightGroup.visible = false;
@@ -4061,6 +4201,7 @@ export class CarModel {
         const tetherSag = isTethered ? -0.055 : 0;
         this.wheelPivots[i].position.y = this.wheelPivots[i].userData.baseY + comp + punctureDrop + tetherSag;
 
+        this.ferrari?.updateSuspension(i, comp + punctureDrop + tetherSag, isTethered);
         const brokenCamber = (i === 0 || i === 2) ? rawCamber : -rawCamber;
         const tetherExtraTilt = isTethered ? ((i % 2 === 0 ? 1 : -1) * 0.14) : 0;
 
@@ -4089,10 +4230,6 @@ export class CarModel {
         const anchor = this.zylonTetherAnchors[i];
         if (tetherMesh && anchor && isTethered) {
           this._tetherHubPos.set(this.wheelPivots[i].position.x, this.wheelPivots[i].position.y, this.wheelPivots[i].position.z);
-          if (i < 2 && this.wheelPivotsFront[i]) {
-            this.wheelPivotsFront[i].updateMatrix();
-            this._tetherHubPos.applyMatrix4(this.wheelPivotsFront[i].matrix);
-          }
           const seg = computeTetherSegmentTransform(
             anchor.x, anchor.y, anchor.z,
             this._tetherHubPos.x, this._tetherHubPos.y, this._tetherHubPos.z
@@ -4108,7 +4245,12 @@ export class CarModel {
       if (this.wheelMeshes[i]) {
         this.wheelMeshes[i].rotation.x = wheelRotations[i];
 
-        if (punctured) {
+        if (this.ferrari) {
+          this.ferrari.updateWheelBlur(i, wheelRotations[i], dt);
+          // The contact patch stays down while the rim spins about the hub.
+          this.ferrari.wheelCarriers[i].scale.set(punctured ? 1.06 : 1,
+            punctured ? .79 + .009*Math.sin(wheelRotations[i]*2) : 1, 1);
+        } else if (punctured) {
           const flatPulse = 0.76 + Math.sin(wheelRotations[i] * 2.0) * 0.04;
           this.wheelMeshes[i].scale.set(1.06, flatPulse, 1.06);
         } else {
@@ -4143,7 +4285,11 @@ export class CarModel {
       // Dynamic Rubber Thermal PBR & Wear with continuous smooth color/roughness interpolation
       if (this.tireMeshList[i]) {
         const mat = this.tireMeshList[i].material as THREE.MeshStandardMaterial;
-        if (punctured) {
+        if (this.ferrari) {
+          // The GLB contains the actual tread albedo. Only modulate its wear.
+          mat.roughness = .93 - .19 * thermalFactor + .06 * Math.min(1,wear/100);
+          mat.color.setScalar(punctured ? .57 : .97 + Math.min(1,wear/100)*.24);
+        } else if (punctured) {
           const pRate = Math.min(1.0, 6.0 * dt);
           mat.roughness = THREE.MathUtils.lerp(mat.roughness, 0.96, pRate);
           mat.metalness = THREE.MathUtils.lerp(mat.metalness, 0.02, pRate);
@@ -4480,7 +4626,16 @@ export class CarModel {
     // =========================================================================
     if (this.frontWingGroup) {
       // Overall front nose assembly pitch down with nosecone crumple
-      this.frontWingGroup.rotation.x = -damage.frontCrumple * 0.20;
+      this.frontWingGroup.rotation.x = -damage.frontCrumple * (this.ferrari ? .045 : .20);
+      if (this.ferrari) {
+        const crush = damage.frontCrumple;
+        this.ferrari.part('bridge').position.z = -crush * .22;
+        // Bring the surviving planes back with the crushed bridge. Keep
+        // their outer edges clear of the leading faces of the tyres.
+        this.ferrari.left.position.z = this.ferrari.right.position.z = -crush * .095;
+        this.frayedFwLeftGroup.position.z = this.frayedFwRightGroup.position.z = 2.68 - crush * .22;
+        this.frayedNoseGroup.position.z = 2.79 - damage.frontCrumple * .29;
+      }
 
       const t = this.wingFlutterTime;
 
@@ -4528,7 +4683,7 @@ export class CarModel {
           this.frontWingLeftVel.y += accelY * dt;
           this.frontWingLeftOsc.y += this.frontWingLeftVel.y * dt;
 
-          const renderedTipY = 0.12 + this.frontWingLeftOsc.y + Math.sin(this.frontWingLeftOsc.roll) * 0.95;
+          const renderedTipY = (this.ferrari ? .088 : .12) + this.frontWingLeftOsc.y + Math.sin(this.frontWingLeftOsc.roll) * 0.95;
           if (renderedTipY < 0.022) {
             const floorPen = 0.022 - renderedTipY;
             this.frontWingLeftOsc.y += floorPen * 0.55;
@@ -4541,7 +4696,7 @@ export class CarModel {
             this.frontWingDragIntensity.left = Math.min(1.0, (0.38 + Math.min(0.62, penetration * 8.0)) * speedNorm);
           }
 
-          this.frontWingLeftGroup.rotation.z = this.frontWingLeftOsc.roll;
+          this.frontWingLeftGroup.rotation.z = this.frontWingLeftOsc.roll * (this.ferrari ? -1 : 1);
           this.frontWingLeftGroup.rotation.x = this.frontWingLeftOsc.pitch;
           this.frontWingLeftGroup.position.y = this.frontWingLeftOsc.y;
         } else if (!lMainDetached) {
@@ -4592,7 +4747,7 @@ export class CarModel {
           this.frontWingRightVel.y += accelY * dt;
           this.frontWingRightOsc.y += this.frontWingRightVel.y * dt;
 
-          const renderedTipY = 0.12 + this.frontWingRightOsc.y - Math.sin(this.frontWingRightOsc.roll) * 0.95;
+          const renderedTipY = (this.ferrari ? .088 : .12) + this.frontWingRightOsc.y - Math.sin(this.frontWingRightOsc.roll) * 0.95;
           if (renderedTipY < 0.022) {
             const floorPen = 0.022 - renderedTipY;
             this.frontWingRightOsc.y += floorPen * 0.55;
@@ -4605,7 +4760,7 @@ export class CarModel {
             this.frontWingDragIntensity.right = Math.min(1.0, (0.38 + Math.min(0.62, penetration * 8.0)) * speedNorm);
           }
 
-          this.frontWingRightGroup.rotation.z = this.frontWingRightOsc.roll;
+          this.frontWingRightGroup.rotation.z = this.frontWingRightOsc.roll * (this.ferrari ? -1 : 1);
           this.frontWingRightGroup.rotation.x = this.frontWingRightOsc.pitch;
           this.frontWingRightGroup.position.y = this.frontWingRightOsc.y;
         } else if (!rMainDetached) {
@@ -4620,6 +4775,7 @@ export class CarModel {
     // 8. Visual Crumple Zone Deformation with Asymmetric Denting (Player + Near-LOD AI)
     if (lodTier === 'full') {
       this.applyVertexDeformation(damage);
+      this.ferrari?.updateBody((100-damage.suspensionLeft)/75, (100-damage.suspensionRight)/75, damage.rearCrumple);
     }
 
     // 8.5 Layer 3: Frayed Carbon Filament Stubs & Localized Chassis Abrasion Scuffs (Skipped at coarse AI LOD)
@@ -4677,7 +4833,10 @@ export class CarModel {
         this.lastActiveLeds = activeLeds;
         for (let i = 0; i < totalLeds; i++) {
           const mat = this.revLedMeshes[i].material as THREE.MeshBasicMaterial;
-          if (i <= activeLeds && activeLeds >= 0) {
+          if (this.ferrari) {
+            (this.revLedMeshes[i].material as THREE.MeshStandardMaterial).emissive
+              .setHex(i <= activeLeds ? [0x00ff46,0xff1523,0x327fff][i] : 0);
+          } else if (i <= activeLeds && activeLeds >= 0) {
             const color = i < 2 ? 0x22c55e : i < 5 ? 0xeab308 : 0xef4444;
             mat.color.setHex(color);
           } else {
@@ -4803,7 +4962,7 @@ export class CarModel {
     });
     this.ensureCastShadows();
     this.isCustomModel = false;
-    this.currentModelName = 'Apex F1 Turbo GP';
+    this.currentModelName = this.ferrari ? FERRARI_NAME : 'Apex F1 Turbo GP';
   }
 
   /**
@@ -4875,7 +5034,10 @@ export class CarModel {
     // 6. The 4 High-Load Tire Ground Contact Patches (Exact physical wheel coordinates)
     // Front Axle (Z = +1.35m -> Y = 759), FL (X = -0.92m -> px 176), FR (X = +0.92m -> px 848)
     // Rear Axle (Z = -1.35m -> Y = 265), RL (X = -0.96m -> px 161), RR (X = +0.96m -> px 863)
-    const tires = [
+    const tires = this.ferrari ? this.wheelPivots.map((p,i) => ({
+      cx: 512 + p.position.x * 1024 / 2.8, cy: 512 + p.position.z * 1024 / 6.4,
+      rx: i < 2 ? 58 : 73, ry: 38, blur: 26,
+    })) : [
       { cx: 176, cy: 759, rx: 56, ry: 42, blur: 28 }, // FL
       { cx: 848, cy: 759, rx: 56, ry: 42, blur: 28 }, // FR
       { cx: 161, cy: 265, rx: 72, ry: 50, blur: 32 }, // RL (wider 380mm rear slick)
@@ -4907,7 +5069,7 @@ export class CarModel {
     this.underbodyShadowTexture = tex;
 
     // Plane geometry precisely scaled to vehicle footprint (2.80m wide x 5.60m long)
-    const geo = new THREE.PlaneGeometry(2.8, 5.6);
+    const geo = new THREE.PlaneGeometry(2.8, this.ferrari ? 6.4 : 5.6);
     geo.rotateX(-Math.PI / 2);
 
     const mat = new THREE.MeshBasicMaterial({
@@ -4940,9 +5102,9 @@ export class CarModel {
   public setDRS(isOpen: boolean, dt: number = 0.016, speedKmh: number = 0): void {
     if (!this.drsPivotGroup) return;
 
-    const CLOSED_ANGLE = 0.12;  // High Downforce closed inclination (~6.9 deg)
-    const OPEN_ANGLE = -0.72;   // Ultra-high lift streamlined open inclination (~-41.3 deg)
-    const targetAngle = isOpen ? OPEN_ANGLE : CLOSED_ANGLE;
+    const CLOSED_ANGLE = this.ferrari ? 0 : .12;  // High Downforce closed inclination (~6.9 deg)
+    const OPEN_ANGLE = this.ferrari ? -.49 : -.72;   // Ultra-high lift streamlined open inclination (~-41.3 deg)
+    const targetAngle = isOpen ? OPEN_ANGLE : THREE.MathUtils.lerp(CLOSED_ANGLE, OPEN_ANGLE, this.drsTestStroke);
 
     // Realistic asymmetrical hydraulic valve rate:
     // Snaps open under 200-bar hydraulic impulse (~0.10s), slams shut even faster under aero downforce (~0.05s)
@@ -4966,7 +5128,7 @@ export class CarModel {
     // out of the way to expose a huge 24cm open window through which the chase camera sees the road!
     const liftY = openFactor * 0.18;
     const shiftZ = openFactor * 0.04;
-    this.drsPivotGroup.position.set(0, 0.88 + liftY, -1.86 + shiftZ);
+    if (!this.ferrari) this.drsPivotGroup.position.set(0, 0.88 + liftY, -1.86 + shiftZ);
     this.drsPivotGroup.rotation.set(this.currentDrsAngle + flutter, 0, 0);
 
     // 1. Extend and tilt polished chrome hydraulic ram piston linked to flap clevis lug
@@ -5007,6 +5169,10 @@ export class CarModel {
    */
   public setLivery(livery: TeamLiveryConfig): void {
     this.liveryConfig = livery;
+    if (this.ferrari) {
+      this.helmetShellMat?.color.set(livery.accentColor || '#e32626');
+      return;
+    }
 
     // Dispose previous livery canvas textures to prevent VRAM accumulation
     if (this.liveryTexture) this.liveryTexture.dispose();
