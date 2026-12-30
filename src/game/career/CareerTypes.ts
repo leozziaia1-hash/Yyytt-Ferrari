@@ -104,6 +104,7 @@ teams.forEach(([teamName, primaryColor, accentColor, a, ac, b, bc], i) => {
 });
 
 export interface DriverLeaderboardEntry {
+  raceId?: string;
   id: string;
   position: number;
   driverCode: string;
@@ -163,10 +164,13 @@ export interface CareerSeasonDriverStanding {
   points: number;
   wins: number;
   podiums: number;
+  finishes?: number[];
   isPlayer: boolean;
 }
 
 export interface CareerSeasonState {
+  completed?: boolean;
+  scoredRaces?: string[];
   currentRound: number;
   totalRounds: number;
   standings: CareerSeasonDriverStanding[];
@@ -312,15 +316,47 @@ export function saveCareerSeason(season: CareerSeasonState): void {
   }
 }
 
+// Count back through runner-up finishes, thirds, etc. Older seasons only
+// contain wins and podium counts, which remain useful for breaking ties.
+function compareStandings(a: CareerSeasonDriverStanding, b: CareerSeasonDriverStanding) {
+  const diff = b.points - a.points || b.wins - a.wins;
+  if (diff) return diff;
+  if (a.finishes && b.finishes) {
+    for (let i = 1; i < Math.max(a.finishes.length, b.finishes.length); i++) {
+      const delta = (b.finishes[i] ?? 0) - (a.finishes[i] ?? 0);
+      if (delta) return delta;
+    }
+  }
+  return b.podiums - a.podiums;
+}
+
 // Score by stable driver ID. Drivers sitting out a round retain their points.
 export function scoreRound(prev: CareerSeasonState, entries: DriverLeaderboardEntry[]): CareerSeasonState {
   const player = entries.find((e) => e.isPlayer);
-  if (!player || entries.some(e => !e.isFinished && !e.retired)) return prev;
+  if (prev.completed || !player || entries.some((e) => !e.isFinished && !e.retired)) return prev;
+  if (
+    new Set(entries.map((e) => e.id)).size !== entries.length ||
+    new Set(entries.map((e) => e.position)).size !== entries.length
+  )
+    return prev;
+  if (player.raceId && prev.scoredRaces?.includes(player.raceId)) return prev;
+  if (
+    entries.some(
+      (e) =>
+        e.raceId !== player.raceId ||
+        !Number.isInteger(e.position) ||
+        e.position < 1 ||
+        e.position > entries.length
+    )
+  )
+    return prev;
   const standings = new Map(prev.standings.map((d) => [d.id, d]));
   for (const entry of entries) {
     const { id, driverName, driverCode, driverNumber, teamName, teamColorCss, isPlayer, position } = entry;
     const old = standings.get(id);
     const classified = !entry.retired;
+    const finishes = old?.finishes?.slice() ?? [];
+    if (classified) finishes[position - 1] = (finishes[position - 1] ?? 0) + 1;
     standings.set(id, {
       id,
       driverName,
@@ -329,6 +365,7 @@ export function scoreRound(prev: CareerSeasonState, entries: DriverLeaderboardEn
       teamName,
       teamColorCss,
       isPlayer,
+      finishes,
       points: (old?.points ?? 0) + (classified ? getFiaPointsForPosition(position) : 0),
       wins: (old?.wins ?? 0) + Number(classified && position === 1),
       podiums: (old?.podiums ?? 0) + Number(classified && position <= 3),
@@ -337,10 +374,10 @@ export function scoreRound(prev: CareerSeasonState, entries: DriverLeaderboardEn
   const objectiveMet = !player.retired && player.position <= prev.teamObjective.targetPosition;
   return {
     ...prev,
+    completed: prev.currentRound >= prev.totalRounds,
+    scoredRaces: player.raceId ? [...(prev.scoredRaces ?? []), player.raceId] : prev.scoredRaces,
     currentRound: Math.min(prev.currentRound + 1, prev.totalRounds),
-    standings: [...standings.values()].sort(
-      (a, b) => b.points - a.points || b.wins - a.wins || b.podiums - a.podiums
-    ),
+    standings: [...standings.values()].sort(compareStandings),
     teamObjective: { ...prev.teamObjective, achieved: prev.teamObjective.achieved || objectiveMet },
     lastRaceResult: {
       position: player.position,

@@ -1774,24 +1774,7 @@ export class PitStopManager {
     const avgDamage = Math.max(0, Math.min(1.0, (healthDamage * 0.4 + engineDamage * 0.3 + crumpleDamage * 0.2 + suspDamage * 0.1)));
     this.initialDamageFraction = avgDamage;
 
-    const repairEst = computePitRepairEstimate({
-      endplateLeftDetached: physics.damage.endplateLeftDetached,
-      endplateRightDetached: physics.damage.endplateRightDetached,
-      frontWingLeftUpperFlapDetached: physics.damage.frontWingLeftUpperFlapDetached,
-      frontWingRightUpperFlapDetached: physics.damage.frontWingRightUpperFlapDetached,
-      overallHealth: physics.damage.overallHealth,
-      engineHealth: physics.damage.engineHealth,
-      frontCrumple: physics.damage.frontCrumple,
-      rearCrumple: physics.damage.rearCrumple,
-      frontWingLeftDamage: physics.damage.frontWingLeftDamage,
-      frontWingRightDamage: physics.damage.frontWingRightDamage,
-      frontWingLeftDetached: physics.damage.frontWingLeftDetached,
-      frontWingRightDetached: physics.damage.frontWingRightDetached,
-      rearWingLeftDetached: physics.damage.rearWingLeftDetached,
-      rearWingRightDetached: physics.damage.rearWingRightDetached,
-      drsFlapBroken: physics.damage.drsFlapBroken,
-      wingDamageAmount: physics.damage.wingDamageAmount,
-    });
+    const repairEst = computePitRepairEstimate(physics.damage, physics.damage);
     this.pitInitialDamage = {
       overallHealth: physics.damage.overallHealth,
       engineHealth: physics.damage.engineHealth,

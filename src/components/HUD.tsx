@@ -63,6 +63,7 @@ export const HUD = React.memo<HUDProps>(({
 }) => {
   const [liveTelemetry, setLiveTelemetry] = useState<GameTelemetry>(telemetry);
   const telemetryData = engine ? liveTelemetry : telemetry;
+  const playerIndex = telemetryData.careerLeaderboard?.findIndex(entry => entry.isPlayer) ?? -1;
 
   const speedValRef = useRef<HTMLSpanElement>(null);
   const gearValRef = useRef<HTMLSpanElement>(null);
@@ -828,11 +829,10 @@ export const HUD = React.memo<HUDProps>(({
           </div>
 
           {/* Keep the leader and cars fighting the player in view */}
-          <div className="flex flex-col gap-1">
-            {telemetryData.careerLeaderboard.filter((entry, idx, field) => {
-              const player = field.findIndex(e=>e.isPlayer);
-              return idx===0 || Math.abs(idx-player)<=1 || (player<=1 && idx<4);
-            }).map((entry) => {
+          <div className={telemetryData.careerResultsFinal ? 'flex flex-col gap-1 max-h-[45dvh] overflow-y-auto touch-pan-y' : 'flex flex-col gap-1'}>
+            {telemetryData.careerLeaderboard.filter((_, idx) =>
+              telemetryData.careerResultsFinal || idx === 0 || Math.abs(idx - playerIndex) <= 1 || (playerIndex <= 1 && idx < 4)
+            ).map((entry) => {
               const compCss = TIRE_COMPOUNDS[entry.currentCompound]?.colorCss || '#ef4444';
               return (
                 <div

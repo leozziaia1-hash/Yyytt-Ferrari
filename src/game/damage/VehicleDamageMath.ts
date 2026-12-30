@@ -171,7 +171,7 @@ export const MAX_EXTRA_REPAIR_SECONDS = 5.4;
  * Because front wing, rear wing/DRS, bodywork, and tyre crews work simultaneously,
  * combined repairs overlap so a full pit stop with severe damage never exceeds 10 seconds total.
  */
-export function computePitRepairEstimate(damage: PitDamageInput): PitRepairEstimate {
+export function computePitRepairEstimate(damage: PitDamageInput, suspension?: SuspensionCornerInput): PitRepairEstimate {
   const fwMax = Math.max(damage.frontWingLeftDamage, damage.frontWingRightDamage);
   const hasFrontWingSwap =
     damage.frontWingLeftDetached || damage.frontWingRightDetached ||
@@ -206,7 +206,7 @@ export function computePitRepairEstimate(damage: PitDamageInput): PitRepairEstim
 
   const extraSeconds = Math.min(
     MAX_EXTRA_REPAIR_SECONDS,
-    aeroParallel + (aeroParallel > 0 ? bodySeconds * 0.5 : bodySeconds)
+    Math.max(suspension && hasBrokenSuspension(suspension) ? 4.9 : 0, aeroParallel + (aeroParallel > 0 ? bodySeconds * 0.5 : bodySeconds))
   );
 
   return {

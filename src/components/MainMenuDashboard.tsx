@@ -236,6 +236,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
   onOpenLiveryStudio,
   customLivery,
   careerSeason,
+  onResetCareerSeason,
   onStartFreePractice,
   selectedCircuit: initialCircuit,
   onSelectCircuit,
@@ -399,6 +400,10 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
   // Launch handlers for each dedicated screen
   const handleLaunchCareer = () => {
+    if (careerSeason?.completed) {
+      onResetCareerSeason?.();
+      return;
+    }
     playUiClick(950);
     if (onStartCareerMode) {
       onStartCareerMode(cameraDistance, cameraMode, laps, difficulty, startingCompound, selectedCircuit, gridSize, rivalLevel);
@@ -714,12 +719,15 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
             <div className="leading-tight truncate">
               <h2 className="text-xs sm:text-sm md:text-base font-black uppercase tracking-wider text-white font-sans flex items-center gap-1.5 truncate">
                 <span className="truncate">
-                  {activeScreen === 'career' && 'MODO CARRERA'}
+                  {activeScreen === 'career' && (careerSeason?.completed ? 'TEMPORADA FINALIZADA' : 'MODO CARRERA')}
                   {activeScreen === 'free' && 'ENTRENAMIENTO & TIME ATTACK'}
                   {activeScreen === 'multiplayer' && 'PADDOCK MULTIJUGADOR 1V1'}
                   {activeScreen === 'grand_prix' && 'GRAN PREMIO OFICIAL FIA'}
                 </span>
               </h2>
+              {activeScreen === 'career' && careerSeason && <div className="truncate text-[10px] text-neutral-300">
+                Ronda {careerSeason.currentRound}/{careerSeason.totalRounds} · P{careerSeason.standings.findIndex(d=>d.isPlayer)+1} · {playerPoints} pts
+              </div>}
             </div>
           </div>
 
@@ -996,7 +1004,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                   className="relative w-full py-1 sm:py-1.5 px-2.5 [clip-path:polygon(8px_0,100%_0,calc(100%-8px)_100%,0_100%)] bg-gradient-to-r from-[#d90429] via-[#ef233c] to-[#d90429] hover:from-[#ef233c] hover:via-[#ff4d6d] hover:to-[#ef233c] text-white font-black text-[11px] sm:text-xs tracking-wider sm:tracking-widest uppercase transition-all duration-200 shadow-[0_0_12px_rgba(239,35,60,0.45)] flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
                 >
                   <Play className="w-3 h-3 fill-white text-white shrink-0 ml-0.5" />
-                  <span className="font-sans font-black tracking-[0.14em] drop-shadow-sm">INICIAR</span>
+                  <span className="font-sans font-black tracking-[0.14em] drop-shadow-sm">{activeScreen==='career' && careerSeason?.completed ? 'NUEVA TEMPORADA' : 'INICIAR'}</span>
                 </button>
               </div>
             </aside>
@@ -1054,7 +1062,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                       className="w-full py-1 px-2 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-[9px] tracking-wider uppercase transition-all shadow-md flex items-center justify-center gap-1 cursor-pointer active:scale-95"
                     >
                       <Play className="w-2.5 h-2.5 fill-current" />
-                      <span>INICIAR</span>
+                      <span>{careerSeason?.completed ? 'NUEVA TEMP.' : 'INICIAR'}</span>
                     </button>
                   )}
                   {activeScreen === 'free' && (

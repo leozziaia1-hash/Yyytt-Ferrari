@@ -56,7 +56,15 @@ export class DetectionLoops {
   }
 }
 
+// Both timing straights run in +X. Only interpolate a validated lap change,
+// never a reset, a backwards crossing or a jump between distant poses.
+export function crossingTime(now: number, dt: number, line: number, from: number, to: number) {
+  return from < line && to >= line && to - from < 15 ? now - (dt * (to - line)) / (to - from) : now;
+}
+
 export class RaceResult {
+  crossing = Infinity;
+  retirementDistance = 0;
   lap = 1;
   time = Infinity;
   laps = 0;
@@ -68,10 +76,12 @@ export class RaceResult {
   get adjusted() {
     return this.time + this.penalty;
   }
-  record(lap: number, time: number, flag: boolean, retired: boolean, penalty: number) {
+  record(lap: number, time: number, flag: boolean, retired: boolean, penalty: number, progress = 0) {
     if (this.done) return;
-    if (retired) this.retired = true;
-    else if (flag && lap > this.lap) {
+    if (retired) {
+      this.retired = true;
+      this.retirementDistance = progress;
+    } else if (flag && lap > this.lap) {
       this.time = time;
       this.laps = lap - 1;
       this.penalty = penalty;
@@ -86,6 +96,7 @@ export function compareRaceResults(
 ) {
   const x = a.result,
     y = b.result;
+  if (x.retired && y.retired) return y.retirementDistance - x.retirementDistance;
   return (
     Number(x.retired) - Number(y.retired) || y.laps - x.laps || x.adjusted - y.adjusted || b.score - a.score
   );

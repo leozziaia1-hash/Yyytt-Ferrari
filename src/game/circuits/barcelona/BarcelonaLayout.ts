@@ -126,13 +126,32 @@ export function sampleTrack(metres: number) {
 }
 export type TrackSample = ReturnType<typeof sampleTrack>;
 
-// A local segment search around the closest coarse sample keeps projection cheap
-// for the height field, trees, vehicle suspension and telemetry alike.
+// A 32 m cell stores every coarse sample that could win the nearest-point
+// search anywhere in that cell. If the nearest centre distance is D, samples
+// beyond D + twice the cell radius cannot win (triangle inequality).
+const cellSize = 32;
+const cols = 48,
+  rows = 48;
+const coarseCells = Array.from({ length: cols * rows }, (_, cell) => {
+  const x = ((cell % cols) - 12 + 0.5) * cellSize,
+    z = (Math.floor(cell / cols) - 21 + 0.5) * cellSize;
+  let min = Infinity;
+  for (let i = 0; i < n; i += 5) min = Math.min(min, (points[i].x - x) ** 2 + (points[i].z - z) ** 2);
+  const reach = (Math.sqrt(min) + Math.SQRT2 * cellSize) ** 2;
+  const ids: number[] = [];
+  for (let i = 0; i < n; i += 5) if ((points[i].x - x) ** 2 + (points[i].z - z) ** 2 <= reach) ids.push(i);
+  return ids;
+});
+
 function nearest(x: number, z: number) {
+  const col = Math.floor(x / cellSize) + 12,
+    row = Math.floor(z / cellSize) + 21;
+  const ids = col >= 0 && col < cols && row >= 0 && row < rows ? coarseCells[row * cols + col] : undefined;
   let best = Infinity,
     index = 0;
-  for (let i = 0; i < n; i += 5) {
-    const p = points[i],
+  for (let k = 0; k < (ids ? ids.length : n); k += ids ? 1 : 5) {
+    const i = ids ? ids[k] : k,
+      p = points[i],
       d = (x - p.x) ** 2 + (z - p.z) ** 2;
     if (d < best) {
       best = d;

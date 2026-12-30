@@ -53,6 +53,34 @@ class Batch {
       this.index.push(a, flip ? c : b, flip ? b : c);
     }
   }
+  // Collapse subpixel edges once per shared template. Retain the original
+  // normals, colours and atlas coordinates on either side of a material seam.
+  simplify(cell: number) {
+    const points = new Map<number, number>();
+    const refs = new Uint32Array(this.positions.length / 3);
+    const p = this.positions;
+    for (let i = 0; i < p.length; i += 3) {
+      const key =
+        Math.round(p[i] / cell) * 1024 * 1024 +
+        Math.round(p[i + 1] / cell) * 1024 +
+        Math.round(p[i + 2] / cell);
+      const ref = points.get(key) ?? i;
+      if (ref === i) points.set(key, i);
+      refs[i / 3] = ref;
+      for (let j = 0; j < 3; j++) p[i + j] = p[ref + j];
+    }
+    let count = 0;
+    for (let i = 0; i < this.index.length; i += 3) {
+      const a = this.index[i],
+        b = this.index[i + 1],
+        c = this.index[i + 2];
+      if (refs[a] === refs[b] || refs[b] === refs[c] || refs[a] === refs[c]) continue;
+      this.index[count++] = a;
+      this.index[count++] = b;
+      this.index[count++] = c;
+    }
+    this.index.length = count;
+  }
   finish() {
     const geo = new T.BufferGeometry();
     geo.setIndex(this.index);
@@ -71,12 +99,14 @@ export class GridTemplate {
   readonly source = new CarModel(RACE_TEAMS[1], true);
   readonly parts = new Map<string, { geometry: T.BufferGeometry; origin: T.Vector3 }>();
   readonly distant: T.BufferGeometry;
+  readonly middle: T.BufferGeometry;
   readonly art = this.source.gridParts();
   constructor() {
     const car = this.source;
     car.group.updateMatrixWorld(true);
     const batches = new Map<string, Batch>();
-    const far = new Batch();
+    const far = new Batch(),
+      middle = new Batch();
     const pivots = new Map<string, T.Vector3>();
     for (const [object, id] of this.art.parts) pivots.set(id, object.getWorldPosition(new T.Vector3()));
     car.group.traverseVisible((mesh) => {
@@ -98,8 +128,12 @@ export class GridTemplate {
       }
       batch.add(mesh, mesh.matrixWorld, tile);
       if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-      if (!id.startsWith('wheel') && (tile < 6 || mesh.geometry.boundingSphere!.radius > 0.39))
-        far.add(mesh, mesh.matrixWorld, tile);
+      if (!id.startsWith('wheel')) {
+        const radius = mesh.geometry.boundingSphere!.radius;
+        if (tile < 6 || radius > 0.39) far.add(mesh, mesh.matrixWorld, tile);
+        if (id !== 'flap' && id !== 'lamp' && (tile < 6 || radius > 0.21))
+          middle.add(mesh, mesh.matrixWorld, tile);
+      }
     });
     const tyre = new T.Mesh(
       new T.CylinderGeometry(0.34, 0.34, 0.36, 12),
@@ -116,11 +150,15 @@ export class GridTemplate {
         tyre.position.copy(origin);
         tyre.updateMatrix();
         far.add(tyre, tyre.matrix, 7);
+        middle.add(tyre, tyre.matrix, 7);
       }
     }
     tyre.geometry.dispose();
     tyre.material.dispose();
+    far.simplify(0.065);
+    middle.simplify(0.032);
     this.distant = far.finish();
+    this.middle = middle.finish();
   }
   atlas(team: TeamLiveryConfig) {
     const canvas = document.createElement('canvas');
@@ -162,6 +200,7 @@ export class GridTemplate {
     this.source.dispose();
     for (const part of this.parts.values()) part.geometry.dispose();
     this.distant.dispose();
+    this.middle.dispose();
   }
 }
 
@@ -172,6 +211,8 @@ export class GridCar implements RivalModel {
   private detailed = new T.Group();
   private meshes: Record<string, T.Mesh> = {};
   private far: T.Mesh;
+  private mid: T.Mesh;
+  private moving = new T.Group();
   private material: T.MeshStandardMaterial;
   private lamp = new T.MeshStandardMaterial({ color: 0xbb1010, emissive: 0xff180a });
   private compound?: TireCompoundType;
@@ -192,13 +233,14 @@ export class GridCar implements RivalModel {
       mesh.position.copy(part.origin);
       mesh.castShadow = id === 'shell' || id.startsWith('wheel');
       mesh.receiveShadow = id === 'shell';
-      this.detailed.add(mesh);
+      (id === 'lamp' || id === 'flap' ? this.moving : this.detailed).add(mesh);
       this.meshes[id] = mesh;
     }
     this.far = new T.Mesh(template.distant, this.material);
-    this.far.visible = false;
+    this.mid = new T.Mesh(template.middle, this.material);
+    this.mid.visible = this.far.visible = false;
     this.contactShadowMesh = template.source.contactShadowMesh!.clone();
-    this.group.add(this.detailed, this.far, this.contactShadowMesh);
+    this.group.add(this.detailed, this.moving, this.mid, this.far, this.contactShadowMesh);
   }
 
   setTireCompoundVisuals(compound: TireCompoundType) {
@@ -274,13 +316,16 @@ export class GridCar implements RivalModel {
     distance = 0
   ) {
     this.damage(damage);
-    const threshold = this.broken ? 130 : 44;
-    this.detailed.visible = distance < threshold + (this.detailed.visible ? 5 : -5);
-    this.far.visible = !this.detailed.visible;
+    // Keep breakable parts, steering and detailed tyres at close range. At
+    // medium distance only the DRS flap and rain light need separate draws.
+    this.detailed.visible = distance < (this.broken ? 130 : 26) + (this.detailed.visible ? 3 : -3);
+    this.mid.visible = !this.detailed.visible && distance < 54 + (this.mid.visible ? 4 : -4);
+    this.moving.visible = this.detailed.visible || this.mid.visible;
+    this.far.visible = !this.moving.visible;
     this.group.visible = distance < 600;
     this.contactShadowMesh.visible = distance < 165;
-    if (!this.detailed.visible) return;
     this.lamp.emissiveIntensity = brake > 0.08 ? 3 : 0.35;
+    if (!this.detailed.visible) return;
     for (let i = 0; i < 4; i++) {
       const id = 'wheel' + i,
         w = this.meshes[id];

@@ -9,7 +9,8 @@ import { SplinePoint, SHARED_CIRCUIT_WAYPOINTS, CIRCUIT_TOTAL_LENGTH } from '../
 import { ICircuitDefinition } from '../circuits/ICircuit';
 import { BarcelonaRunoff } from '../circuits/barcelona/BarcelonaRunoff';
 import { projectTrack, racingOffset, roadAttitude, sampleTrack } from '../circuits/barcelona/BarcelonaLayout';
-import { getMobilityMaxSpeedKmh, hasBrokenSuspension } from '../damage/VehicleDamageMath';
+import { StintStrategy, damageUrgency, serviceTime } from './StintStrategy';
+import { getMobilityMaxSpeedKmh } from '../damage/VehicleDamageMath';
 import { isInsideDrsZone } from '../race/DrsLogic';
 
 export type { SplinePoint };
@@ -84,6 +85,8 @@ export class AICarController {
   public stuckTimer: number = 0;
   public recoveryPhase: 'none' | 'reverse' | 'turn_in' = 'none';
   public recoveryTimer: number = 0;
+  private clearTime = 0.18;
+  private recoveryAttempts = 0;
 
   // Active Overtaking, Slipstream & Official F1 DRS State
   public drsGranted = false;
@@ -109,7 +112,11 @@ export class AICarController {
   private pitEntryOffset = 0;
   public pitProgress: number = 0;
   public pitTimer: number = 0;
-  public readonly pitDuration: number = 4.0; // Calibrated 4.0s pit service duration
+  public pitDuration = 4.5;
+  public stint = new StintStrategy(false);
+  private pitCallAge = 0;
+
+  private repairPace = 1;
   public plannedPitLaps: number[] = [];
 
   // Timing & Telemetry
@@ -288,9 +295,15 @@ export class AICarController {
     this.isFinished = this.retired = false;
     this.stoppedTime = this.finishTime = 0;
     this.carModel.group.visible = true;
-    this.pitStopsCount = this.pitTimer = this.pitProgress = 0;
+    this.pitStopsCount = this.pitTimer = this.pitProgress = this.pitCallAge = 0;
+    this.stint = new StintStrategy(this.activeCircuit?.id === 'barcelona_catalunya');
+
+    this.repairPace = 1;
+    this.pitDuration = 4.5;
     this.lastClosestIdx = this.pose.idx;
     this.recoveryTimer = 0;
+    this.clearTime = 0.18;
+    this.recoveryAttempts = 0;
     this.shift = 0;
     this.controlTimer = this.perceptionTimer = -(gridSlot % 2) / 120;
     this.strategyTimer = -(gridSlot % 4) / 120;
@@ -334,7 +347,8 @@ export class AICarController {
     playerPose?: TrackPose,
     playerLap = 1,
     playerSector = 0,
-    playerDone = false
+    playerDone = false,
+    playerDrs = false
   ): void {
     // 1. Grid Locked State (Revving in place during 5 Red Lights sequence)
     if (!isRaceActive || isControlsLocked) {
@@ -410,7 +424,12 @@ export class AICarController {
 
     // Leave the wreck as a physical obstacle during the incident, then clear it.
     if (this.damage.isTotaled) {
+      this.currentInputs.throttle = 0;
+      this.currentInputs.brake = 0.45;
+      this.currentInputs.drs = false;
+      this.currentInputs.steering = 0;
       this.physics.update(dt, this.currentInputs);
+      this.position.set(this.physics.position.x, this.physics.position.y, this.physics.position.z);
       this.pose.locate(
         this.waypoints,
         this.physics.position.x,
@@ -418,7 +437,8 @@ export class AICarController {
         this.yaw,
         this.physics.speed
       );
-      if (this.speedMs < 1) this.stoppedTime += dt;
+      this.distanceAlongTrack = this.pose.s;
+      this.stoppedTime = this.speedMs < 1 ? this.stoppedTime + dt : 0;
       if (this.stoppedTime > 8) {
         this.retired = true;
         this.carModel.group.visible = false;
@@ -439,7 +459,7 @@ export class AICarController {
       while (headingErr < -Math.PI) headingErr += Math.PI * 2;
 
       this.currentInputs.drs = false;
-      this.physics.wake = 0;
+      this.physics.dirtyAir = this.physics.wake = 0;
       if (this.recoveryPhase === 'reverse') {
         // Check the actual reversing corridor even when pointing across the track.
         const danger = (x: number, z: number, yaw: number, speed: number) => {
@@ -484,12 +504,27 @@ export class AICarController {
           this.physics.gear = 1;
         }
       } else if (this.recoveryPhase === 'turn_in') {
-        this.recoveryTimer -= dt;
+        const blocked = this.rejoinBlocked(
+          otherAiCars,
+          playerPos,
+          playerYaw,
+          playerSpeedKmh / 3.6,
+          playerIsInPit
+        );
+        this.clearTime = blocked ? 0 : this.clearTime + dt;
+        const hold = this.clearTime < 0.18;
+        if (!hold) this.recoveryTimer -= dt;
         this.physics.gear = 1;
-        this.currentInputs.throttle = this.physics.runoff?.gravel ? 0.48 : 0.85;
-        this.currentInputs.brake = 0;
+        this.currentInputs.throttle = hold
+          ? 0
+          : this.physics.runoff?.gravel
+            ? 0.42
+            : this.speedMs < 6
+              ? 0.54
+              : 0.3;
+        this.currentInputs.brake = hold && this.physics.speed > 1 ? 0.48 : 0;
         this.currentInputs.steering = THREE.MathUtils.clamp(headingErr * 1.5, -1.0, 1.0);
-        this.currentInputs.handbrake = false;
+        this.currentInputs.handbrake = hold;
         this.physics.update(dt, this.currentInputs);
 
         if (this.recoveryTimer <= 0 || (this.speedKmh > 18.0 && Math.abs(headingErr) < 0.35)) {
@@ -527,30 +562,23 @@ export class AICarController {
     const mySpeed = Math.abs(this.physics.speed);
     const mySpeedKmh = mySpeed * 3.6;
 
-    // Check emergency damage: only true disabling damage triggers an emergency pit lap
-    const hasCriticalDamage =
-      hasBrokenSuspension(this.damage) ||
-      this.damage.rearWingLeftDetached ||
-      this.damage.rearWingRightDetached ||
-      this.damage.drsFlapBroken ||
-      this.physics.damage.engineHealth < 40 ||
-      this.physics.damage.overallHealth < 30 ||
-      this.physics.isPunctured.some((p) => p) ||
-      this.physics.damage.frontWingLeftDetached ||
-      this.physics.damage.frontWingRightDetached;
-
+    const urgency = damageUrgency(this.damage, this.physics.hasAnyPuncture);
+    const hasCriticalDamage = urgency === 'urgent';
+    this.isInEmergencyPitLap = hasCriticalDamage;
+    const wear = Math.max(...this.tireWear);
+    const remaining = this.totalLaps - this.currentLap;
+    const mandatory = this.totalLaps >= 20 && remaining === 1 && this.compoundsUsed.size === 1;
+    const life = this.stint.lapsLeft(wear, this.currentCompound);
+    const wearStop =
+      remaining > 0 &&
+      (life < 1.1 || wear > TIRE_COMPOUNDS[this.currentCompound].cliffThreshold - (barcelona ? 13 : 5));
+    const repair = urgency === 'repair' && remaining > 0 && (remaining >= (barcelona ? 2 : 5) || life < 2.1);
     const needsPit =
-      hasCriticalDamage ||
-      (this.totalLaps >= 20 && this.currentLap === this.totalLaps - 1 && this.compoundsUsed.size === 1) ||
-      this.plannedPitLaps.includes(this.currentLap) ||
-      (this.currentLap < this.totalLaps &&
-        Math.max(...this.physics.tireWear) >
-          TIRE_COMPOUNDS[this.currentCompound].cliffThreshold - (barcelona ? 13 : 5));
-
-    if (hasCriticalDamage) {
-      this.isInEmergencyPitLap = true;
-      this.raceState = 'IN_LAP_EMERGENCY';
-    }
+      !this.isFinished &&
+      (hasCriticalDamage || mandatory || wearStop || repair || this.plannedPitLaps.includes(this.currentLap));
+    this.pitCallAge = needsPit ? this.pitCallAge + dt : 0;
+    this.repairPace = hasCriticalDamage ? 0.65 : urgency === 'repair' ? 0.93 : 1;
+    if (hasCriticalDamage) this.raceState = 'IN_LAP_EMERGENCY';
 
     // Dynamic Pit Lane Entry Navigation using active circuit topology
     const pz = this.activeCircuit?.pitZone || { minX: -65.0, maxX: 45.0, minZ: -120.0, maxZ: -106.0 };
@@ -654,14 +682,15 @@ export class AICarController {
           pose,
           opponent,
           this.totalTrackLength,
-          playerDone ? -1 : this.lapDifference(opponent, playerLap, playerSector)
+          playerDone ? -1 : this.lapDifference(opponent, playerLap, playerSector),
+          playerDrs
         );
       }
       for (const rival of otherAiCars) {
         if (
           rival === this ||
           rival.retired ||
-          rival.isInPitLane ||
+          (rival.isInPitLane && !(rival.hasServicedInBox && rival.physics.position.z < -122)) ||
           (rival.isEnteringPitTransition && Math.abs(rival.pose.d) > 7)
         )
           continue;
@@ -670,7 +699,8 @@ export class AICarController {
             pose,
             rival.pose,
             this.totalTrackLength,
-            rival.isFinished ? -1 : this.lapDifference(rival.pose, rival.currentLap, rival.currentSector)
+            rival.isFinished ? -1 : this.lapDifference(rival.pose, rival.currentLap, rival.currentSector),
+            rival.physics.isDrsOpen
           );
       }
       const error =
@@ -739,6 +769,7 @@ export class AICarController {
       if (this.isInEmergencyPitLap) this.raceState = 'IN_LAP_EMERGENCY';
     }
     car.wake = THREE.MathUtils.damp(car.wake, this.traffic.wake, 6, dt);
+    car.dirtyAir = THREE.MathUtils.damp(car.dirtyAir, this.traffic.air.turbulence, 4, dt);
     // Limit both lateral speed and acceleration. Do not jump between lanes.
     const rate = THREE.MathUtils.clamp((this.targetLateralOffset - this.lateralOffset) * 4, -5, 5);
     this.shift += THREE.MathUtils.clamp(rate - this.shift, -16 * dt, 16 * dt);
@@ -754,9 +785,8 @@ export class AICarController {
         0.72,
         1.04
       );
-      const health =
-        Math.pow(Math.max(0.1, car.damage.engineHealth / 100), 0.35) * (this.isInEmergencyPitLap ? 0.65 : 1);
-      const brake = skill.brake * style.braking * grip * (1 - 0.08 * car.wake);
+      const health = Math.pow(Math.max(0.1, car.damage.engineHealth / 100), 0.35) * this.repairPace;
+      const brake = skill.brake * style.braking * grip * (1 - 0.08 * car.dirtyAir);
       let limit = Infinity,
         scan = -pose.along;
       // Backwards braking envelope over the next 250 metres. Include the
@@ -830,6 +860,15 @@ export class AICarController {
       inputs.throttle = Math.max(0, pedal);
       inputs.brake = car.speed < 0.35 ? 0 : Math.max(0, -pedal);
       if (recovery) inputs.brake = Math.min(0.59, inputs.brake);
+      if (
+        outside &&
+        mySpeed < 16 &&
+        this.rejoinBlocked(otherAiCars, playerPos, playerYaw, playerSpeedKmh / 3.6, playerIsInPit)
+      ) {
+        inputs.throttle = 0;
+        inputs.brake = mySpeed > 1 ? 0.55 : 0;
+        inputs.handbrake = mySpeed < 1.5;
+      }
       if (car.runoff?.gravel && mySpeed < 7) inputs.throttle = Math.min(0.46, inputs.throttle);
       inputs.drs =
         this.isDrsZoneActive && mySpeedKmh > 120 && !car.isDamageLimiterActive && inputs.brake < 0.05;
@@ -845,9 +884,12 @@ export class AICarController {
       this.stuckTimer += dt;
       if (this.stuckTimer > 1.5) {
         this.recoveryPhase = 'reverse';
-        this.recoveryTimer = 0.95;
+        this.recoveryTimer = 0.65 + Math.min(0.5, this.recoveryAttempts * 0.2);
+        this.recoveryAttempts++;
+        this.clearTime = 0;
       }
     } else this.stuckTimer = 0;
+    if (mySpeedKmh > 35) this.recoveryAttempts = 0;
     car.update(dt, inputs);
     const pos = car.position;
     if (barcelona) {
@@ -860,6 +902,39 @@ export class AICarController {
     this.updateLapTiming(dt, pos.x, pos.z);
     this.distanceAlongTrack = (pose.s + car.speed * dt + this.totalTrackLength) % this.totalTrackLength;
     this.trackProgressNormalized = this.distanceAlongTrack / this.totalTrackLength;
+  }
+
+  // Check a swept corridor for the first second of the manoeuvre. A car
+  // approaching from the side can be invisible to the usual rear check.
+  private rejoinBlocked(
+    cars: AICarController[],
+    player: THREE.Vector3,
+    yaw: number,
+    speed: number,
+    inPit: boolean
+  ) {
+    const p = this.physics.position;
+    const advance = Math.max(4, this.physics.speed);
+    const vx = advance * Math.sin(this.yaw),
+      vz = advance * Math.cos(this.yaw);
+    const crosses = (x: number, z: number, heading: number, v: number) => {
+      const dx = x - p.x,
+        dz = z - p.z;
+      if (dx * dx + dz * dz > 110 * 110) return false;
+      const ux = v * Math.sin(heading) - vx,
+        uz = v * Math.cos(heading) - vz;
+      const dot = dx * ux + dz * uz;
+      if (dot >= 0) return false;
+      const t = Math.min(1.05, -dot / Math.max(0.01, ux * ux + uz * uz));
+      const radius = 3.1 + 1.6 * Math.abs(Math.sin(this.yaw - heading));
+      return (dx + ux * t) ** 2 + (dz + uz * t) ** 2 < radius * radius;
+    };
+    if (!inPit && crosses(player.x, player.z, yaw, speed)) return true;
+    for (const o of cars) {
+      if (o === this || o.retired || o.isInPitLane) continue;
+      if (crosses(o.physics.position.x, o.physics.position.z, o.yaw, o.physics.speed)) return true;
+    }
+    return false;
   }
 
   // Convert the signed local gap into the lap advantage at the same track point.
@@ -883,6 +958,11 @@ export class AICarController {
         if (!this.bestLapTime || this.currentLapTime < this.bestLapTime) {
           this.bestLapTime = this.currentLapTime;
         }
+        this.stint.finishLap(
+          Math.max(...this.tireWear),
+          this.currentCompound,
+          this.isInPitLane || this.isEnteringPitTransition
+        );
         this.currentLap++;
         this.currentLapTime = 0;
         this.currentSector = 0;
@@ -899,6 +979,11 @@ export class AICarController {
         if (!this.bestLapTime || this.currentLapTime < this.bestLapTime) {
           this.bestLapTime = this.currentLapTime;
         }
+        this.stint.finishLap(
+          Math.max(...this.tireWear),
+          this.currentCompound,
+          this.isInPitLane || this.isEnteringPitTransition
+        );
         this.currentLap++;
         this.currentLapTime = 0;
         this.currentSector = 0;
@@ -933,7 +1018,7 @@ export class AICarController {
     car.prevYaw = car.yaw;
     car.prevRoll = car.roll;
     car.prevPitch = car.pitch;
-    car.pitch = car.wake = 0;
+    car.pitch = car.dirtyAir = car.wake = 0;
     car.isDrsOpen = car.isDrsAvailable = this.currentInputs.drs = this.isDrsZoneActive = false;
     car.angularVelocity = car.lateralSpeed = car.roll = 0;
     const prevSpeed = car.speed;
@@ -969,7 +1054,10 @@ export class AICarController {
         // An occupied neighbouring bay also intersects the last metres of
         // the S-bend. Only through traffic may pass a parked car.
         const through = leaving ? pos.x > stallX + 14 : stallX - x > 15;
-        const parked = other?.isStationaryInBox && !teammate && through;
+        const parked =
+          (other?.isStationaryInBox || (!other && speed < 0.5 && Math.abs(z - boxZ) < 1)) &&
+          !teammate &&
+          through;
         if (ahead && !parked && gap < 65) {
           // A second departing car must not take over normal steering while
           // the first is still yielding just beyond the end of the white line.
@@ -1005,14 +1093,16 @@ export class AICarController {
           following = Math.min(following, Math.sqrt(Math.max(0, speed) ** 2 + 30 * Math.max(0, gap - 10)));
           hardStop = Math.min(hardStop, Math.max(pos.x, x - 7));
         }
-        const remaining = Math.max(0, mergeEnd - pos.x);
-        const t = Math.min(
-          2.4,
-          (2 * remaining) /
-            Math.max(1, car.speed + Math.min(barcelona ? 60 : 34, Math.sqrt(car.speed ** 2 + 20 * remaining)))
-        );
-        const atMerge = x + speed * t - Math.max(mergeEnd, pos.x);
-        const margin = 12 + Math.max(0, speed - car.speed) * 0.68;
+        // A stopped car still needs enough runway to steer into the lane.
+        // Look beyond the painted line and account for closing speed as the
+        // next group accelerates. Once committed, don't stop across the apex.
+        const lateralRemaining = Math.max(0, pos.z + (barcelona ? 126.8 : 125));
+        const remaining = Math.max(lateralRemaining / 0.42, mergeEnd - pos.x, 0);
+        const mergeSpeed = Math.min(barcelona ? 60 : 34, Math.sqrt(car.speed ** 2 + 20 * remaining));
+        const t = Math.min(2.4, (2 * remaining) / Math.max(1, car.speed + mergeSpeed));
+        const acceleration = !barcelona && speed > 20 && speed < 65 ? 8 : 0;
+        const atMerge = gap + speed * t + 0.5 * acceleration * t * t - remaining;
+        const margin = 12 + Math.max(0, speed + acceleration * t - mergeSpeed) * (barcelona ? 0.85 : 1.28);
         if (
           Math.abs(gap) < 9 ||
           (atMerge > -margin && atMerge < 12) ||
@@ -1060,12 +1150,13 @@ export class AICarController {
         pos.x = p.x - p.dz * offset;
         pos.z = p.z + p.dx * offset;
       } else {
-        if (exiting && !safeMerge) {
+        const committed = pos.z <= (barcelona ? -123 : -122);
+        if (exiting && !safeMerge && !committed) {
           const room = Math.max(0, mergeEnd - (barcelona ? 40 : 11) - pos.x);
           car.speed = Math.max(car.speed - 22 * dt, Math.min(car.speed, Math.sqrt(30 * room)));
         }
         stop = Math.min(stop, hardStop);
-        if (!safeMerge && exiting) stop = Math.min(stop, barcelona ? 665 : 82);
+        if (!safeMerge && exiting && !committed) stop = Math.min(stop, barcelona ? 595 : 73);
         const nextX = Math.min(Math.max(pos.x, stop), pos.x + car.speed * dt);
         if (approaching) {
           pos.z = THREE.MathUtils.lerp(
@@ -1091,7 +1182,7 @@ export class AICarController {
               : Math.max(
                   desiredZ,
                   pos.z - Math.min(barcelona ? 6 : 9, car.speed * 0.45) * dt,
-                  safeMerge ? -Infinity : Math.min(pos.z, -121)
+                  safeMerge || committed ? -Infinity : Math.min(pos.z, -120)
                 );
         }
         // Use arc length rather than X velocity through the two S bends.
@@ -1109,11 +1200,16 @@ export class AICarController {
         this.isInPitLane = true;
       }
       if (!leaving && pos.x >= stallX) {
+        this.pitDuration = serviceTime(
+          this.damage,
+          this.pitCallAge >= 1.5 || !this.isInEmergencyPitLap,
+          this.gridSlot
+        );
         this.isStationaryInBox = true;
         car.speed = 0;
         this.pitTimer = 0;
       }
-      if (leaving && pos.x >= mergeEnd && safeMerge && pos.z <= (barcelona ? -126.8 : -125)) {
+      if (leaving && pos.x >= mergeEnd && pos.z <= (barcelona ? -126.8 : -125)) {
         this.isInPitLane = this.hasServicedInBox = false;
         this.lateralOffset = this.targetLateralOffset = pos.z + 130;
         this.strategyTimer = this.controlTimer = this.perceptionTimer = this.shift = 0;
@@ -1145,23 +1241,23 @@ export class AICarController {
     this.pitTimer += dt;
     this.pitProgress = Math.min(1.0, this.pitTimer / this.pitDuration);
 
-    // Midway through stop: Full vehicle repair (bodywork, wings, engine, suspension, tires)
-    if (this.pitTimer >= this.pitDuration * 0.5 && !this.hasServicedInBox) {
+    // Finalize repairs at jack drop. Keep the damaged state for the repair interval.
+    if (this.pitTimer >= this.pitDuration - 0.6 && !this.hasServicedInBox) {
       // A wear-triggered stop replaces an imminent scheduled stop. Leave
       // enough tyre life for the long Barcelona lap, including the pit entry.
       this.plannedPitLaps = this.plannedPitLaps.filter((lap) => lap > this.currentLap + 2);
-      const remaining = this.totalLaps - this.currentLap;
-      if (
-        this.activeCircuit?.id === 'barcelona_catalunya' &&
-        remaining >= 5 &&
-        (this.currentCompound !== 'hard' || this.compoundsUsed.size > 1)
-      ) {
-        this.currentCompound = 'hard';
-      } else if (this.currentCompound !== this.nextPitCompound) {
-        this.currentCompound = this.nextPitCompound;
-      } else {
-        this.currentCompound = remaining <= 2 && this.currentCompound !== 'soft' ? 'soft' : 'medium';
-      }
+      const stintEnd = this.plannedPitLaps[0] ?? this.totalLaps;
+      const laps = Math.max(1, stintEnd - this.currentLap + (this.currentSector === 0 ? 1 : 0));
+      this.nextPitCompound = this.stint.select(
+        laps,
+        this.currentCompound,
+        this.totalLaps >= 20 && this.compoundsUsed.size === 1
+      );
+      this.currentCompound = this.nextPitCompound;
+      this.stint.service();
+      this.pitCallAge = 0;
+      this.repairPace = 1;
+
       this.compoundsUsed.add(this.currentCompound);
       this.carModel.setTireCompoundVisuals(this.currentCompound);
       this.physics.setTireCompound(this.currentCompound);

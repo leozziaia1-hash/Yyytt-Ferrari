@@ -90,15 +90,36 @@ export class TrackPose {
   }
 }
 
-// Fraction of the wake hitting the following car. It broadens and weakens
-// downstream. Only the strongest nearby wake is used in a train.
+// Air reaches the follower along the leader's recent path, not its current
+// lateral position. Strong changes of heading disperse the wake through turns.
 export function wakeBehind(me: TrackPose, other: TrackPose, length: number) {
-  const d = deltaS(other.s, me.s, length);
-  if (d < 3 || d > 95 || other.speed < 10 || me.speed < 10) return 0;
-  const offset = (other.d - me.d) / (1.65 + d * 0.018);
+  const gap = deltaS(other.s, me.s, length);
+  if (gap < 3 || gap > 95 || other.speed < 10 || me.speed < 10) return 0;
+  const time = Math.min(0.85, gap / other.speed);
+  const trail = other.d - clamp(other.lateral * time, -2.5, 2.5);
+  const offset = (trail - me.d) / (1.65 + gap * 0.018);
   if (Math.abs(offset) > 1.8) return 0;
   const speed = Math.min(1, Math.min(me.speed, other.speed) / 66);
-  return speed * speed * Math.exp(-offset * offset) * (1 - d / 95) ** 2;
+  const alignment = Math.max(0, Math.cos(other.tangent - me.tangent));
+  return speed * speed * alignment ** 3 * Math.exp(-offset * offset) * (1 - gap / 95) ** 2;
+}
+
+// Combine partially overlapping wakes with diminishing returns. The low
+// pressure core is narrower than the turbulence that unloads the front wing.
+export class Airflow {
+  drag = 0;
+  turbulence = 0;
+  reset() {
+    this.drag = this.turbulence = 0;
+  }
+  add(me: TrackPose, other: TrackPose, length: number, open = false) {
+    const strength = wakeBehind(me, other, length);
+    if (!strength) return;
+    const drag = strength * (open ? 0.82 : 1);
+    const turbulent = Math.sqrt(strength) * (open ? 0.77 : 1);
+    this.drag += (1 - this.drag) * drag;
+    this.turbulence += (1 - this.turbulence) * turbulent;
+  }
 }
 
 export type Maneuver = 'follow' | 'draft' | 'pass' | 'defend' | 'alongside' | 'yield' | 'cutback';
@@ -126,7 +147,14 @@ export class Racecraft {
   private tight = false;
   private closingLimit = Infinity;
   rearClear = true;
-  wake = 0;
+  readonly air = new Airflow();
+  get wake() {
+    return this.air.drag;
+  }
+  // Reuse a small buffer for potential lane conflicts, including a third car
+  // closing from behind or braking immediately beyond the intended pass.
+  private neighbors = new Float64Array(4 * 20);
+  private count = 0;
   pressure = 0;
   private blueFlag = false;
   private backmarker = false;
@@ -139,14 +167,21 @@ export class Racecraft {
     this.blockedLeft = this.blockedRight = this.emergency = false;
     this.rearClear = true;
     this.tight = corner;
-    this.wake = 0;
+    this.air.reset();
+    this.count = 0;
     this.blueFlag = this.backmarker = false;
   }
 
-  observe(me: TrackPose, other: TrackPose, length: number, lapsAhead = 0) {
+  observe(me: TrackPose, other: TrackPose, length: number, lapsAhead = 0, drs = false) {
     const gap = deltaS(other.s, me.s, length);
     if (gap > 100 || gap < -45 || Math.abs(other.d) > Math.max(8, this.max + 3)) return;
-    this.wake = Math.max(this.wake, wakeBehind(me, other, length));
+    this.air.add(me, other, length, drs);
+    if (gap < 70 && this.count < this.neighbors.length) {
+      this.neighbors[this.count++] = gap;
+      this.neighbors[this.count++] = other.d;
+      this.neighbors[this.count++] = other.speed - me.speed;
+      this.neighbors[this.count++] = other.lateral;
+    }
     if (gap < 0 && lapsAhead > 0 && other.speed > me.speed - 1) this.blueFlag = true;
     const side = other.d - me.d,
       sep = Math.abs(side),
@@ -192,6 +227,30 @@ export class Racecraft {
     }
   }
 
+  private laneClear(me: TrackPose, target: number) {
+    const horizon = clamp((this.front - 5.5) / Math.max(1, me.speed - this.speed), 0.65, 1.35);
+    for (let i = 0; i < this.count; i += 4) {
+      const gap = this.neighbors[i],
+        d = this.neighbors[i + 1],
+        relative = this.neighbors[i + 2];
+      if (gap === this.front && d === this.carD) continue;
+      // A pursuer still directly behind isn't occupying the lane we move into.
+      if (
+        gap < -8 &&
+        Math.abs(me.d - d) < 1 &&
+        Math.abs(target - d) > 2 &&
+        Math.abs(this.neighbors[i + 3]) < 0.6
+      )
+        continue;
+      const t = relative === 0 ? horizon : clamp(-gap / relative, 0.35, horizon);
+      const longitudinal = gap + relative * t;
+      if (Math.abs(longitudinal) > 8 + Math.max(0, -relative) * 0.22) continue;
+      const side = d + clamp(this.neighbors[i + 3] * t, -1.7, 1.7);
+      if (Math.abs(target - side) < (this.tight ? 3.35 : 2.9)) return false;
+    }
+    return true;
+  }
+
   plan(
     dt: number,
     me: TrackPose,
@@ -210,8 +269,8 @@ export class Racecraft {
     if (this.blueFlag) this.defend = 0;
     this.limit = this.closingLimit;
     const alongside = Number.isFinite(this.left) || Number.isFinite(this.right);
-    const canLeft = !this.blockedLeft && this.carD + 3.1 <= Math.min(this.left, this.max);
-    const canRight = !this.blockedRight && this.carD - 3.1 >= Math.max(this.right, this.min);
+    let canLeft = !this.blockedLeft && this.carD + 3.1 <= Math.min(this.left, this.max);
+    let canRight = !this.blockedRight && this.carD - 3.1 >= Math.max(this.right, this.min);
     const intent = skill.attack * style.attack + (this.backmarker ? 0.22 : 0);
     const attackRange = clamp(14 + closing * 0.85 + intent * 15, 15, 53);
     const stalled = gap < 32 && this.speed < 1 && me.speed < 24;
@@ -222,6 +281,10 @@ export class Racecraft {
       (!this.tight || this.speed < 9 || (intent > 0.82 && gap > 16 && closing > 3 && closing < 9 && !launch));
     this.state = 'follow';
     this.target = line;
+    if (!stalled && this.count >= 8 && (eligible || this.commit > 0)) {
+      canLeft = canLeft && this.laneClear(me, this.carD + 3.25);
+      canRight = canRight && this.laneClear(me, this.carD - 3.25);
+    }
     const outsideFree = stalled && (canLeft || canRight);
     if (
       (!alongside || outsideFree) &&
@@ -278,7 +341,13 @@ export class Racecraft {
       this.target = me.d;
       this.limit = Math.min(this.limit, Math.max(28, me.speed - 0.45));
     } else if (!launch && gap > 35) {
-      if (!this.cooldown && this.threat < 12 + skill.attack * style.defend * 17 && turn && !this.tight) {
+      if (
+        !this.cooldown &&
+        this.threat < 12 + skill.attack * style.defend * 17 &&
+        turn &&
+        !this.tight &&
+        this.laneClear(me, turn * 2.35)
+      ) {
         this.defend = 1.25;
         this.cooldown = 4;
         this.defenseLine = turn * 2.35;

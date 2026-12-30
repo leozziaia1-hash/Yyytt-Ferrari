@@ -147,6 +147,7 @@ export class VehiclePhysics {
   // --- F1 DRS (DRAG REDUCTION SYSTEM) & MGU-K HYBRID BOOST ---
   public isDrsOpen: boolean = false;
   public wake = 0;
+  public dirtyAir = 0;
   public isDrsAvailable: boolean = false;
 
   public get hasAnyPuncture(): boolean {
@@ -230,7 +231,7 @@ export class VehiclePhysics {
     this.prevPitch = 0;
     this.prevRoll = 0;
     this.smoothedLongAccel = 0;
-    this.wake = 0;
+    this.dirtyAir = this.wake = 0;
     this.runoff?.reset();
     this.speed = 0;
     this.lateralSpeed = 0;
@@ -756,7 +757,7 @@ export class VehiclePhysics {
       if (inputs.brake > 0.05) {
         if (this.speed > 0.35) {
           this.reverseEngagementTimer = 0;
-          const aeroBrakeBoost = 1.0 + Math.min(0.65, speedKmh / 220) * aeroState.aeroBrakingScale * (1 - 0.15 * this.wake);
+          const aeroBrakeBoost = 1.0 + Math.min(0.65, speedKmh / 220) * aeroState.aeroBrakingScale * (1 - 0.15 * this.dirtyAir);
           const effectiveBrakeGrip = Math.max(0.40, overallGrip * (1.0 - maxFlatSpot * 0.12));
           brakeForce = -inputs.brake * 34000 * aeroBrakeBoost * effectiveBrakeGrip;
         } else {
@@ -907,7 +908,7 @@ export class VehiclePhysics {
         const speedFactor = THREE.MathUtils.clamp(1.0 - (speedKmh / 380) * 0.15, 0.85, 1.0);
         
         // Understeer vs Oversteer balance combining tire grip + front/rear wing aerodynamic downforce
-        const effectiveFrontGrip = avgFrontGrip * aeroState.frontTurnGripScale * (1 - 0.10 * this.wake);
+        const effectiveFrontGrip = avgFrontGrip * aeroState.frontTurnGripScale * (1 - 0.10 * this.dirtyAir);
         const effectiveRearGrip = avgRearGrip * THREE.MathUtils.lerp(1.0, aeroState.rearAeroRetention, aeroState.aeroSpeedAuthority * 0.65);
         const frontRearBalance = effectiveFrontGrip / Math.max(0.25, effectiveRearGrip);
         const understeerFactor = THREE.MathUtils.clamp(frontRearBalance, 0.45, 1.15);
