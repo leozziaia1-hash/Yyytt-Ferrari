@@ -11,10 +11,10 @@ export const panels = {
 } as const;
 export type Panel = keyof typeof panels;
 
-export function makeCrewMaterial(blue: boolean): THREE.MeshStandardMaterial {
+export function makeCrewMaterial(): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 1, vertexColors: true });
   mat.userData.sharedCrewAsset = true;
-  if (typeof document !== 'undefined') mat.map = paintSuit(blue);
+  if (typeof document !== 'undefined') mat.map = paintSuit();
   // One draw for the whole character. The last two attributes describe
   // finish per vertex, so rubber, cloth, the visor and metal share a mesh.
   mat.onBeforeCompile = (shader) => {
@@ -50,16 +50,16 @@ export function makeCrewMaterial(blue: boolean): THREE.MeshStandardMaterial {
   return mat;
 }
 
-function paintSuit(blue: boolean) {
+function paintSuit() {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 2048;
   const c = canvas.getContext('2d')!;
   c.fillStyle = '#fff';
   c.fillRect(0, 0, 2048, 2048);
-  const primary = blue ? '#1547ba' : '#de1024',
-    shadow = blue ? '#0c2874' : '#8c0716';
+  const primary = '#de1024',
+    shadow = '#8c0716';
   const ink = '#11151c',
-    gold = blue ? '#55edff' : '#fed034',
+    gold = '#fed034',
     white = '#f9f8ef';
   let seed = 217;
   const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;

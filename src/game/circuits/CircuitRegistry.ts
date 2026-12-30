@@ -5,18 +5,14 @@
 
 import { CircuitId, ICircuitDefinition } from './ICircuit';
 import { SquareCircuitConfig } from './square/SquareCircuitConfig';
-import { SpeedwayCircuitConfig } from './speedway/SpeedwayCircuitConfig';
-import { SingaporeCircuitConfig } from './singapore/SingaporeCircuitConfig';
 import { BarcelonaCircuitConfig } from './barcelona/BarcelonaCircuitConfig';
 
 export const AVAILABLE_CIRCUITS: ICircuitDefinition[] = [
   SquareCircuitConfig,
-  SpeedwayCircuitConfig,
-  SingaporeCircuitConfig,
   BarcelonaCircuitConfig,
 ];
 
-export const DEFAULT_CIRCUIT_ID: CircuitId = 'speedway_gp';
+export { DEFAULT_CIRCUIT_ID } from './ICircuit';
 
 export function getCircuit(id?: CircuitId | string | null): ICircuitDefinition {
   if (!id) return SquareCircuitConfig;

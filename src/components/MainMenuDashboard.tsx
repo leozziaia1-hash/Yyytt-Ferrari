@@ -78,16 +78,6 @@ const circuitCards: Record<CircuitId, { image: string; location: string; flag: s
     location: 'Mónaco',
     flag: 'linear-gradient(#dc2626 50%, white 50%)',
   },
-  speedway_gp: {
-    image: '/images/circuit_preview_2.webp',
-    location: 'Italia',
-    flag: 'linear-gradient(90deg, #009246 33%, white 33% 67%, #ce2b37 67%)',
-  },
-  singapore_marina: {
-    image: '/images/circuit_preview_3.webp',
-    location: 'Singapur',
-    flag: 'linear-gradient(#ed2939 50%, white 50%)',
-  },
   barcelona_catalunya: {
     image: '/images/circuit_preview_4.webp',
     location: 'Montmeló · España',
@@ -1537,7 +1527,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
           {/* MAIN MODAL CONTAINER WITH CHAMFERED CORNERS */}
           <div
-            className="relative z-10 w-full max-w-5xl my-auto p-[1px] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95),0_0_40px_rgba(0,0,0,0.85)] animate-in zoom-in-95 duration-200"
+            className="relative z-10 w-full max-w-xl my-auto p-[1px] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95),0_0_40px_rgba(0,0,0,0.85)] animate-in zoom-in-95 duration-200"
             style={{
               clipPath:
                 'polygon(16px 0%, calc(100% - 16px) 0%, 100% 16px, 100% calc(100% - 16px), calc(100% - 16px) 100%, 16px 100%, 0% calc(100% - 16px), 0% 16px)',
@@ -1577,7 +1567,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 landscape:grid-cols-4 gap-1.5 sm:gap-2.5 md:gap-3">
+              <div className="grid grid-cols-2 gap-1.5 sm:gap-2.5 md:gap-3">
                 {AVAILABLE_CIRCUITS.map((c) => {
                   const isSelected = selectedCircuit === c.id;
                   const card = circuitCards[c.id];
@@ -1636,9 +1626,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                               aria-hidden="true"
                               className="w-5 h-3.5 rounded-xs border border-white/20 flex shrink-0 pl-0.5 text-[5px] leading-none text-white"
                               style={{ background: card.flag }}
-                            >
-                              {c.id === 'singapore_marina' && '★'}
-                            </span>
+                            />
                             {card.location}
                           </span>
                           <span className="text-white font-extrabold uppercase text-[clamp(8px,8cqw,16px)] font-mono">

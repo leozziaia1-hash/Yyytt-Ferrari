@@ -164,7 +164,7 @@ export class CameraSystem {
       this.camera.lookAt(this.cameraTarget);
       return;
     }
-    // 3. TV TRACKSIDE BROADCAST CAM: CAR-LOCAL MULTI-ANGLE DIRECTOR (CIRCUIT 1 & SINGAPORE)
+    // 3. TV TRACKSIDE BROADCAST CAM: CAR-LOCAL MULTI-ANGLE DIRECTOR
     else if (isStationaryPitService) {
       const incomingTrauma = pitStop.consumePendingCameraTrauma();
       if (incomingTrauma > 0) {

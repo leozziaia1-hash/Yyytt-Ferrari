@@ -25,7 +25,7 @@ function dist2D(a: { x: number; z: number }, b: { x: number; z: number }): numbe
 }
 
 describe('PitBoxLayoutMath — Unified Car-Local Frame & Anti-Clipping', () => {
-  it('matches CarModel right-handed wheel side basis on Circuit 1 and Singapore', () => {
+  it('matches CarModel right-handed wheel side basis on Circuit 1', () => {
     const c1 = buildPitBoxFrame({ x: -22.0, y: 0, z: -110.5 }, Math.PI / 2);
     const c1FL = computeCrewSlotWorld(c1, 'tyre_tech_fl');
     const c1FR = computeCrewSlotWorld(c1, 'tyre_tech_fr');
@@ -33,29 +33,26 @@ describe('PitBoxLayoutMath — Unified Car-Local Frame & Anti-Clipping', () => {
     assert.ok(c1FL.servicePos.z > c1.origin.z, 'Circuit 1 FL must stand on +Z side');
     assert.ok(c1FR.servicePos.z < c1.origin.z, 'Circuit 1 FR must stand on -Z side');
 
-    const sg = buildPitBoxFrame({ x: 704.71, y: 0, z: -110.65 }, -2.996);
-    const sgFL = computeCrewSlotWorld(sg, 'tyre_tech_fl');
-    const sgFR = computeCrewSlotWorld(sg, 'tyre_tech_fr');
     // Wheel 0 (FL) in CarModel is local (-0.845, 0.357, +1.80)
-    const sgWheelFLWorld = localToWorld(sg, 1.80, 0.845, 0.357);
-    const sgWheelFRWorld = localToWorld(sg, 1.80, -0.845, 0.357);
+    const wheelFLWorld = localToWorld(c1, 1.80, 0.845, 0.357);
+    const wheelFRWorld = localToWorld(c1, 1.80, -0.845, 0.357);
     assert.ok(
-      dist2D(sgFL.servicePos, sgWheelFLWorld) < dist2D(sgFL.servicePos, sgWheelFRWorld),
-      'Singapore FL tech must stand beside FL wheel, not mirrored FR wheel'
+      dist2D(c1FL.servicePos, wheelFLWorld) < dist2D(c1FL.servicePos, wheelFRWorld),
+      'FL tech must stand beside FL wheel, not mirrored FR wheel'
     );
     assert.ok(
-      dist2D(sgFR.servicePos, sgWheelFRWorld) < dist2D(sgFR.servicePos, sgWheelFLWorld),
-      'Singapore FR tech must stand beside FR wheel, not mirrored FL wheel'
+      dist2D(c1FR.servicePos, wheelFRWorld) < dist2D(c1FR.servicePos, wheelFLWorld),
+      'FR tech must stand beside FR wheel, not mirrored FL wheel'
     );
     // Verify FL tech faces TOWARD the FL wheel (dot product > 0.95)
-    const faceDir = { x: Math.sin(sgFL.baseRotY), z: Math.cos(sgFL.baseRotY) };
+    const faceDir = { x: Math.sin(c1FL.baseRotY), z: Math.cos(c1FL.baseRotY) };
     const toWheel = {
-      x: sgWheelFLWorld.x - sgFL.servicePos.x,
-      z: sgWheelFLWorld.z - sgFL.servicePos.z,
+      x: wheelFLWorld.x - c1FL.servicePos.x,
+      z: wheelFLWorld.z - c1FL.servicePos.z,
     };
     const len = Math.hypot(toWheel.x, toWheel.z);
     const dot = (faceDir.x * toWheel.x + faceDir.z * toWheel.z) / len;
-    assert.ok(dot > 0.99, `Singapore FL tech must face wheel center, got dot=${dot}`);
+    assert.ok(dot > 0.99, `FL tech must face wheel center, got dot=${dot}`);
   });
 
   it('keeps every crew standby, service, exit, and floorRest position outside the car envelope', () => {
@@ -85,10 +82,10 @@ describe('PitBoxLayoutMath — Unified Car-Local Frame & Anti-Clipping', () => {
     }
   });
 
-  it('guarantees zero inter-mechanic overlap in standby, service, and exit across both circuits', () => {
+  it('guarantees zero inter-mechanic overlap in standby, service, and exit at different pit box orientations', () => {
     const frames = [
       buildPitBoxFrame({ x: -22.0, y: 0, z: -110.5 }, Math.PI / 2),
-      buildPitBoxFrame({ x: 704.71, y: 0, z: -110.65 }, -2.996),
+      buildPitBoxFrame({ x: 0, y: 0, z: 0 }, Math.PI / 4),
     ];
 
     for (const frame of frames) {
@@ -204,11 +201,11 @@ describe('PitBoxLayoutMath — Tire Spacing, Pit Line Gate & Monotonic Stop', ()
     assert.ok(midL.pelvisDropOffset > 0);
   });
 
-  it('triggers pit entry strictly on the visual entry line on Circuit 1, Speedway, and Singapore', () => {
+  it('triggers pit entry strictly on the visual entry line on Circuit 1 and Barcelona', () => {
     const c1 = buildPitBoxFrame({ x: -22.0, y: 0, z: -110.5 }, Math.PI / 2);
     // Just 0.2m BEFORE x = -54.0 inside pit funnel: must NOT trigger limiter or animation
     const beforeC1 = evaluatePitEntryGate(
-      'square_circuit',
+      'square_apex',
       c1,
       { x: -55.0, z: -114.5 },
       { x: -54.2, z: -114.5 },
@@ -220,7 +217,7 @@ describe('PitBoxLayoutMath — Tire Spacing, Pit Line Gate & Monotonic Stop', ()
 
     // Exactly crossing x = -54.0 even at 180 km/h (50 m/s): MUST trigger immediately
     const onC1 = evaluatePitEntryGate(
-      'speedway_gp',
+      'square_apex',
       c1,
       { x: -54.2, z: -114.5 },
       { x: -53.95, z: -114.5 },
@@ -232,7 +229,7 @@ describe('PitBoxLayoutMath — Tire Spacing, Pit Line Gate & Monotonic Stop', ()
 
     // Past pit box exiting pit lane: limiter remains on, autopilot does NOT retrigger
     const exitingC1 = evaluatePitEntryGate(
-      'square_circuit',
+      'square_apex',
       c1,
       { x: -21.0, z: -110.5 },
       { x: -20.5, z: -110.5 },
@@ -244,7 +241,7 @@ describe('PitBoxLayoutMath — Tire Spacing, Pit Line Gate & Monotonic Stop', ()
 
     // Wrong-way reverse in pit lane must NOT trigger autopilot
     const reverseC1 = evaluatePitEntryGate(
-      'square_circuit',
+      'square_apex',
       c1,
       { x: -45.0, z: -114.5 },
       { x: -45.2, z: -114.5 },
@@ -253,26 +250,15 @@ describe('PitBoxLayoutMath — Tire Spacing, Pit Line Gate & Monotonic Stop', ()
     );
     assert.equal(reverseC1.shouldTriggerAutopilot, false);
 
-    // Singapore "PIT 60" line at fwdFromBox = -65.0
-    const sg = buildPitBoxFrame({ x: 704.71, y: 0, z: -110.65 }, -2.996);
-    const sgBefore = evaluatePitEntryGate(
-      'singapore_marina',
-      sg,
-      localToWorld(sg, -67.0, 2.0),
-      localToWorld(sg, -65.2, 2.0),
-      -2.996,
-      45.0
-    );
-    assert.equal(sgBefore.shouldTriggerAutopilot, false);
-    const sgCross = evaluatePitEntryGate(
-      'singapore_marina',
-      sg,
-      localToWorld(sg, -65.2, 2.0),
-      localToWorld(sg, -64.9, 2.0),
-      -2.996,
-      45.0
-    );
-    assert.equal(sgCross.shouldTriggerAutopilot, true);
+    // Barcelona's entry line is 84 m before the box.
+    const before = localToWorld(c1, -84.2, 2.0);
+    const after = localToWorld(c1, -83.9, 2.0);
+    assert.equal(evaluatePitEntryGate(
+      'barcelona_catalunya', c1, localToWorld(c1, -86, 2.0), before, Math.PI / 2, 45.0
+    ).shouldTriggerAutopilot, false);
+    assert.equal(evaluatePitEntryGate(
+      'barcelona_catalunya', c1, before, after, Math.PI / 2, 45.0
+    ).shouldTriggerAutopilot, true);
   });
 
   it('converges monotonically to stop at pitBoxPosition from high speed without ever cruising away at 60 km/h', () => {

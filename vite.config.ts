@@ -31,7 +31,6 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      // Keep archived HTML demos in docs/sources out of the game's dependency scan.
       entries: ['index.html'],
       include: [
         'react',
@@ -40,13 +39,9 @@ export default defineConfig(() => {
         'lucide-react',
         'jszip',
         'three',
-        'three/addons/geometries/RoundedBoxGeometry.js',
-        'three/addons/loaders/GLTFLoader.js',
         'three/addons/loaders/HDRLoader.js',
-        'three/addons/utils/BufferGeometryUtils.js',
         'three/examples/jsm/loaders/GLTFLoader.js',
         'three/examples/jsm/loaders/OBJLoader.js',
-        'three/examples/jsm/objects/Sky.js',
         'three/examples/jsm/utils/BufferGeometryUtils.js',
       ],
     },

@@ -326,15 +326,15 @@ export const HUD = React.memo<HUDProps>(({
                     d={activeCircuit.minimapConfig.svgTrackPath}
                     fill="none"
                     stroke="#52525b"
-                    strokeWidth={barcelonaMap ? '5.5' : activeCircuit.id === 'square_apex' ? '7' : '10'}
+                    strokeWidth={barcelonaMap ? '5.5' : '7'}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                   <path
                     d={activeCircuit.minimapConfig.svgTrackPath}
                     fill="none"
-                    stroke={barcelonaMap ? '#e2e8f0' : activeCircuit.id === 'singapore_marina' ? '#0ea5e9' : '#18181b'}
-                    strokeWidth={barcelonaMap ? '2.6' : activeCircuit.id === 'square_apex' ? '4' : '5'}
+                    stroke={barcelonaMap ? '#e2e8f0' : '#18181b'}
+                    strokeWidth={barcelonaMap ? '2.6' : '4'}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />

@@ -23,7 +23,6 @@ import {
 import { ICircuitDefinition } from '../circuits/ICircuit';
 import { projectTrack, racingOffset, roadAttitude, sampleTrack } from '../circuits/barcelona/BarcelonaLayout';
 import { isInsideDrsZone } from '../race/DrsLogic';
-import { getCircuitContactShadowLocalY, getCircuitVehicleVisualOffset } from '../circuits/singapore/SingaporeTrackSurface';
 
 export type { SplinePoint };
 
@@ -294,7 +293,7 @@ export class AICarController {
     this.targetLateralOffset = this.initialLaneOffset;
 
     this.position.set(gridX, 0.35, gridZ);
-    this.carModel.group.position.set(gridX, 0.35 + getCircuitVehicleVisualOffset(this.activeCircuit?.id), gridZ);
+    this.carModel.group.position.set(gridX, 0.35, gridZ);
     this.carModel.group.rotation.set(0, gridYaw, 0);
 
     const startProgressX = gridX - (-92.0);
@@ -1342,7 +1341,7 @@ export class AICarController {
     const roll = THREE.MathUtils.lerp(this.physics.prevRoll, this.physics.roll, clampedAlpha);
 
     const surface = this.activeCircuit?.id === 'barcelona_catalunya' ? roadAttitude(x, z, yaw) : null;
-    const vehicleWorldY = surface ? surface.y + 0.35 : y + getCircuitVehicleVisualOffset(this.activeCircuit?.id);
+    const vehicleWorldY = surface ? surface.y + 0.35 : y;
     this.position.set(x, surface ? vehicleWorldY : y, z);
     this.carModel.group.position.set(x, vehicleWorldY, z);
     const pitch = surface ? THREE.MathUtils.lerp(this.physics.prevPitch, this.physics.pitch, clampedAlpha) : 0;
@@ -1352,9 +1351,7 @@ export class AICarController {
     if (this.carModel.contactShadowMesh) {
       this.carModel.contactShadowMesh.rotation.x = -pitch;
       this.carModel.contactShadowMesh.rotation.z = -roll;
-      this.carModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(
-        this.activeCircuit?.id, vehicleWorldY - (surface?.y ?? 0)
-      );
+      this.carModel.contactShadowMesh.position.y = 0.008 - (vehicleWorldY - (surface?.y ?? 0));
     }
 
     const camDist = cameraPos ? Math.hypot(x - cameraPos.x, z - cameraPos.z) : 0;

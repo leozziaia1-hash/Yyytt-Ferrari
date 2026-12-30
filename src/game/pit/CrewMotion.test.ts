@@ -12,9 +12,9 @@ describe('Procedural pit crew', () => {
   before(() => Crew.acquire());
   after(() => Crew.release());
 
-  it('shares indexed meshes across teams, with separate rigs and paint', () => {
+  it('shares indexed meshes and the red uniform across teams with separate rigs', () => {
     const a = Crew.buildPhotorealisticMechanic('tyre_tech_fl');
-    const b = Crew.buildPhotorealisticMechanic('front_jack', OFFICIAL_TEAM_CONFIGS.rival_garage2);
+    const b = Crew.buildPhotorealisticMechanic('front_jack', OFFICIAL_TEAM_CONFIGS.rival_p2);
     const meshes = (group: THREE.Group) =>
       group.getObjectsByProperty('isSkinnedMesh', true) as THREE.SkinnedMesh[];
     const main = meshes(a.proceduralBody),
@@ -22,7 +22,7 @@ describe('Procedural pit crew', () => {
     assert.equal(main.length, 2);
     assert.notEqual(a.skeleton, b.skeleton);
     assert.equal(a.skeleton.bones.length, jointCount);
-    assert.notEqual(main[0].material, other[0].material);
+    assert.equal(main[0].material, other[0].material);
     assert.ok(main[0].geometry.index!.count > main[1].geometry.index!.count);
     for (const [lod, mesh] of main.entries()) {
       assert.equal(mesh.geometry, other[lod].geometry);
@@ -54,8 +54,8 @@ describe('Procedural pit crew', () => {
     const root = new THREE.Group(),
       motion = new CrewMotion(rig, 4);
     root.add(rig.proceduralBody);
-    root.position.set(704.71, 0, -110.65);
-    root.rotation.y = -2.996;
+    root.position.set(-22, 0, -110.5);
+    root.rotation.y = Math.PI / 2;
     const gun = rig.toolMesh!;
     gun.position.set(0, 0.553, 0.49);
     for (let i = 0; i < 90; i++) {
@@ -124,7 +124,7 @@ describe('Procedural pit crew', () => {
   });
 
   it('keeps the neighbouring garage active without moving its grounded boots', () => {
-    const rig = Crew.buildPhotorealisticMechanic('tyre_tech_fr', OFFICIAL_TEAM_CONFIGS.rival_garage2, true);
+    const rig = Crew.buildPhotorealisticMechanic('tyre_tech_fr', OFFICIAL_TEAM_CONFIGS.rival_p2, true);
     Crew.poseStaticMechanic(rig, rig.role, true, true);
     const motion = new CrewMotion(rig, 2);
     const gun = rig.toolMesh!;

@@ -6,7 +6,6 @@ import { computeGroundedLegIK } from './CrewSkinningMath';
 
 export interface TeamCrewConfig {
   id: string;
-  suitColor: number;
   accentColor: number;
   helmetColor: number;
   tintHex?: number;
@@ -15,30 +14,14 @@ export interface TeamCrewConfig {
 export const OFFICIAL_TEAM_CONFIGS: Record<string, TeamCrewConfig> = {
   apex: {
     id: 'apex',
-    suitColor: 0xdc2626,
     accentColor: 0xfacc15,
     helmetColor: 0xf8fafc,
   },
   rival_p2: {
     id: 'rival_p2',
-    suitColor: 0xdc2626,
     accentColor: 0xfacc15,
     helmetColor: 0xf8fafc,
     tintHex: 0xffe4e6,
-  },
-  rival_garage2: {
-    id: 'rival_garage2',
-    suitColor: 0x2563eb,
-    accentColor: 0x38bdf8,
-    helmetColor: 0xf8fafc,
-    tintHex: 0xdbeafe,
-  },
-  rival_garage4: {
-    id: 'rival_garage4',
-    suitColor: 0xdc2626,
-    accentColor: 0xfacc15,
-    helmetColor: 0x18181b,
-    tintHex: 0xfecaca,
   },
 };
 
@@ -164,11 +147,10 @@ let shared: ReturnType<typeof makeTemplate> | undefined;
 let users = 0;
 
 function makeTemplate() {
-  const matRed = makeCrewMaterial(false),
-    matBlue = makeCrewMaterial(true);
+  const fabric = makeCrewMaterial();
   const close = buildCrewGeometry(true);
   const distant = buildCrewGeometry(false);
-  return { close, distant, matRed, matBlue };
+  return { close, distant, fabric };
 }
 
 export function curlFingers(rig: BuiltMechanicRig, side: number, grip: number) {
@@ -197,10 +179,8 @@ export class CrewModelRigFactory {
     if (!users && shared) {
       shared.close.dispose();
       shared.distant.dispose();
-      for (const m of [shared.matRed, shared.matBlue]) {
-        m.map?.dispose();
-        m.dispose();
-      }
+      shared.fabric.map?.dispose();
+      shared.fabric.dispose();
       shared = undefined;
     }
   }
@@ -283,7 +263,7 @@ export class CrewModelRigFactory {
     proceduralBody.updateMatrixWorld(true);
     const skeleton = new THREE.Skeleton(bones);
     const lod = new THREE.LOD();
-    const fabric = teamConfig.suitColor === 0x2563eb ? template.matBlue : template.matRed;
+    const fabric = template.fabric;
     for (const [geo, distance] of [
       [template.close, 0],
       [template.distant, 7.8],

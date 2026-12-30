@@ -5,10 +5,9 @@
  */
 
 import * as THREE from 'three';
-import { CircuitId } from '../circuits/ICircuit';
 import { CustomLiverySettings } from '../career/CareerTypes';
 
-export type CinematicShotType = 'GRID_SWEEP' | 'CURVONE_OUTFIELD' | 'PIT_AND_PADDOCK' | 'PILOT_REVEAL';
+export type CinematicShotType = 'GRID_SWEEP' | 'FIRST_CORNER' | 'PIT_AND_PADDOCK' | 'PILOT_REVEAL';
 
 export interface CinematicShotInfo {
   type: CinematicShotType;
@@ -43,7 +42,6 @@ export class CinematicDirector {
   public totalElapsedTime: number = 0;
   public currentShotIndex: number = 0;
 
-  private circuitId: CircuitId = 'square_apex';
   private playerCarPos: THREE.Vector3 = new THREE.Vector3(-18.0, 0.45, -128.0);
   private driverLivery?: CustomLiverySettings;
 
@@ -63,15 +61,13 @@ export class CinematicDirector {
   }
 
   /**
-   * Initializes and starts the cinematic camera sequence for the specified circuit and player livery
+   * Initializes and starts the cinematic camera sequence for the starting grid and player livery
    */
   public start(
-    circuitId: CircuitId,
     playerCarPos: THREE.Vector3,
     driverLivery?: CustomLiverySettings,
     onFinished?: () => void
   ): void {
-    this.circuitId = circuitId;
     this.playerCarPos.copy(playerCarPos);
     this.driverLivery = driverLivery;
     this.onFinished = onFinished;
@@ -84,14 +80,11 @@ export class CinematicDirector {
   }
 
   /**
-   * Builds circuit-specific waypoints for 4 distinct broadcast TV perspectives
+   * Builds the broadcast camera waypoints
    */
   private buildShotSequence(): void {
     this.shots = [];
     this.shotStartTimes = [];
-
-    const isSpeedway = this.circuitId === 'speedway_gp';
-    const isSingapore = this.circuitId === 'singapore_marina';
 
     // Shot 1: GRID_SWEEP - Main Straight & Starting Grid flyby
     const shot1Duration = 4.5;
@@ -109,50 +102,20 @@ export class CinematicDirector {
     };
     this.shots.push(shot1);
 
-    // Shot 2: CURVONE_OUTFIELD - Dynamic high-speed cornering & circuit signature zone
+    // Shot 2: First corner
     const shot2Duration = 4.5;
-    let shot2: ShotKeyframe;
-    if (isSpeedway) {
-      shot2 = {
-        startPos: new THREE.Vector3(120.0, 35.0, 40.0),
-        endPos: new THREE.Vector3(260.0, 18.0, 180.0),
-        startTarget: new THREE.Vector3(300.0, 2.0, 120.0),
-        endTarget: new THREE.Vector3(350.0, 0.0, 220.0),
-        startFov: 55,
-        endFov: 44,
-        duration: shot2Duration,
-        title: 'EL CURVONE Y LAGO ALPINA',
-        subtitle: 'Curva peraltada de 320+ km/h con vistas al lago italiano y villas VIP',
-        zoneTag: 'SECTOR 2 / CURVONE',
-      };
-    } else if (isSingapore) {
-      shot2 = {
-        startPos: new THREE.Vector3(60.0, 28.0, 40.0),
-        endPos: new THREE.Vector3(140.0, 14.0, 110.0),
-        startTarget: new THREE.Vector3(110.0, 1.0, 80.0),
-        endTarget: new THREE.Vector3(180.0, 1.0, 140.0),
-        startFov: 56,
-        endFov: 46,
-        duration: shot2Duration,
-        title: 'MARINA BAY & PUENTE ESPLANADE',
-        subtitle: 'Asfalto nocturno con rascacielos iluminados y frenada técnica de vértice',
-        zoneTag: 'SECTOR 2 / MARINA',
-      };
-    } else {
-      // Default: Circuit 1 Square Apex
-      shot2 = {
-        startPos: new THREE.Vector3(85.0, 22.0, -90.0),
-        endPos: new THREE.Vector3(135.0, 12.0, -10.0),
-        startTarget: new THREE.Vector3(115.0, 1.2, -115.0),
-        endTarget: new THREE.Vector3(118.0, 1.2, 35.0),
-        startFov: 58,
-        endFov: 45,
-        duration: shot2Duration,
-        title: 'VÉRTICE 1 Y COMPLEJO DE PIANOS',
-        subtitle: 'Frenada límite de 90° con escapatorias y pianos de alta adherencia',
-        zoneTag: 'SECTOR 2 / VÉRTICE 1',
-      };
-    }
+    const shot2: ShotKeyframe = {
+      startPos: new THREE.Vector3(85.0, 22.0, -90.0),
+      endPos: new THREE.Vector3(135.0, 12.0, -10.0),
+      startTarget: new THREE.Vector3(115.0, 1.2, -115.0),
+      endTarget: new THREE.Vector3(118.0, 1.2, 35.0),
+      startFov: 58,
+      endFov: 45,
+      duration: shot2Duration,
+      title: 'VÉRTICE 1 Y COMPLEJO DE PIANOS',
+      subtitle: 'Frenada límite de 90° con escapatorias y pianos de alta adherencia',
+      zoneTag: 'SECTOR 2 / VÉRTICE 1',
+    };
     this.shots.push(shot2);
 
     // Shot 3: PIT_AND_PADDOCK - Pit Lane, Telemetry wall & Garages
@@ -255,7 +218,7 @@ export class CinematicDirector {
 
     let shotType: CinematicShotType = 'GRID_SWEEP';
     if (shotIdx === 0) shotType = 'GRID_SWEEP';
-    else if (shotIdx === 1) shotType = 'CURVONE_OUTFIELD';
+    else if (shotIdx === 1) shotType = 'FIRST_CORNER';
     else if (shotIdx === 2) shotType = 'PIT_AND_PADDOCK';
     else shotType = 'PILOT_REVEAL';
 

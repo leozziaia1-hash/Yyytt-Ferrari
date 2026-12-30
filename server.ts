@@ -3,6 +3,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { DEFAULT_CIRCUIT_ID, isCircuitId, type CircuitId } from './src/game/circuits/ICircuit.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,7 +30,7 @@ interface Room {
   hostId: string;
   players: Map<string, Player>;
   laps: number;
-  circuitId: string;
+  circuitId: CircuitId;
   car1Name: string;
   car2Name: string;
   crewName: string;
@@ -70,7 +71,7 @@ function getSanitizedRoomState(room: Room) {
     players: playersObj,
     playerCount: room.players.size,
     laps: room.laps,
-    circuitId: room.circuitId || 'square_apex',
+    circuitId: room.circuitId,
     car1Name: room.car1Name,
     car2Name: room.car2Name,
     crewName: room.crewName,
@@ -113,7 +114,7 @@ wss.on('connection', (ws) => {
             hostId: 'p1',
             players: new Map(),
             laps: msg.laps || 3,
-            circuitId: msg.circuitId || 'square_apex',
+            circuitId: isCircuitId(msg.circuitId) ? msg.circuitId : DEFAULT_CIRCUIT_ID,
             car1Name: msg.car1Name || 'F1 Turbo GP (Host)',
             car2Name: msg.car2Name || 'F1 Turbo GP (Rival)',
             crewName: msg.crewName || 'Pit Crew Apex Scuderia',
@@ -208,7 +209,7 @@ wss.on('connection', (ws) => {
           if (!room) return;
 
           if (msg.laps !== undefined) room.laps = Number(msg.laps);
-          if (msg.circuitId !== undefined) room.circuitId = msg.circuitId;
+          if (isCircuitId(msg.circuitId)) room.circuitId = msg.circuitId;
           if (msg.car1Name !== undefined) room.car1Name = msg.car1Name;
           if (msg.car2Name !== undefined) room.car2Name = msg.car2Name;
           if (msg.crewName !== undefined) room.crewName = msg.crewName;

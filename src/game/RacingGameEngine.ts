@@ -25,7 +25,6 @@ import { SpeedPostEffect } from './effects/SpeedPostEffect';
 import { CinematicPostEffect } from './effects/CinematicPostEffect';
 import { PitStopManager } from './pit/PitStopManager';
 import { CarInputs, VehiclePhysics } from './physics/VehiclePhysics';
-import { DistantMountainBackdropBuilder } from './world/DistantMountainBackdropBuilder';
 import { RivalTelemetryData } from './multiplayer/MultiplayerClient';
 import { RivalCarInterpolator } from './multiplayer/RivalCarInterpolator';
 import { TireCompoundType } from './physics/TireCompound';
@@ -44,7 +43,6 @@ import { RivalMechanicActor } from './pit/PitStopManager';
 import { playF1BoxRadioConfirmation, playPenaltyVoiceAudio, preloadPenaltyVoiceAudio } from '../utils/uiAudio';
 import { GraphicsQualityManager, GraphicsQualityPreset, GRAPHICS_PROFILES } from './graphics/GraphicsQualityManager';
 import { PilotWalkManager, PilotCameraPreset } from './pilot/PilotWalkManager';
-import { getCircuitContactShadowLocalY, getCircuitVehicleVisualOffset, SINGAPORE_TRACK_SURFACE_Y } from './circuits/singapore/SingaporeTrackSurface';
 export type { CameraViewMode, CameraDistanceMode, GraphicsQualityPreset, EngineAudioLayersState, PilotCameraPreset };
 
 export interface GameTelemetry {
@@ -158,9 +156,9 @@ export class RacingGameEngine {
   private hemiLight!: THREE.HemisphereLight;
   private daySkyTexture?: THREE.Texture;
   private envMapTexture?: THREE.Texture;
-  private c3HdrEnvironmentTarget?: THREE.WebGLRenderTarget;
-  private c3HdrSkyTexture?: THREE.DataTexture;
-  private c3HdrEnvironmentPromise?: Promise<THREE.WebGLRenderTarget | null>;
+  private barcelonaHdrEnvironmentTarget?: THREE.WebGLRenderTarget;
+  private barcelonaHdrSkyTexture?: THREE.DataTexture;
+  private barcelonaHdrEnvironmentPromise?: Promise<THREE.WebGLRenderTarget | null>;
   private isDisposed = false;
 
   // Simulation Timing & 120Hz Physics Determinism
@@ -509,33 +507,26 @@ export class RacingGameEngine {
 
   private setupLighting(): void {
     this.hemiLight = new THREE.HemisphereLight(0x9fc5e5, 0x342b28, 0.72);
-    this.hemiLight.userData.c3AmbientFill = true;
     this.hemiLight.position.set(0, 100, 0);
     this.scene.add(this.hemiLight);
 
-    // Broad sky bounce: no shadow map, stable cost, and physically plausible
-    // cool fill on the side facing the open bay.
-    const c3Bounce = new THREE.DirectionalLight(0x78a9d6, 0.32);
-    c3Bounce.userData.c3BounceLight = true;
-    c3Bounce.castShadow = false;
-    this.scene.add(c3Bounce);
-    this.scene.add(c3Bounce.target);
+    // Broad sky bounce without a shadow map.
+    const skyBounce = new THREE.DirectionalLight(0x78a9d6, 0.32);
+    skyBounce.castShadow = false;
+    this.scene.add(skyBounce);
+    this.scene.add(skyBounce.target);
 
     this.dirLight = new THREE.DirectionalLight(0xffeed6, 2.6);
-    this.dirLight.userData.c3PrimarySun = true;
     const initCarX = -35;
     const initCarZ = -130;
-    const c3SunY = this.activeCircuit.id === 'singapore_marina' ? 63.0 : 36.0;
-    const sunOffsetX = this.activeCircuit.id === 'singapore_marina' ? -80 : -64;
-    const sunOffsetZ = this.activeCircuit.id === 'singapore_marina' ? -74 : -60;
-    this.dirLight.position.set(initCarX + sunOffsetX, c3SunY, initCarZ + sunOffsetZ);
+    this.dirLight.position.set(initCarX - 64, 36.0, initCarZ - 60);
     this.dirLight.target.position.set(initCarX + 4, 0.2, initCarZ + 4);
     this.dirLight.castShadow = true;
 
     this.dirLight.shadow.mapSize.width = 1024;
     this.dirLight.shadow.mapSize.height = 1024;
     this.dirLight.shadow.camera.near = 5;
-    this.dirLight.shadow.camera.far = this.activeCircuit.id === 'singapore_marina' ? 150 : 190;
+    this.dirLight.shadow.camera.far = 190;
     const shadowD = 60; // Focused 60m radius delivering 1.56x higher shadow texel density and ~35% lower shadow caster overhead
     this.dirLight.shadow.camera.left = -shadowD;
     this.dirLight.shadow.camera.right = shadowD;
@@ -556,9 +547,6 @@ export class RacingGameEngine {
     const sunVec = MathPool.V0.copy(this.dirLight.position).sub(this.dirLight.target.position).normalize();
     this.particles.setSunDirection(sunVec);
     this.cinematicOptics.setSunDirection(sunVec);
-    const hazeColor = MathPool.C0.set(0x381824);
-    const skyAmbientColor = MathPool.C1.set(0x1a1222);
-    DistantMountainBackdropBuilder.updateSunDirection(sunVec, this.dirLight.color, hazeColor, skyAmbientColor);
   }
 
   private setupSkybox(): void {
@@ -572,9 +560,6 @@ export class RacingGameEngine {
 
     const sunDir = this.dirLight.position.clone().sub(this.dirLight.target.position).normalize();
     this.dynamicSky.setSunDirection(sunDir);
-    const hazeColor = new THREE.Color(0x381824);
-    const skyAmbientColor = new THREE.Color(0x1a1222);
-    DistantMountainBackdropBuilder.updateSunDirection(sunDir, this.dirLight.color, hazeColor, skyAmbientColor);
 
     const envMap = this.dynamicSky.generateEnvironmentMap(this.renderer);
     this.envMapTexture = envMap;
@@ -699,10 +684,6 @@ export class RacingGameEngine {
 
       // 5. Particle System updates
       this.updateParticles(dt);
-
-      // Visual-only C3 animation is decoupled from the fixed 120 Hz physics
-      // loop: water, atmosphere and the Flyer do not need substep updates.
-      this.track.updateVisualDynamicProps?.(dt);
     }
 
     // 5.5 Adaptive Frame Pacer Tick (tracks rolling frametime for 60/120 FPS target)
@@ -1074,7 +1055,7 @@ export class RacingGameEngine {
     const lift = this.pitStop.carElevatedY;
     const road = this.activeCircuit.id === 'barcelona_catalunya'
       ? roadAttitude(interpX, interpZ, interpYaw) : undefined;
-    const vehicleWorldY = interpY + lift + getCircuitVehicleVisualOffset(this.activeCircuit.id);
+    const vehicleWorldY = interpY + lift;
     this.carModel.group.position.set(interpX, vehicleWorldY, interpZ);
     this.carModel.group.rotation.set(
       this.physics.pitch + (road?.pitch ?? 0),
@@ -1086,7 +1067,7 @@ export class RacingGameEngine {
     if (this.carModel.contactShadowMesh) {
       this.carModel.contactShadowMesh.rotation.x = -this.physics.pitch;
       this.carModel.contactShadowMesh.rotation.z = -this.physics.roll;
-      this.carModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(this.activeCircuit.id, vehicleWorldY - (road?.y ?? 0));
+      this.carModel.contactShadowMesh.position.y = 0.008 - (vehicleWorldY - (road?.y ?? 0));
       if (this.pitStop.carElevatedY > 0.001) {
         (this.carModel.contactShadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
           0.30,
@@ -1118,18 +1099,13 @@ export class RacingGameEngine {
     const shadowDistSq =
       (interpX - this.lastShadowCarX) * (interpX - this.lastShadowCarX) +
       (interpZ - this.lastShadowCarZ) * (interpZ - this.lastShadowCarZ);
-    if (shadowDistSq > 1.44 && this.activeCircuit.id !== 'singapore_marina') {
+    if (shadowDistSq > 1.44) {
       this.lastShadowCarX = interpX;
       this.lastShadowCarZ = interpZ;
       this.dirLight.position.set(interpX - 64, road ? road.y + 74 : 36.0, interpZ - 60);
       this.dirLight.target.position.set(interpX + 4, (road?.y ?? 0) + 0.2, interpZ + 4);
       this.dirLight.target.updateMatrixWorld();
       this.dirLight.updateMatrixWorld();
-    }
-    if (shadowDistSq > 1.44 && this.activeCircuit.id === 'singapore_marina') {
-      this.lastShadowCarX = interpX;
-      this.lastShadowCarZ = interpZ;
-      this.track.updateNearbyShadowCasters?.(this.carModel.group.position, 150);
     }
   }
 
@@ -1341,8 +1317,7 @@ export class RacingGameEngine {
     }
 
     // Update persistent rigid-body detached car parts & tire puncture hazards calibrated to circuit tarmac Y
-    const debrisGroundY = this.activeCircuit.id === 'singapore_marina' ? SINGAPORE_TRACK_SURFACE_Y : groundY;
-    this.debrisSystem.update(dt, this.collisionSubsystem, this.particles, this.audio, this.particles.elevationAt ?? debrisGroundY);
+    this.debrisSystem.update(dt, this.collisionSubsystem, this.particles, this.audio, this.particles.elevationAt ?? groundY);
     this.debrisSystem.checkVehicleTireHazards(this.physics, this._fourWheelsArray, this.particles, this.audio);
 
     this.particles.update(dt, carPos, carForward, carVel);
@@ -1610,7 +1585,6 @@ export class RacingGameEngine {
   }
 
   public startCinematicPresentation(
-    circuitId: CircuitId,
     livery?: CustomLiverySettings,
     onFinished?: () => void
   ): void {
@@ -1630,7 +1604,7 @@ export class RacingGameEngine {
       this.updatePlayerLivery(livery);
     }
 
-    this.cinematicDirector.start(circuitId, this.carModel.group.position, livery, () => {
+    this.cinematicDirector.start(this.carModel.group.position, livery, () => {
       this.isCinematicPlaying = false;
       this.inputs.handbrake = false;
       this.inputs.brake = 0;
@@ -1743,9 +1717,9 @@ export class RacingGameEngine {
     } catch {}
   }
 
-  private loadC3HdrEnvironment(): Promise<THREE.WebGLRenderTarget | null> {
-    if (this.c3HdrEnvironmentTarget) return Promise.resolve(this.c3HdrEnvironmentTarget);
-    if (this.c3HdrEnvironmentPromise) return this.c3HdrEnvironmentPromise;
+  private loadBarcelonaHdrEnvironment(): Promise<THREE.WebGLRenderTarget | null> {
+    if (this.barcelonaHdrEnvironmentTarget) return Promise.resolve(this.barcelonaHdrEnvironmentTarget);
+    if (this.barcelonaHdrEnvironmentPromise) return this.barcelonaHdrEnvironmentPromise;
 
     const load = (async (): Promise<THREE.WebGLRenderTarget | null> => {
       let source: THREE.DataTexture | null = null;
@@ -1767,39 +1741,36 @@ export class RacingGameEngine {
           target.dispose();
           return null;
         }
-        this.c3HdrEnvironmentTarget = target;
-        // Keep the original equirectangular HDR as C3's visible sky; PMREM stays
+        this.barcelonaHdrEnvironmentTarget = target;
+        // Keep the original equirectangular HDR as Barcelona's visible sky; PMREM stays
         // dedicated to image-based lighting and PBR reflections.
-        this.c3HdrSkyTexture = source;
+        this.barcelonaHdrSkyTexture = source;
         return target;
       } catch (error) {
-        if (!this.isDisposed) console.warn('[Circuit 3] No se pudo cargar el HDR de Kloofendal; se conserva el entorno de respaldo.', error);
+        if (!this.isDisposed) console.warn('[Barcelona] No se pudo cargar el HDR de Kloofendal; se conserva el entorno de respaldo.', error);
         return null;
       } finally {
-        if (source && source !== this.c3HdrSkyTexture) source.dispose();
+        if (source && source !== this.barcelonaHdrSkyTexture) source.dispose();
       }
     })();
 
-    this.c3HdrEnvironmentPromise = load;
+    this.barcelonaHdrEnvironmentPromise = load;
     void load.finally(() => {
-      if (this.c3HdrEnvironmentPromise === load) this.c3HdrEnvironmentPromise = undefined;
+      if (this.barcelonaHdrEnvironmentPromise === load) this.barcelonaHdrEnvironmentPromise = undefined;
     });
     return load;
   }
 
   public applyCircuitAtmosphere(circuitId: CircuitId): void {
-    const isSingapore = circuitId === 'singapore_marina';
     const isBarcelona = circuitId === 'barcelona_catalunya';
-    this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y
-      : isSingapore ? () => SINGAPORE_TRACK_SURFACE_Y : undefined;
+    this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y : undefined;
     this.camera.far = isBarcelona ? 5500 : 1200;
     this.camera.updateProjectionMatrix();
-    const isNight = false; // Always use high-radiance, high-visibility cinematic lighting
 
     if (this.dynamicSky) {
-      if (isSingapore || isBarcelona) {
+      if (isBarcelona) {
         this.dynamicSky.group.visible = false;
-        this.scene.background = this.c3HdrSkyTexture ?? null;
+        this.scene.background = this.barcelonaHdrSkyTexture ?? null;
         this.scene.backgroundIntensity = 1.0;
       } else {
         this.dynamicSky.group.visible = true;
@@ -1807,22 +1778,22 @@ export class RacingGameEngine {
         this.scene.background = null;
         this.scene.backgroundIntensity = 1.0;
       }
-      if (isSingapore || isBarcelona) {
+      if (isBarcelona) {
         const fallbackEnvMap = this.envMapTexture ?? this.dynamicSky.generateEnvironmentMap(this.renderer, false);
         this.envMapTexture = fallbackEnvMap;
-        const c3Environment = this.c3HdrEnvironmentTarget?.texture;
-        this.scene.environment = c3Environment ?? fallbackEnvMap;
-        this.scene.environmentIntensity = isBarcelona ? 0.73 : 0.68;
-        void this.loadC3HdrEnvironment().then((target) => {
+        const barcelonaEnvironment = this.barcelonaHdrEnvironmentTarget?.texture;
+        this.scene.environment = barcelonaEnvironment ?? fallbackEnvMap;
+        this.scene.environmentIntensity = 0.73;
+        void this.loadBarcelonaHdrEnvironment().then((target) => {
           if (this.isDisposed || this.activeCircuit.id !== circuitId) return;
           if (!target) {
             this.dynamicSky.group.visible = true;
             return;
           }
-          this.scene.background = this.c3HdrSkyTexture ?? null;
+          this.scene.background = this.barcelonaHdrSkyTexture ?? null;
           this.scene.backgroundIntensity = 1.0;
           this.scene.environment = target.texture;
-          this.scene.environmentIntensity = isBarcelona ? 0.73 : 0.68;
+          this.scene.environmentIntensity = 0.73;
         });
       } else {
         const daySunDir = MathPool.V0.set(-68, 35.8, -64).normalize();
@@ -1852,27 +1823,6 @@ export class RacingGameEngine {
       this.cinematicOptics.setSunDirection(sun);
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 0.98;
-    } else if (isSingapore) {
-      // Use a neutral daylight balance derived from C3's partly-cloudy HDR.
-      this.scene.fog = new THREE.Fog(0x93abb5, 2500, 9500);
-      if (this.hemiLight) {
-        this.hemiLight.color.setHex(0xc5ddf3); // Blue daylight fill, subordinate to HDR IBL
-        this.hemiLight.groundColor.setHex(0x06131d); // Deep seabed absorption
-        this.hemiLight.intensity = 0.32;
-      }
-      if (this.dirLight) {
-        this.dirLight.color.setHex(0xfff4e5); // Restrained neutral daylight key
-        this.dirLight.intensity = 1.65;
-        const sunElevation = 38.0;
-        const sunAzimuth = 157.0;
-        const phi = THREE.MathUtils.degToRad(90 - sunElevation);
-        const theta = THREE.MathUtils.degToRad(sunAzimuth);
-        const sunDir = new THREE.Vector3().setFromSphericalCoords(1, phi, theta).normalize();
-        this.dirLight.position.copy(sunDir).multiplyScalar(220);
-        this.dirLight.target.position.set(0, 0, 0);
-      }
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.95;
     } else {
       this.scene.fog = new THREE.Fog(0x1a2638, 380, 1250);
       if (this.hemiLight) {
@@ -1891,12 +1841,6 @@ export class RacingGameEngine {
         }
         this.particles.setSunDirection(daySunDir);
         this.cinematicOptics.setSunDirection(daySunDir);
-        DistantMountainBackdropBuilder.updateSunDirection(
-          daySunDir,
-          this.dirLight.color,
-          MathPool.C0.set(0x381824),
-          MathPool.C1.set(0x1a1222)
-        );
       }
       this.renderer.toneMappingExposure = 1.15;
       if (this.dynamicSky) {
@@ -2095,13 +2039,13 @@ export class RacingGameEngine {
       this.audio.updateRival(this.rivalPhysics.position, this.physics.position, this.physics.yaw,
         interp.rpm, interp.gear, interp.speed, dt);
     }
-    const rivalWorldY = interp.y + getCircuitVehicleVisualOffset(this.activeCircuit.id);
+    const rivalWorldY = interp.y;
     this.rivalCarModel.group.position.set(interp.x, rivalWorldY, interp.z);
     const road = this.activeCircuit.id === 'barcelona_catalunya'
       ? roadAttitude(interp.x, interp.z, interp.yaw) : undefined;
     this.rivalCarModel.group.rotation.set(road?.pitch ?? 0, interp.yaw, interp.roll + (road?.roll ?? 0), road ? 'YXZ' : 'XYZ');
     if (this.rivalCarModel.contactShadowMesh) {
-      this.rivalCarModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(this.activeCircuit.id, rivalWorldY - (road?.y ?? 0));
+      this.rivalCarModel.contactShadowMesh.position.y = 0.008 - (rivalWorldY - (road?.y ?? 0));
     }
 
     if (interp.damage) {
@@ -2231,15 +2175,15 @@ export class RacingGameEngine {
       this.envMapTexture.dispose();
     }
     this.envMapTexture = undefined;
-    if (this.c3HdrEnvironmentTarget) {
-      if (this.scene.environment === this.c3HdrEnvironmentTarget.texture) this.scene.environment = null;
-      this.c3HdrEnvironmentTarget.dispose();
-      this.c3HdrEnvironmentTarget = undefined;
+    if (this.barcelonaHdrEnvironmentTarget) {
+      if (this.scene.environment === this.barcelonaHdrEnvironmentTarget.texture) this.scene.environment = null;
+      this.barcelonaHdrEnvironmentTarget.dispose();
+      this.barcelonaHdrEnvironmentTarget = undefined;
     }
-    if (this.c3HdrSkyTexture) {
-      if (this.scene.background === this.c3HdrSkyTexture) this.scene.background = null;
-      this.c3HdrSkyTexture.dispose();
-      this.c3HdrSkyTexture = undefined;
+    if (this.barcelonaHdrSkyTexture) {
+      if (this.scene.background === this.barcelonaHdrSkyTexture) this.scene.background = null;
+      this.barcelonaHdrSkyTexture.dispose();
+      this.barcelonaHdrSkyTexture = undefined;
     }
     if (this.scene.environment && typeof (this.scene.environment as any).dispose === 'function') {
       (this.scene.environment as any).dispose();

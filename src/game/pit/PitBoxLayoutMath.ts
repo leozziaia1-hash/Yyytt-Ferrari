@@ -2,7 +2,7 @@
  * PitBoxLayoutMath.ts - Pure Car-Local Pit Box Coordinate Frame, Safety Envelopes & Analytical IK
  *
  * Single source of truth for:
- * 1. Right-handed CarModel basis `(forward, sideL, sideR)` at any pitBoxYaw (fixes Circuit 1 vs Singapore mirroring).
+ * 1. Right-handed CarModel basis `(forward, sideL, sideR)` at any pitBoxYaw.
  * 2. Car bounding envelopes (front wing, rear wing, sidepods, wheels) derived from CarModel.ts geometry.
  * 3. Non-overlapping standby, service, exit, floorRest, and spare-wheel stand coordinates for every role.
  * 4. Track-B scramble Bézier paths routing cleanly around wings and jack operators.
@@ -775,10 +775,8 @@ export interface PitEntryGateEvaluation {
 }
 
 /**
- * Pure car-local Pit Entry Gate evaluation shared by Circuit 1, Circuit 2 (Speedway), and Singapore Marina Bay.
- * Ensures pit entry animation & limiter engage ONLY after crossing the exact visual pit limiter line:
- *   - Circuit 1 & Speedway: gantry/road limiter line at X = -54.0 (fwdFromBox = -32.0 relative to pitBox X = -22.0)
- *   - Singapore Marina Bay: "PIT 60" stencil line at z_local = -65.0 (fwdFromBox = -65.0 relative to pitBox)
+ * Trigger the limiter and pit entry animation at the painted line, measured
+ * from the box along the pit lane on Circuit 1 and Barcelona.
  */
 export function evaluatePitEntryGate(
   circuitId: string,
@@ -788,12 +786,11 @@ export function evaluatePitEntryGate(
   carYaw: number,
   speed: number
 ): PitEntryGateEvaluation {
-  const isSingapore = circuitId === 'singapore_marina';
   const isBarcelona = circuitId === 'barcelona_catalunya';
-  const entryLineFwd = isSingapore ? -65.0 : isBarcelona ? -84.0 : -32.0;
-  const minLatL = isSingapore ? -9.0 : isBarcelona ? -9.2 : -11.8;
-  const maxLatL = isSingapore ? 12.0 : 5.5;
-  const maxExitFwd = isSingapore ? 95.0 : isBarcelona ? 362.0 : 75.0;
+  const entryLineFwd = isBarcelona ? -84.0 : -32.0;
+  const minLatL = isBarcelona ? -9.2 : -11.8;
+  const maxLatL = 5.5;
+  const maxExitFwd = isBarcelona ? 362.0 : 75.0;
 
   const dx = currPos.x - frame.origin.x;
   const dz = currPos.z - frame.origin.z;

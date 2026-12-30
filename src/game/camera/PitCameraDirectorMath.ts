@@ -2,7 +2,7 @@
  * PitCameraDirectorMath.ts - Pure car-local TV broadcast pit camera choreography
  *
  * Generates multi-angle broadcast shots in the active `PitBoxFrame` so framing works
- * identically on Circuit 1 (East-facing) and Singapore Marina Bay (South-facing)
+ * consistently at any pit box orientation
  * with zero clipping into garages or pit walls.
  */
 

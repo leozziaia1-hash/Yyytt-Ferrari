@@ -936,54 +936,6 @@ export class GrandstandCrowdSystem {
   }
 
   /**
-   * Helper to generate crowd placements along linear grandstands (Speedway / straight stands)
-   */
-  public static generateLinearGrandstandCrowd(
-    centerX: number,
-    centerZ: number,
-    length: number,
-    angle: number,
-    rows: number = 6,
-    rowRise: number = 0.85,
-    rowDepth: number = 1.4,
-    baseY: number = 1.2,
-    density = 0.85
-  ): CrowdPlacementConfig[] {
-    const list: CrowdPlacementConfig[] = [];
-    const seatPitch = 0.80;
-    const seatsPerRow = Math.floor((length - 4.0) / seatPitch);
-    const halfLen = length / 2;
-
-    const cosA = Math.cos(angle);
-    const sinA = Math.sin(angle);
-
-    for (let r = 0; r < rows; r++) {
-      const y = baseY + r * rowRise;
-      // Steps up and back away from track
-      const localZ = -(r - rows / 2) * rowDepth;
-
-      for (let s = 0; s < seatsPerRow; s++) {
-        const localX = -halfLen + 2.0 + s * seatPitch;
-
-        if (Math.abs(localX % 18.0) < 1.2) continue;
-        if (Math.random() > density) continue;
-
-        const wx = centerX + localX * cosA - localZ * sinA;
-        const wz = centerZ + localX * sinA + localZ * cosA;
-
-        list.push({
-          x: wx,
-          y: y + 0.06,
-          z: wz,
-          yaw: angle,
-          isStanding: false,
-        });
-      }
-    }
-    return list;
-  }
-
-  /**
    * Zero-Allocation Frame Update
    */
   public update(deltaTime: number, carPos: { x: number; y: number; z: number }, carSpeedKmh: number): void {

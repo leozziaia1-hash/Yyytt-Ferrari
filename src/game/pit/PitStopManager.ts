@@ -409,14 +409,6 @@ export class PitStopManager {
   private trajEnd = { x: 0, z: 0, zPrime: 0 };
   private trajHasMid = false;
 
-  // Parametric Bézier trajectory for circuit-independent autopilot
-  private trajParamU: number = 0;
-  private trajParamDist: number = 1.0;
-  private readonly trajB0 = new THREE.Vector3();
-  private readonly trajB1 = new THREE.Vector3();
-  private readonly trajB2 = new THREE.Vector3();
-  private readonly trajB3 = new THREE.Vector3();
-
   // Cooldown to prevent repeating pit stops while exiting
   public cooldownTimer = 0;
   public greenLightAlertTimer = 0;
@@ -1760,55 +1752,16 @@ export class PitStopManager {
     this.trajEnd.z = this.pitBoxPosition.z;
     this.trajEnd.zPrime = 0;
 
-    if (this.activeCircuitId === 'singapore_marina') {
-      this.trajHasMid = false;
-      this.trajB0.set(physics.position.x, 0, physics.position.z);
-      this.trajB3.copy(this.pitBoxPosition);
-      const d = Math.max(1.5, this.trajB0.distanceTo(this.trajB3));
-      this.trajParamU = 0;
-
-      const carFwdX = Math.sin(physics.yaw);
-      const carFwdZ = Math.cos(physics.yaw);
-      this.trajB1.set(this.trajB0.x + carFwdX * (d * 0.35), 0, this.trajB0.z + carFwdZ * (d * 0.35));
-
-      const pitFwdX = Math.sin(this.pitBoxYaw);
-      const pitFwdZ = Math.cos(this.pitBoxYaw);
-      this.trajB2.set(this.trajB3.x - pitFwdX * (d * 0.35), 0, this.trajB3.z - pitFwdZ * (d * 0.35));
-
-      // Compute accurate sampled cubic Bezier arc length so u stays calibrated on curved entries
-      let curveLen = 0;
-      let prevX = this.trajB0.x;
-      let prevZ = this.trajB0.z;
-      for (let s = 1; s <= 8; s++) {
-        const su = s / 8;
-        const si = 1 - su;
-        const sx =
-          si * si * si * this.trajB0.x +
-          3 * si * si * su * this.trajB1.x +
-          3 * si * su * su * this.trajB2.x +
-          su * su * su * this.trajB3.x;
-        const sz =
-          si * si * si * this.trajB0.z +
-          3 * si * si * su * this.trajB1.z +
-          3 * si * su * su * this.trajB2.z +
-          su * su * su * this.trajB3.z;
-        curveLen += Math.hypot(sx - prevX, sz - prevZ);
-        prevX = sx;
-        prevZ = sz;
-      }
-      this.trajParamDist = Math.max(d, curveLen);
+    if (this.trajP0.x < -38.0) {
+      // Approach from pit entry lane: guide to safe center lane (Z = -114.5) >7m clear of pit wall
+      const midX = Math.min(-36.0, this.trajP0.x + Math.max(10.0, (-36.0 - this.trajP0.x) * 0.72));
+      this.trajMid.x = midX;
+      this.trajMid.z = -114.5;
+      this.trajMid.zPrime = 0;
+      this.trajHasMid = true;
     } else {
-      if (this.trajP0.x < -38.0) {
-        // Approach from pit entry lane: guide to safe center lane (Z = -114.5) >7m clear of pit wall
-        const midX = Math.min(-36.0, this.trajP0.x + Math.max(10.0, (-36.0 - this.trajP0.x) * 0.72));
-        this.trajMid.x = midX;
-        this.trajMid.z = -114.5;
-        this.trajMid.zPrime = 0;
-        this.trajHasMid = true;
-      } else {
-        // Approaching when already past -38.0: seamless single-curve blend directly into pit box
-        this.trajHasMid = false;
-      }
+      // Approaching when already past -38.0: seamless single-curve blend directly into pit box
+      this.trajHasMid = false;
     }
 
     this.greenLightAlertTimer = 0;
@@ -2059,96 +2012,6 @@ export class PitStopManager {
       const frame = this.getPitBoxFrame();
       const approach = computePitApproachStep(frame, physics.position, physics.speed, dt);
       const pitLimitSpeed = 16.67; // 60 km/h FIA speed limit
-
-      if (this.activeCircuitId === 'singapore_marina') {
-        if (!this.hasCrossedPitEntryLine) {
-          this.evaluatePitLineCrossing(this.isBoxNotified);
-        }
-
-        physics.lateralSpeed = 0;
-        physics.angularVelocity = 0;
-
-        const wheelDelta = (physics.speed / physics.rollingRadius) * dt;
-        for (let w = 0; w < 4; w++) {
-          physics.wheelRotations[w] += wheelDelta;
-        }
-        physics.prevPosition.x = physics.position.x;
-        physics.prevPosition.y = physics.position.y;
-        physics.prevPosition.z = physics.position.z;
-        physics.prevYaw = physics.yaw;
-
-        const distToStop = Math.hypot(this.pitBoxPosition.x - physics.position.x, this.pitBoxPosition.z - physics.position.z);
-        const prevSpeed = physics.speed;
-        physics.speed = approach.targetSpeed;
-        if (inputs) inputs.brake = approach.targetSpeed < prevSpeed - 0.1 || approach.remainingFwd < 10.0 ? 1.0 : 0.0;
-        physics.gear = physics.speed > 10 ? 2 : 1;
-        physics.rpm = (approach.remainingFwd > 10.0 ? 1200 : 1000) + (physics.speed / pitLimitSpeed) * 2400;
-
-        // Jack & lollipop operators step smoothly into service marks without 1-frame snap on stop
-        if (distToStop < 6.5) {
-          const stepT = Math.max(0, Math.min(1.0, (6.5 - distToStop) / 6.05));
-          const fj = this.crewByRole.get('front_jack');
-          if (fj) {
-            fj.group.position.lerpVectors(fj.standbyPos, fj.servicePos, stepT);
-            fj.group.rotation.y = fj.baseRotY;
-            this.applyJackKinematics(fj, 0);
-            this.applySteppingLocomotion(fj, stepT, 1.5, 0, 0.04, 0.08);
-          }
-          const rj = this.crewByRole.get('rear_jack');
-          if (rj) {
-            rj.group.position.lerpVectors(rj.standbyPos, rj.servicePos, stepT);
-            rj.group.rotation.y = rj.baseRotY;
-            this.applyJackKinematics(rj, 0);
-            this.applySteppingLocomotion(rj, stepT, 1.5, 0, 0.04, 0.08);
-          }
-          const lp = this.crewByRole.get('lollipop');
-          if (lp) {
-            lp.group.position.lerpVectors(lp.standbyPos, lp.servicePos, stepT);
-            lp.group.rotation.y = lp.baseRotY;
-            this.applyLollipopKinematics(lp, 0);
-          }
-        }
-
-        const du = (Math.max(0.6, physics.speed) * dt) / Math.max(0.5, this.trajParamDist);
-        this.trajParamU = Math.min(1.0, this.trajParamU + du);
-        const u = this.trajParamU;
-        const invU = 1.0 - u;
-        const invU2 = invU * invU;
-        const u2 = u * u;
-
-        const px = invU2 * invU * this.trajB0.x + 3 * invU2 * u * this.trajB1.x + 3 * invU * u2 * this.trajB2.x + u2 * u * this.trajB3.x;
-        const pz = invU2 * invU * this.trajB0.z + 3 * invU2 * u * this.trajB1.z + 3 * invU * u2 * this.trajB2.z + u2 * u * this.trajB3.z;
-
-        const tangX = 3 * invU2 * (this.trajB1.x - this.trajB0.x) + 6 * invU * u * (this.trajB2.x - this.trajB1.x) + 3 * u2 * (this.trajB3.x - this.trajB2.x);
-        const tangZ = 3 * invU2 * (this.trajB1.z - this.trajB0.z) + 6 * invU * u * (this.trajB2.z - this.trajB1.z) + 3 * u2 * (this.trajB3.z - this.trajB2.z);
-        const targetYaw = (Math.hypot(tangX, tangZ) > 0.01) ? Math.atan2(tangX, tangZ) : this.pitBoxYaw;
-
-        physics.position.x = px;
-        physics.position.z = pz;
-        physics.yaw = getNearestAngle(physics.yaw, targetYaw);
-        physics.visualSteerAngle = THREE.MathUtils.damp(physics.visualSteerAngle, 0, 12.0, dt);
-        physics.steerAngle = 0;
-
-        if (u >= 0.992 || approach.shouldStop) {
-          physics.position.x = this.pitBoxPosition.x;
-          physics.position.z = this.pitBoxPosition.z;
-          physics.yaw = getNearestAngle(physics.yaw, this.pitBoxYaw);
-          physics.speed = 0;
-          physics.visualSteerAngle = 0;
-          physics.steerAngle = 0;
-          physics.rpm = 1000;
-          physics.gear = 1;
-          physics.isLockedInPit = true;
-          physics.prevPosition.x = physics.position.x;
-          physics.prevPosition.y = physics.position.y;
-          physics.prevPosition.z = physics.position.z;
-          physics.prevYaw = physics.yaw;
-
-          this.phase = 'jacks_up';
-          this.elapsedTime = 0.5;
-        }
-        return;
-      }
 
       if (!this.hasCrossedPitEntryLine) {
         this.evaluatePitLineCrossing(this.isBoxNotified);
@@ -4297,56 +4160,15 @@ export class PitStopManager {
 
   }
 
-  // One neighbouring team on the short circuit and two at Marina Bay.
   private buildRivalPitCrewsAndGarages(): void {
-    const isSingapore = this.activeCircuitId === 'singapore_marina';
-    const pBox = this.pitBoxPosition;
-    const pYaw = this.pitBoxYaw;
-    const F = isSingapore
-      ? new THREE.Vector3(Math.sin(pYaw), 0, Math.cos(pYaw))
-      : new THREE.Vector3(1, 0, 0);
-    const L = isSingapore
-      ? new THREE.Vector3(-0.989358, 0, 0.1455)
-      : new THREE.Vector3(0, 0, 1);
-    const R = isSingapore
-      ? new THREE.Vector3(0.989358, 0, -0.1455)
-      : new THREE.Vector3(0, 0, -1);
-
-    const rivalTeams = isSingapore
-      ? [
-          {
-            id: 'rival_garage2',
-            name: 'GARAGE 02 · RIVAL NORD',
-            center: pBox.clone().addScaledVector(F, -18.0),
-            yaw: pYaw,
-            suitColor: 0x2563eb,
-            accentColor: 0x38bdf8,
-            helmetColor: 0xf8fafc,
-            jackColor: 0x1d4ed8,
-          },
-          {
-            id: 'rival_garage4',
-            name: 'GARAGE 04 · RIVAL SUD',
-            center: pBox.clone().addScaledVector(F, 18.0),
-            yaw: pYaw,
-            suitColor: 0xdc2626,
-            accentColor: 0xfacc15,
-            helmetColor: 0x18181b,
-            jackColor: 0xb91c1c,
-          },
-        ]
-      : [
-          {
-            id: 'rival_p2',
-            name: 'GARAGE 02 · PILOTO 2',
-            center: new THREE.Vector3(this.rivalPitBoxX, 0, -110.5),
-            yaw: Math.PI / 2,
-            suitColor: 0xdc2626,
-            accentColor: 0xfacc15,
-            helmetColor: 0xf8fafc,
-            jackColor: 0xdc2626,
-          },
-        ];
+    const rivalTeams = [
+      {
+        id: 'rival_p2',
+        center: new THREE.Vector3(this.rivalPitBoxX, 0, -110.5),
+        yaw: Math.PI / 2,
+        jackColor: 0xdc2626,
+      },
+    ];
 
     const carbonBlackMat = new THREE.MeshStandardMaterial({
       color: 0x18181b,
@@ -4368,9 +4190,9 @@ export class PitStopManager {
       const teamGroup = new THREE.Group();
       const center = team.center;
       const yaw = team.yaw;
-      const teamF = isSingapore ? F : new THREE.Vector3(1, 0, 0);
-      const teamL = isSingapore ? L : new THREE.Vector3(0, 0, 1);
-      const teamR = isSingapore ? R : new THREE.Vector3(0, 0, -1);
+      const teamF = new THREE.Vector3(1, 0, 0);
+      const teamL = new THREE.Vector3(0, 0, 1);
+      const teamR = new THREE.Vector3(0, 0, -1);
 
       const jackMat = new THREE.MeshStandardMaterial({
         color: team.jackColor,
@@ -4523,23 +4345,11 @@ export class PitStopManager {
   public configureForCircuit(circuitId: CircuitId): void {
     this.activeCircuitId = circuitId;
     this.returningToBay = false;
-    const isSingapore = circuitId === 'singapore_marina';
 
-    let pBox: THREE.Vector3;
-    let pYaw: number;
-
-    if (isSingapore) {
-      // Singapore Marina Bay: Paddock Garages complex at (687.89, 0, -108.18) with yaw -2.996
-      pBox = new THREE.Vector3(704.71, 0, -110.65);
-      pYaw = -2.996;
-      this.pitBoxX = pBox.x;
-      this.rivalPitBoxX = 702.09;
-    } else {
-      pBox = new THREE.Vector3(-22.0, 0, -110.5);
-      pYaw = Math.PI / 2;
-      this.pitBoxX = -22.0;
-      this.rivalPitBoxX = 22.0;
-    }
+    const pBox = new THREE.Vector3(-22.0, 0, -110.5);
+    const pYaw = Math.PI / 2;
+    this.pitBoxX = pBox.x;
+    this.rivalPitBoxX = 22.0;
 
     this.pitBoxPosition.copy(pBox);
     this.stallLight.position.copy(pBox);

@@ -3,13 +3,18 @@
  * Ensures 100% modular isolation between circuits with zero code pollution.
  */
 
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import type { GameTelemetry } from '../RacingGameEngine';
-import { SplinePoint } from '../career/CircuitWaypoints';
-import { StaticObstacle, DynamicProp } from '../world/TrackBuilder';
-import { GrandstandCrowdSystem } from '../crowd/GrandstandCrowdSystem';
+import type { SplinePoint } from '../career/CircuitWaypoints';
+import type { StaticObstacle, DynamicProp } from '../world/TrackBuilder';
+import type { GrandstandCrowdSystem } from '../crowd/GrandstandCrowdSystem';
 
-export type CircuitId = 'square_apex' | 'speedway_gp' | 'singapore_marina' | 'barcelona_catalunya';
+export type CircuitId = 'square_apex' | 'barcelona_catalunya';
+export const DEFAULT_CIRCUIT_ID: CircuitId = 'square_apex';
+
+export function isCircuitId(id: unknown): id is CircuitId {
+  return id === 'square_apex' || id === 'barcelona_catalunya';
+}
 
 export interface ITrackWorld {
   group: THREE.Group;
@@ -21,8 +26,6 @@ export interface ITrackWorld {
   impartImpulseToProp: (prop: DynamicProp, vel: THREE.Vector3, normal: THREE.Vector3) => void;
   updateDynamicProps: (dt: number) => void;
   updatePitDisplay?: (data: GameTelemetry) => void;
-  updateVisualDynamicProps?: (dt: number) => void;
-  updateNearbyShadowCasters?: (center: THREE.Vector3, radius?: number) => void;
   syncDynamicPropsVisuals?: (alpha: number) => void;
   resetDynamicProps?: () => void;
 }
