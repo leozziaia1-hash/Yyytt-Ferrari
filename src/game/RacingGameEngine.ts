@@ -104,6 +104,7 @@ export interface GameTelemetry {
   coolantLeakIntensity?: number;
   oilLeakIntensity?: number;
   graphicsQuality?: GraphicsQualityPreset;
+  careerResultsFinal?: boolean;
   careerLeaderboard?: DriverLeaderboardEntry[];
   careerConfig?: CareerRaceConfig;
   isFreePractice?: boolean;
@@ -918,7 +919,11 @@ export class RacingGameEngine {
     this.checkPitStopArea();
 
     // Pit stop update & Crew animations
+    const servicing = this.pitStop.phase === 'servicing';
     this.pitStop.update(fixedDt, this.physics, this.carModel, this.particles, this.audio, this.inputs);
+    if (servicing && this.pitStop.phase === 'jacks_down' && !this.isFreePractice && !this.isMultiplayer) {
+      this.careerRaceManager.registerPlayerPitStop(this.physics.tireCompound);
+    }
     this.physics.isManagedPitSequence = this.pitStop.phase !== 'none';
     this.physics.isLockedInPit = (this.pitStop.phase === 'jacks_up' || this.pitStop.phase === 'servicing' || this.pitStop.phase === 'jacks_down');
 
@@ -940,7 +945,7 @@ export class RacingGameEngine {
       this.isMultiplayer,
       this.isControlsLocked
     );
-    this.raceLoopManager.currentLapTime += fixedDt;
+    if (!this.isControlsLocked) this.raceLoopManager.currentLapTime += fixedDt;
 
     if (!this.isFreePractice && !this.isMultiplayer) {
       this.careerRaceManager.update(
@@ -953,8 +958,11 @@ export class RacingGameEngine {
         this.pitStop.phase !== 'none' || this.physics.isInPitStop,
         this.particles,
         this.audio,
-        this.isControlsLocked
+        this.isControlsLocked,
+        this.totalPenaltySeconds
       );
+      this.raceLoopManager.playerDrsEligible = this.physics.isDrsAvailable;
+      if (!this.physics.isDrsAvailable) this.inputs.drs = false;
     }
 
     // Physical collisions
@@ -1412,6 +1420,7 @@ export class RacingGameEngine {
     t.oilLeakIntensity = this.physics.damage.oilLeakIntensity ?? 0;
     t.graphicsQuality = this.qualityManager.getPreset();
     t.isFreePractice = this.isFreePractice;
+    t.careerResultsFinal = !this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.isRaceFinished;
     t.careerLeaderboard = this.isFreePractice ? [] : this.careerRaceManager.leaderboard;
     t.careerConfig = this.isFreePractice ? undefined : this.careerRaceManager.config;
     t.penaltySeconds = this.totalPenaltySeconds;
@@ -1461,7 +1470,7 @@ export class RacingGameEngine {
       isManagedPitSequence: this.pitStop.phase !== 'none' || this.physics.isManagedPitSequence,
       isControlsLocked: this.isControlsLocked,
     });
-    const canUseDrs = !blocked && (this.physics.isDrsAvailable || !(this.activeCircuit?.drsZones?.length));
+    const canUseDrs = !blocked && (this.physics.isDrsAvailable || ((this.isFreePractice || this.isMultiplayer) && !this.activeCircuit?.drsZones?.length));
     this.physics.isDrsAvailable = canUseDrs;
 
     const toggled = toggleManualDrsInput(Boolean(this.inputs.drs), canUseDrs, this.inputs.brake);

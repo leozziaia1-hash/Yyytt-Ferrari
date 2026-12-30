@@ -315,7 +315,7 @@ export function saveCareerSeason(season: CareerSeasonState): void {
 // Score by stable driver ID. Drivers sitting out a round retain their points.
 export function scoreRound(prev: CareerSeasonState, entries: DriverLeaderboardEntry[]): CareerSeasonState {
   const player = entries.find((e) => e.isPlayer);
-  if (!player?.isFinished) return prev;
+  if (!player || entries.some(e => !e.isFinished && !e.retired)) return prev;
   const standings = new Map(prev.standings.map((d) => [d.id, d]));
   for (const entry of entries) {
     const { id, driverName, driverCode, driverNumber, teamName, teamColorCss, isPlayer, position } = entry;
@@ -334,7 +334,7 @@ export function scoreRound(prev: CareerSeasonState, entries: DriverLeaderboardEn
       podiums: (old?.podiums ?? 0) + Number(classified && position <= 3),
     });
   }
-  const objectiveMet = player.position <= prev.teamObjective.targetPosition;
+  const objectiveMet = !player.retired && player.position <= prev.teamObjective.targetPosition;
   return {
     ...prev,
     currentRound: Math.min(prev.currentRound + 1, prev.totalRounds),
@@ -344,7 +344,7 @@ export function scoreRound(prev: CareerSeasonState, entries: DriverLeaderboardEn
     teamObjective: { ...prev.teamObjective, achieved: prev.teamObjective.achieved || objectiveMet },
     lastRaceResult: {
       position: player.position,
-      pointsAwarded: getFiaPointsForPosition(player.position),
+      pointsAwarded: player.retired ? 0 : getFiaPointsForPosition(player.position),
       objectiveMet,
     },
   };

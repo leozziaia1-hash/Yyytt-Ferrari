@@ -146,6 +146,7 @@ export class VehiclePhysics {
 
   // --- F1 DRS (DRAG REDUCTION SYSTEM) & MGU-K HYBRID BOOST ---
   public isDrsOpen: boolean = false;
+  public wake = 0;
   public isDrsAvailable: boolean = false;
 
   public get hasAnyPuncture(): boolean {
@@ -229,6 +230,7 @@ export class VehiclePhysics {
     this.prevPitch = 0;
     this.prevRoll = 0;
     this.smoothedLongAccel = 0;
+    this.wake = 0;
     this.runoff?.reset();
     this.speed = 0;
     this.lateralSpeed = 0;
@@ -393,7 +395,7 @@ export class VehiclePhysics {
     // When severely/critically damaged (structuralIntegrity <= 0.20), speed is strictly capped at 130.0 km/h!
     // When pristine (100% health), speed is 325 km/h (or 375 km/h with DRS open).
     const MIN_CRITICAL_SPEED_KMH = 130.0;
-    const MAX_PRISTINE_SPEED_KMH = this.isDrsOpen ? 375.0 : 325.0;
+    const MAX_PRISTINE_SPEED_KMH = (this.isDrsOpen ? 375.0 : 325.0) + 6 * this.wake;
 
     // Smooth cubic Hermite progress between critical threshold (structuralIntegrity <= 0.20) and pristine (1.0)
     const healthProgress = Math.min(1.0, Math.max(0.0, (structuralIntegrity - 0.20) / 0.80));
@@ -754,7 +756,7 @@ export class VehiclePhysics {
       if (inputs.brake > 0.05) {
         if (this.speed > 0.35) {
           this.reverseEngagementTimer = 0;
-          const aeroBrakeBoost = 1.0 + Math.min(0.65, speedKmh / 220) * aeroState.aeroBrakingScale;
+          const aeroBrakeBoost = 1.0 + Math.min(0.65, speedKmh / 220) * aeroState.aeroBrakingScale * (1 - 0.15 * this.wake);
           const effectiveBrakeGrip = Math.max(0.40, overallGrip * (1.0 - maxFlatSpot * 0.12));
           brakeForce = -inputs.brake * 34000 * aeroBrakeBoost * effectiveBrakeGrip;
         } else {
@@ -795,7 +797,7 @@ export class VehiclePhysics {
       (this.damage.rearWingLeftDetached ? 0.35 : 0) +
       (this.damage.rearWingRightDetached ? 0.35 : 0);
     const dynamicDrag = (this.isDrsOpen ? (this.dragCoeff * 0.40) : this.dragCoeff) * (1.0 + Math.min(1.6, aeroDamageDragFactor * 1.3));
-    const airResistance = 0.5 * 1.225 * dynamicDrag * 2.05 * Math.sign(this.speed) * (this.speed * this.speed);
+    const airResistance = 0.5 * 1.225 * dynamicDrag * (1 - 0.27 * this.wake) * 2.05 * Math.sign(this.speed) * (this.speed * this.speed);
     
     // Count punctured tires to add rim-on-asphalt friction
     const puncturedCount = (this.isPunctured[0] ? 1 : 0) + (this.isPunctured[1] ? 1 : 0) + (this.isPunctured[2] ? 1 : 0) + (this.isPunctured[3] ? 1 : 0);
@@ -905,7 +907,7 @@ export class VehiclePhysics {
         const speedFactor = THREE.MathUtils.clamp(1.0 - (speedKmh / 380) * 0.15, 0.85, 1.0);
         
         // Understeer vs Oversteer balance combining tire grip + front/rear wing aerodynamic downforce
-        const effectiveFrontGrip = avgFrontGrip * aeroState.frontTurnGripScale;
+        const effectiveFrontGrip = avgFrontGrip * aeroState.frontTurnGripScale * (1 - 0.10 * this.wake);
         const effectiveRearGrip = avgRearGrip * THREE.MathUtils.lerp(1.0, aeroState.rearAeroRetention, aeroState.aeroSpeedAuthority * 0.65);
         const frontRearBalance = effectiveFrontGrip / Math.max(0.25, effectiveRearGrip);
         const understeerFactor = THREE.MathUtils.clamp(frontRearBalance, 0.45, 1.15);

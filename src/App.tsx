@@ -579,7 +579,7 @@ export default function App() {
             setTelemetry(t);
             // The engine reuses its telemetry object. Detect the finish here once per season start.
             const entries = t.careerLeaderboard;
-            if (!scoringSeason.current || !entries?.some(e => e.isPlayer && e.isFinished)) return;
+            if (!scoringSeason.current || !t.careerResultsFinal || !entries?.length) return;
             scoringSeason.current = false;
             setCareerSeason(prev => {
               const next = scoreRound(prev, entries);

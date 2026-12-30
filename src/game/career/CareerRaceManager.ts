@@ -6,14 +6,14 @@
 
 import { GridTemplate, GridCar } from '../models/GridCar';
 import * as THREE from 'three';
-import { TrackPose } from '../ai/Racecraft';
+import { TrackPose, wakeBehind, raceDistance } from '../ai/Racecraft';
 import { AICarController } from '../ai/AICarController';
 import type { DetachablePartId } from '../damage/DebrisMath';
 import { RACE_TEAMS, CareerRaceConfig, DriverLeaderboardEntry, CustomLiverySettings } from './CareerTypes';
 import { formatF1TimeGap } from './CircuitWaypoints';
 import { ICircuitDefinition } from '../circuits/ICircuit';
 import { getCircuit } from '../circuits/CircuitRegistry';
-import { projectTrack } from '../circuits/barcelona/BarcelonaLayout';
+import { RaceResult, compareRaceResults, DetectionLoops } from '../race/RaceControl';
 import { VehiclePhysics } from '../physics/VehiclePhysics';
 import { ParticleSystem } from '../particles/ParticleSystem';
 import { EngineSound } from '../audio/EngineSound';
@@ -55,15 +55,24 @@ export class CareerRaceManager {
   public isShowingPodium: boolean = false;
   private _scratchPlayerPos: THREE.Vector3 = new THREE.Vector3();
   private playerPose = new TrackPose();
+  private results: RaceResult[] = [];
+  private classified = new Map<string, DriverLeaderboardEntry>();
+  private flagTime = Infinity;
+  private detection!: DetectionLoops;
+  get playerDone() {
+    return this.results[0]?.done ?? false;
+  }
   private _competitorsPool: Array<{
     id: string;
     isPlayer: boolean;
     score: number;
+    result: RaceResult;
     ai?: AICarController;
   }> = Array.from({ length: RACE_TEAMS.length }, () => ({
     id: '',
     isPlayer: false,
     score: 0,
+    result: new RaceResult(),
     ai: undefined,
   }));
   private _leaderboardPool: DriverLeaderboardEntry[] = [];
@@ -171,10 +180,20 @@ export class CareerRaceManager {
     // Ensure AI rival car exists if previously disposed (e.g. after Free Practice)
     this.ensureAiGrid();
 
+    this.classified.clear();
+    this.results = Array.from({ length: this.aiCars.length + 1 }, () => new RaceResult());
+    this.detection = new DetectionLoops(
+      this.activeCircuit.drsZones,
+      this.activeCircuit.totalLength,
+      this.results.length
+    );
+    this.flagTime = Infinity;
+    playerPhysics.isDrsAvailable = false;
     this.isRaceStarted = true;
     this.aiCars.forEach((ai, index) => {
       ai.applyDifficultySettings(this.config.difficulty);
       ai.totalLaps = this.config.totalLaps;
+      ai.chooseStint(index + 2);
 
       ai.setCircuit(this.activeCircuit);
       if (ai.physics.runoff && playerPhysics.runoff) ai.physics.runoff.bed = playerPhysics.runoff.bed;
@@ -197,6 +216,7 @@ export class CareerRaceManager {
    * Registers a pit stop compound change for the player
    */
   public registerPlayerPitStop(newCompound: TireCompoundType): void {
+    if (this.playerDone) return;
     this.playerCompoundsUsed.add(newCompound);
     this.playerPitStopsCount++;
   }
@@ -214,7 +234,8 @@ export class CareerRaceManager {
     playerIsInPit: boolean,
     particles: ParticleSystem,
     audio?: EngineSound,
-    isControlsLocked: boolean = false
+    isControlsLocked: boolean = false,
+    playerPenalty = 0
   ): void {
     if (!this.isRaceStarted) return;
 
@@ -228,6 +249,20 @@ export class CareerRaceManager {
     this._scratchPlayerPos.set(playerPhysics.position.x, playerPhysics.position.y, playerPhysics.position.z);
     const pPos = this._scratchPlayerPos;
 
+    const trackLen = this.activeCircuit.totalLength;
+    const pose = this.playerPose.locate(
+      this.activeCircuit.waypoints,
+      pPos.x,
+      pPos.z,
+      playerPhysics.yaw,
+      playerPhysics.speed,
+      playerPhysics.lateralSpeed
+    );
+    const live = !isControlsLocked && !this.isRaceFinished;
+    const playerRacing = live && !this.playerDone && !playerIsInPit && !playerPhysics.damage.isTotaled;
+    const now = this.totalRaceTime;
+    let wake = 0;
+    let slot = 0;
     // Update all drivers
     for (const ai of this.aiCars) {
       ai.update(
@@ -240,76 +275,87 @@ export class CareerRaceManager {
         this.isControlsLocked,
         playerPhysics.yaw,
         playerPhysics.lateralSpeed,
-        playerIsInPit
+        playerIsInPit,
+        pose,
+        playerLapCount,
+        playerCurrentSector,
+        this.playerDone
       );
 
-      // Some drivers respond to a nearby player stop by covering on the next lap.
-      if (
-        Math.abs((ai.plannedPitLaps[0] ?? 100) - ai.currentLap) <= 2 &&
-        ai.gridSlot % 4 === 0 &&
-        playerPhysics.isInPitStop &&
+      const active =
+        live &&
+        !ai.isFinished &&
+        !ai.retired &&
+        !ai.isEnteringPitTransition &&
         !ai.isInPitLane &&
-        ai.pitStopsCount < 1 &&
-        this.config.totalLaps >= 20
-      ) {
-        if (!ai.plannedPitLaps.includes(ai.currentLap) && !ai.plannedPitLaps.includes(ai.currentLap + 1)) {
-          // Trigger reactive overcut/undercut next lap
-          ai.plannedPitLaps[0] = ai.currentLap + 1;
+        !ai.damage.isTotaled;
+      ai.drsGranted = this.detection.sample(++slot, ai.distanceAlongTrack, now, ai.currentLap, active);
+      if (!ai.drsGranted) ai.physics.isDrsAvailable = ai.physics.isDrsOpen = ai.currentInputs.drs = false;
+      if (active && playerRacing) wake = Math.max(wake, wakeBehind(pose, ai.pose, trackLen));
+    }
+    const eligible = this.detection.sample(0, pose.s, now, playerLapCount, playerRacing);
+    this.detection.endFrame(now);
+    playerPhysics.wake = playerRacing ? THREE.MathUtils.damp(playerPhysics.wake, wake, 6, dt) : 0;
+    if (!eligible) playerPhysics.isDrsOpen = playerPhysics.isDrsAvailable = false;
+    if (this.isRaceFinished) return;
+    const paceSpeed = this.activeCircuit.racePaceSpeed;
+    if (live) {
+      if (
+        this.flagTime === Infinity &&
+        ((!this.playerDone && playerLapCount > this.config.totalLaps) ||
+          this.aiCars.some((ai) => !ai.retired && ai.currentLap > this.config.totalLaps))
+      )
+        this.flagTime = now;
+      // Give lapped cars a full out-lap and time for a stop after the flag.
+      const timeout = now - this.flagTime > 30 + (1.65 * trackLen) / paceSpeed;
+      const flag = Number.isFinite(this.flagTime);
+      const player = this.results[0];
+      if (!player.done) {
+        player.record(
+          playerLapCount,
+          now,
+          flag,
+          timeout || !!playerPhysics.damage.isTotaled,
+          playerPenalty + (this.config.requiresTwoCompounds && this.playerCompoundsUsed.size < 2 ? 30 : 0)
+        );
+        if (player.done) {
+          this.leaderboardTimer = 1;
+          audio?.triggerPitChime();
         }
       }
-
-      // Check AI Finish
-      if (!ai.isFinished && ai.currentLap > this.config.totalLaps) {
-        ai.isFinished = true;
-        ai.finishTime = this.totalRaceTime;
+      for (let i = 0; i < this.aiCars.length; i++) {
+        const ai = this.aiCars[i],
+          result = this.results[i + 1];
+        if (result.done) continue;
+        result.record(
+          ai.currentLap,
+          now,
+          flag,
+          ai.retired || timeout,
+          this.config.requiresTwoCompounds && ai.compoundsUsed.size < 2 ? 30 : 0
+        );
+        if (result.done) {
+          this.leaderboardTimer = 1;
+          ai.isFinished = !result.retired;
+          ai.retired = result.retired;
+          ai.finishTime = result.time;
+          if (ai.retired) ai.carModel.group.visible = false;
+        }
       }
+      this.isRaceFinished = this.results.every((r) => r.done);
     }
-
-    if (this.isRaceFinished) return;
-    // 2. Player Finish Check
-    if (!this.isRaceFinished && playerLapCount > this.config.totalLaps) {
-      this.leaderboardTimer = 1;
-      this.isRaceFinished = true;
-      if (audio) {
-        audio.triggerPitChime();
-      }
-    }
-
-    // 3. Compute Live F1 Leaderboard & Real-Time Positions - Throttled to 10 Hz
     this.leaderboardTimer += dt;
-    if (this.leaderboardTimer < 0.1 && this.leaderboard.length > 0) {
-      return;
-    }
+    if (this.leaderboardTimer < 0.1 && this.leaderboard.length) return;
     this.leaderboardTimer = 0;
-
-    // Synchronize Player track progress on the exact same circuit waypoint spline as AI (O(1) Localized Search)
-    const pts = this.activeCircuit.waypoints;
-    const trackLen = this.activeCircuit.totalLength;
-    const paceSpeed = this.activeCircuit.racePaceSpeed;
-
-    let playerDistOnLap: number;
-    if (this.activeCircuit.id === 'barcelona_catalunya') {
-      // Project onto segments, including the final metres just before the timing line.
-      playerDistOnLap = projectTrack(playerPhysics.position.x, playerPhysics.position.z).s;
-    } else {
-      playerDistOnLap = this.playerPose.locate(
-        pts,
-        playerPhysics.position.x,
-        playerPhysics.position.z,
-        playerPhysics.yaw,
-        playerPhysics.speed
-      ).s;
-    }
+    const playerDistOnLap = pose.s;
     const square = this.activeCircuit.id === 'square_apex';
-    // Unwrap around the timing line instead of counting the back rows as
-    // almost a lap ahead on the Barcelona grid.
-    const score = (lap: number, sector: number, s: number) => {
-      let progress = s - (square ? 82 : 0);
-      if (sector === 0 && progress > trackLen * 0.8) progress -= trackLen;
-      if (sector > 0 && progress < 0) progress += trackLen;
-      return (lap - 1) * trackLen + progress;
-    };
-    const playerProgressScore = score(playerLapCount, playerCurrentSector, playerDistOnLap);
+    const playerProgressScore = raceDistance(
+      playerLapCount,
+      playerCurrentSector,
+      playerDistOnLap,
+      trackLen,
+      square
+    );
 
     this.playerTotalDistance = playerProgressScore;
     let compCount = 0;
@@ -318,7 +364,8 @@ export class CareerRaceManager {
     const playerComp = this._competitorsPool[compCount++];
     playerComp.id = 'player';
     playerComp.isPlayer = true;
-    playerComp.score = playerProgressScore;
+    playerComp.result = this.results[0];
+    playerComp.score = playerComp.result.done ? playerComp.result.laps * trackLen : playerProgressScore;
     playerComp.ai = undefined;
 
     // AI Cars
@@ -327,19 +374,49 @@ export class CareerRaceManager {
       const aiComp = this._competitorsPool[compCount++];
       aiComp.id = ai.team.id;
       aiComp.isPlayer = false;
-      aiComp.score = score(ai.currentLap, ai.currentSector, ai.distanceAlongTrack);
+      aiComp.result = this.results[i + 1];
+      aiComp.score = aiComp.result.done
+        ? aiComp.result.laps * trackLen
+        : raceDistance(ai.currentLap, ai.currentSector, ai.distanceAlongTrack, trackLen, square);
       aiComp.ai = ai;
     }
 
     const competitors = this._competitorsPool.slice(0, compCount);
 
-    // Sort descending by real accumulated race progress (P1 leader = furthest progress)
-    competitors.sort((a, b) => {
-      const ta = a.ai?.isFinished ? a.ai.finishTime : Infinity;
-      const tb = b.ai?.isFinished ? b.ai.finishTime : Infinity;
-      return ta - tb || Number(!!a.ai?.retired) - Number(!!b.ai?.retired) || b.score - a.score;
-    });
-
+    competitors.sort(compareRaceResults);
+    // At 10 Hz, compare real progress with the car directly ahead. An
+    // undercut only makes sense near the pit window and on worn tyres.
+    for (let i = 1; i < competitors.length; i++) {
+      const current = competitors[i],
+        ai = current.ai;
+      if (
+        !ai ||
+        current.result.done ||
+        ai.isEnteringPitTransition ||
+        ai.isInPitLane ||
+        this.config.totalLaps < 20
+      )
+        continue;
+      const window = ai.plannedPitLaps[0] - ai.currentLap;
+      if (!(window >= 1 && window <= 2)) continue;
+      const ahead = competitors[i - 1];
+      if (ahead.result.done || ahead.score - current.score > paceSpeed * 2.5) continue;
+      const cover = ahead.isPlayer
+        ? playerIsInPit
+        : ahead.ai?.isEnteringPitTransition || ahead.ai?.isInPitLane;
+      const wear = Math.max(...ai.tireWear);
+      const undercut = wear > 48 && ai.style.attack > 1 && ai.currentSector === 2;
+      if (!cover && !undercut) continue;
+      const lap = ai.currentLap + (undercut ? 0 : 1);
+      const conflict = this.aiCars.some(
+        (other) =>
+          other !== ai &&
+          other.team.pitStallX === ai.team.pitStallX &&
+          (other.isInPitLane || other.isEnteringPitTransition || other.plannedPitLaps.includes(lap))
+      );
+      if (!conflict && lap < ai.plannedPitLaps[0]) ai.plannedPitLaps[0] = lap;
+    }
+    const leader = competitors[0].result;
     const leaderScore = competitors[0].score;
 
     // Build finalized leaderboard entries with official F1 millisecond gaps and comma format in-place
@@ -350,10 +427,14 @@ export class CareerRaceManager {
       const comp = competitors[idx];
       const position = idx + 1;
       const scoreDelta = Math.max(0, leaderScore - comp.score);
-      const gapSeconds = scoreDelta / paceSpeed;
+      const result = comp.result;
+      const ahead = competitors[Math.max(0, idx - 1)].result;
+      const gapSeconds = result.laps ? result.adjusted - leader.adjusted : scoreDelta / paceSpeed;
       const aheadScore = idx === 0 ? leaderScore : competitors[idx - 1].score;
-      const intervalSeconds = Math.max(0, (aheadScore - comp.score) / paceSpeed);
-      const lapsBehind = Math.floor(scoreDelta / trackLen);
+      const intervalSeconds = result.laps
+        ? result.adjusted - ahead.adjusted
+        : Math.max(0, (aheadScore - comp.score) / paceSpeed);
+      const lapsBehind = result.laps ? leader.laps - result.laps : Math.floor(scoreDelta / trackLen);
 
       let gapFormatted = 'LÍDER';
       let aheadFormatted = '-';
@@ -368,8 +449,16 @@ export class CareerRaceManager {
         }
       }
 
-      if (comp.isPlayer) {
-        this.playerCompoundsUsed.add(playerPhysics.tireCompound);
+      if (result.laps && idx && ahead.laps === result.laps) aheadFormatted = formatF1TimeGap(intervalSeconds);
+      const snapshot = this.classified.get(comp.id);
+      if (snapshot) {
+        outLeaderboard[idx] = {
+          ...snapshot,
+          position,
+          gapToLeaderFormatted: gapFormatted,
+          gapToAheadFormatted: aheadFormatted,
+        };
+      } else if (comp.isPlayer) {
         if (this._cachedCompoundsArray.length !== this.playerCompoundsUsed.size) {
           this._cachedCompoundsArray = Array.from(this.playerCompoundsUsed);
         }
@@ -382,15 +471,8 @@ export class CareerRaceManager {
             playerPhysics.tireWear[3]) /
           4;
 
-        if (this.isRaceFinished && this.playerFinishPosition === null) {
-          this.playerFinishPosition = position;
-        }
-
-        let entry = outLeaderboard[idx];
-        if (!entry) {
-          entry = {} as DriverLeaderboardEntry;
-          outLeaderboard[idx] = entry;
-        }
+        const entry = {} as DriverLeaderboardEntry;
+        outLeaderboard[idx] = entry;
 
         entry.id = 'player';
         entry.position = position;
@@ -399,7 +481,7 @@ export class CareerRaceManager {
         entry.driverNumber = this.playerLivery?.driverNumber || '1';
         entry.teamName = this.playerLivery?.teamName || 'Apex Racing GP';
         entry.teamColorCss = this.playerLivery?.primaryColor || '#3b82f6';
-        entry.currentLap = Math.min(this.config.totalLaps, playerLapCount);
+        entry.currentLap = Math.min(this.config.totalLaps, result.lap);
         entry.currentSector = playerCurrentSector;
         entry.currentCompound = playerPhysics.tireCompound;
         entry.compoundsUsed = compoundsArray;
@@ -414,20 +496,27 @@ export class CareerRaceManager {
         entry.currentLapTime = playerCurrentLapTime;
         entry.totalRaceTime = this.totalRaceTime;
         entry.isPlayer = true;
-        entry.retired = false;
-        entry.isFinished = this.isRaceFinished;
-        entry.finishPosition = this.playerFinishPosition || undefined;
-        entry.hasPenalty =
-          this.isRaceFinished && this.config.requiresTwoCompounds && compoundsArray.length < 2;
-        entry.penaltySeconds = this.config.requiresTwoCompounds && compoundsArray.length < 2 ? 30 : 0;
       } else {
         const ai = comp.ai!;
         outLeaderboard[idx] = ai.getLeaderboardData(position, gapFormatted, aheadFormatted);
       }
+      const row = outLeaderboard[idx];
+      row.retired = result.retired;
+      row.isFinished = !!result.laps;
+      row.finishPosition = result.laps ? position : undefined;
+      row.hasPenalty = result.penalty > 0;
+      row.penaltySeconds = result.penalty;
+      if (result.laps) {
+        row.totalRaceTime = result.adjusted;
+        row.currentLap = result.laps;
+      }
+      if (result.retired) row.gapToLeaderFormatted = '—';
+      if (comp.isPlayer && result.laps) this.playerFinishPosition = position;
+      if (result.done && !snapshot) this.classified.set(comp.id, { ...row });
     }
 
     this.leaderboard = outLeaderboard.slice();
-    this.raceWinner = outLeaderboard[0] || null;
+    this.raceWinner = this.isRaceFinished && leader.laps ? outLeaderboard[0] : null;
   }
 
   /**

@@ -1,8 +1,11 @@
+import { DetectionLoops } from '../race/RaceControl';
+import { sampleTrack } from '../circuits/barcelona/BarcelonaLayout';
+import { CareerRaceManager } from '../career/CareerRaceManager';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Group, Vector3 } from 'three';
+import { Group, Scene, Vector3 } from 'three';
 import { AICarController } from './AICarController';
-import { Racecraft, TrackPose, deltaS, skills, styles } from './Racecraft';
+import { Racecraft, TrackPose, deltaS, wakeBehind, skills, styles } from './Racecraft';
 import { getCircuit } from '../circuits/CircuitRegistry';
 import { RACE_TEAMS, levels, scoreRound, type RaceDifficulty } from '../career/CareerTypes';
 import { rivalGain } from '../audio/RivalVoice';
@@ -148,6 +151,7 @@ test('season points follow each driver across repeated finishes and different gr
   };
   const winner = driver().getLeaderboardData(1, '', '');
   const third = driver(2).getLeaderboardData(3, '', '');
+  winner.isFinished = third.isFinished = true;
   const first = scoreRound(
     {
       currentRound: 1,
@@ -175,4 +179,256 @@ test('rival engine gain falls smoothly with distance and reaches silence', () =>
   assert.ok(rivalGain(5) > rivalGain(20) && rivalGain(20) > rivalGain(60));
   assert.equal(rivalGain(90), 0);
   assert.equal(rivalGain(145), 0);
+});
+
+test('tight lateral margins alone never bring a clear lane to a standstill', () => {
+  const car = pose(500, 0, 2);
+  const traffic = new Racecraft();
+  traffic.begin(5, true);
+  for (const d of [-3, 3]) traffic.observe(car, pose(500, d, 2), 1000);
+  traffic.plan(dt, car, 0, 0, skills.medium, styles[0], false);
+  assert.equal(traffic.target, 0);
+  assert.equal(traffic.limit, Infinity);
+});
+
+test('a lapped car keeps its lane instead of defending a braking zone', () => {
+  const car = pose(600, 1, 55),
+    traffic = new Racecraft();
+  traffic.begin(5, false);
+  traffic.observe(car, pose(584, 1, 62), 1000, 1);
+  traffic.plan(dt, car, 0, 1, skills.hard, styles[0], false);
+  assert.equal(traffic.state, 'yield');
+  assert.equal(traffic.target, 1);
+});
+
+test('reverse recovery aborts when another car arrives behind', () => {
+  const a = driver();
+  a.hasReactedToLights = true;
+  a.recoveryPhase = 'reverse';
+  a.recoveryTimer = 0.9;
+  const before = a.currentLapTime;
+  const player = new Vector3(a.gridStartX - 20, 0, a.gridStartZ);
+  a.update(dt, player, 130, [a], particles, true, false, Math.PI / 2);
+  assert.equal(a.recoveryPhase, 'turn_in');
+  assert.equal(a.physics.gear, 1);
+  assert.ok(a.currentLapTime > before);
+  assert.equal(a.pose.s, a.distanceAlongTrack);
+});
+
+for (const id of ['square_apex', 'barcelona_catalunya'] as const) {
+  const barcelona = id === 'barcelona_catalunya';
+  test(id + ' queues teammates, repairs a puncture and broken suspension, and counts each stop once', () => {
+    const cars = [driver(2), driver(3)];
+    assert.equal(cars[0].team.pitStallX, cars[1].team.pitStallX);
+    for (const [i, a] of cars.entries()) {
+      a.setCircuit(getCircuit(id));
+      a.setGridPosition(i + 3);
+      a.hasReactedToLights = true;
+      a.currentSector = barcelona ? 3 : 4;
+      a.currentLap = 4;
+      a.plannedPitLaps = [];
+      const s = sampleTrack(4172 - i * 10);
+      a.physics.reset(
+        barcelona ? s.x : -83 - i * 10,
+        barcelona ? s.z : -130,
+        barcelona ? Math.atan2(s.dx, s.dz) : Math.PI / 2
+      );
+      if (i) a.physics.damage.suspensionLeft = 20;
+      else a.physics.isPunctured[0] = true;
+      a.physics.speed = 10;
+    }
+    for (let i = 0; i < 120 * 65; i++) {
+      for (const [k, a] of cars.entries()) {
+        a.update(dt, far, 0, cars, particles, true);
+        if (!a.hasServicedInBox && !a.pitStopsCount) assert.ok(a.speedKmh <= (k ? 50 : 40) + 0.001);
+      }
+      const [a, b] = cars;
+      assert.ok(!a.isStationaryInBox || !b.isStationaryInBox);
+      if (a.isInPitLane && b.isInPitLane) assert.ok(a.position.distanceTo(b.position) > 5);
+      if (cars.every((a) => a.pitStopsCount === 1)) break;
+    }
+    for (const a of cars) {
+      assert.equal(a.pitStopsCount, 1);
+      assert.equal(a.damage.suspensionLeft, 100);
+      assert.equal(a.physics.hasAnyPuncture, false);
+      assert.equal(a.isInEmergencyPitLap, false);
+    }
+  });
+
+  test(id + ' waits for a faster car approaching the pit exit', () => {
+    const a = driver();
+    a.setCircuit(getCircuit(id));
+    a.setGridPosition(2);
+    a.hasReactedToLights = true;
+    a.isInPitLane = a.hasServicedInBox = true;
+    a.physics.reset(barcelona ? 520 : 45, barcelona ? -115.5 : -119, Math.PI / 2);
+    a.physics.speed = barcelona ? 58 : 16;
+    const player = new Vector3(barcelona ? 500 : 10, 0, -127);
+    const speed = barcelona ? 90 : 57;
+    for (let i = 0; i < 120 * 6 && a.isInPitLane; i++) {
+      player.x += speed * dt;
+      a.update(dt, player, speed * 3.6, [a], particles, true, false, Math.PI / 2);
+      assert.ok(Math.hypot(player.x - a.position.x, player.z - a.position.z) > 5.5);
+    }
+    assert.equal(a.isInPitLane, false);
+    assert.ok(player.x - a.position.x > 10);
+  });
+}
+
+test('Barcelona grid clears a stalled pole sitter without contact', () => {
+  const [m, player] = grid(20, 9, 'barcelona_catalunya');
+  const collisions = new CollisionSubsystem();
+  const x = player.position.x,
+    z = player.position.z;
+  for (let i = 0; i < 120 * 25; i++) {
+    m.update(dt, player, 1, 0, i * dt, null, false, particles);
+    collisions.checkCarToCarCollisions(dt, player, { ferrari: true } as unknown as CarModel, m.aiCars);
+    assert.equal(player.position.x, x);
+    assert.equal(player.position.z, z);
+  }
+  assert.ok(m.aiCars.every((a) => a.position.x > x && a.speedMs > 1));
+});
+
+function grid(size: 2 | 20, laps: 9 | 20, id: 'square_apex' | 'barcelona_catalunya' = 'square_apex') {
+  const m = new CareerRaceManager(new Scene(), { gridSize: size, totalLaps: laps });
+  const player = new VehiclePhysics(0, 0, 0);
+  m.setCircuit(getCircuit(id));
+  m.aiCars = Array.from({ length: size - 1 }, (_, i) => driver(i + 1));
+  m.startRace(player);
+  m.aiCars.forEach((car, i) => {
+    car.reactionTimer = 0.21 + (i % 5) * 0.009;
+  });
+  m.update(dt, player, 1, 0, 0, null, false, particles, undefined, true);
+  m.onLightsOut();
+  return [m, player] as const;
+}
+
+test('the season waits for the last finish, applies both penalties and freezes the result', () => {
+  const [m, p] = grid(2, 20);
+  const rival = m.aiCars[0];
+  const season = {
+    currentRound: 1,
+    totalRounds: 5,
+    standings: [],
+    teamObjective: { description: '', targetPosition: 1, achieved: false },
+  };
+  rival.currentLap = 20;
+  rival.compoundsUsed.add('hard');
+  m.update(dt, p, 20, 4, 0, null, false, particles);
+  m.update(dt, p, 21, 0, 0, null, false, particles, undefined, false, 5);
+  assert.ok(m.playerDone && !m.isRaceFinished);
+  assert.equal(scoreRound(season, m.leaderboard), season);
+  assert.equal(m.leaderboard[0].penaltySeconds, 35);
+  const time = m.leaderboard[0].totalRaceTime;
+  m.registerPlayerPitStop('hard');
+  rival.currentLap++;
+  m.update(dt, p, 21, 0, 0, null, false, particles);
+  assert.ok(m.isRaceFinished);
+  assert.equal(m.playerFinishPosition, 2);
+  assert.equal(m.raceWinner?.id, rival.team.id);
+  assert.equal(m.leaderboard[1].totalRaceTime, time);
+  assert.equal(m.leaderboard[1].pitStopsCount, 0);
+  assert.equal(scoreRound(season, m.leaderboard).lastRaceResult?.pointsAwarded, 18);
+});
+
+test('a lapped driver finishes on the next crossing, even if the winner has a time penalty', () => {
+  const [m, p] = grid(2, 20);
+  const rival = m.aiCars[0];
+  rival.currentLap = 20;
+  m.update(dt, p, 18, 3, 0, null, false, particles);
+  rival.currentLap++;
+  m.update(dt, p, 18, 3, 0, null, false, particles);
+  assert.ok(!m.isRaceFinished);
+  m.registerPlayerPitStop('hard');
+  m.update(dt, p, 19, 0, 0, null, false, particles);
+  assert.ok(m.isRaceFinished);
+  assert.equal(m.playerFinishPosition, 2);
+  assert.equal(m.leaderboard[1].gapToLeaderFormatted, '+2 VTAS');
+  assert.equal(m.leaderboard[1].pitStopsCount, 1);
+  assert.equal(m.leaderboard[1].penaltySeconds, 0);
+});
+
+test('a retirement earns no points or objective even in a two-car field', () => {
+  const [m, p] = grid(2, 9);
+  p.damage.isTotaled = true;
+  m.aiCars[0].currentLap = 10;
+  m.update(dt, p, 1, 0, 0, null, false, particles);
+  const season = scoreRound(
+    {
+      currentRound: 1,
+      totalRounds: 5,
+      standings: [],
+      teamObjective: { description: '', targetPosition: 2, achieved: false },
+    },
+    m.leaderboard
+  );
+  assert.equal(season.lastRaceResult?.pointsAwarded, 0);
+  assert.equal(season.teamObjective.achieved, false);
+  assert.equal(season.standings[0].points, 25);
+});
+
+test('wake strength follows speed, distance, alignment and the timing seam', () => {
+  const me = pose(990, 0, 75);
+  const close = wakeBehind(me, pose(2, 0, 75), 1000);
+  assert.ok(close > 0.7);
+  for (const other of [pose(2, 4, 75), pose(980, 0, 75), pose(42, 0, 75), pose(2, 0, 10)])
+    assert.ok(wakeBehind(me, other, 1000) < close * 0.4);
+});
+
+test('DRS uses crossing time, handles reversed update order, lap one and the start line', () => {
+  const circuit = getCircuit('barcelona_catalunya');
+  const loops = new DetectionLoops(circuit.drsZones, circuit.totalLength, 3);
+  for (let i = 0; i < 3; i++) loops.sample(i, 4238, 0, 1, true);
+  loops.endFrame(0);
+  loops.sample(0, 4241, 0.1, 1, true);
+  loops.sample(1, 4243, 0.1, 1, true);
+  loops.endFrame(0.1);
+  loops.sample(2, 4241, 2, 1, true);
+  loops.endFrame(2);
+  assert.equal(loops.sample(0, 4580, 5, 1, true), false);
+  assert.equal(loops.sample(1, 5, 6, 2, true), false);
+  assert.equal(loops.sample(2, 5, 6, 2, true), false);
+  assert.equal(loops.sample(0, 5, 6, 2, true), true);
+  assert.equal(loops.sample(0, 6, 7, 2, false), false);
+  assert.equal(loops.sample(0, 7, 8, 2, true), false);
+});
+
+test('two cars at the end of the pit lane rejoin in order after the train passes', () => {
+  const front = driver(4),
+    back = driver(9);
+  const cars = [front, back];
+  for (const a of cars) {
+    a.hasReactedToLights = true;
+    a.isInPitLane = a.hasServicedInBox = true;
+    a.currentLap = 5;
+    a.physics.reset(a === front ? 81 : 69, a === front ? -124 : -121, Math.PI / 2);
+    a.physics.speed = a === front ? 0 : 6;
+  }
+  const pos = new Vector3(65, 0, -130);
+  for (let i = 0; i < 120 * 8 && back.isInPitLane; i++) {
+    pos.x += dt * 52;
+    for (const a of cars) a.update(dt, pos, 52 * 3.6, cars, particles, true, false, Math.PI / 2);
+    assert.ok(front.position.distanceTo(back.position) > 5.5);
+    if (front.isInPitLane) assert.ok(back.isInPitLane);
+  }
+  assert.equal(back.isInPitLane, false);
+});
+
+test('a late driver times out after the flag and a restart clears all race results', () => {
+  const [m, p] = grid(2, 9);
+  const a = m.aiCars[0];
+  a.currentLap = 10;
+  m.update(dt, p, 1, 0, 0, null, false, particles);
+  assert.equal(m.isRaceFinished, false);
+  m.totalRaceTime += 180;
+  m.update(dt, p, 1, 0, 0, null, false, particles);
+  assert.equal(m.isRaceFinished, true);
+  assert.equal(m.leaderboard[1].retired, true);
+  m.startRace(p);
+  assert.equal(m.playerDone, false);
+  assert.equal(m.isRaceFinished, false);
+  assert.equal(m.raceWinner, null);
+  assert.equal(a.currentLap, 1);
+  assert.equal(a.isFinished, false);
+  assert.equal(a.drsGranted, false);
 });

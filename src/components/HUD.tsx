@@ -821,7 +821,7 @@ export const HUD = React.memo<HUDProps>(({
         <div className="pointer-events-auto absolute top-14 sm:top-16 left-2 sm:left-3 z-10 flex flex-col gap-1 w-[190px] sm:w-[230px] bg-neutral-950/90 border border-white/10 rounded-2xl p-2 shadow-2xl">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-white/10 pb-1 text-[8px] sm:text-[8.5px] font-black tracking-widest text-neutral-400 uppercase">
-            <span>TIEMPOS F1 EN VIVO</span>
+            <span>{telemetryData.careerResultsFinal ? 'RESULTADO FINAL' : telemetryData.careerLeaderboard.some(e => e.isFinished || (e.isPlayer && e.retired)) ? 'PROVISIONAL' : 'TIEMPOS F1 EN VIVO'}</span>
             {telemetryData.careerConfig?.requiresTwoCompounds && (
               <span className="text-amber-400 text-[7px] font-bold">2 COMP OBLIG.</span>
             )}
@@ -862,6 +862,7 @@ export const HUD = React.memo<HUDProps>(({
                       {entry.gapToLeaderFormatted}
                     </span>
 
+                    {entry.hasPenalty && <span className="text-amber-400">+{entry.penaltySeconds}s</span>}
                     {/* Compound Badge */}
                     <span
                       className="px-1 py-0.5 rounded text-[7px] font-black uppercase border leading-none shrink-0"

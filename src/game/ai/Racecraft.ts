@@ -24,6 +24,14 @@ export const deltaS = (a: number, b: number, length: number) => {
   return d > length / 2 ? d - length : d < -length / 2 ? d + length : d;
 };
 
+// Grid slots start on both sides of the timing line in the spline coordinates.
+export function raceDistance(lap: number, sector: number, s: number, length: number, square: boolean) {
+  let progress = s - (square ? 82 : 0);
+  if (sector === 0 && progress > length * 0.8) progress -= length;
+  if (sector > 0 && progress < 0) progress += length;
+  return (lap - 1) * length + progress;
+}
+
 // One signed frame for sensing, steering and track boundaries. Positive d
 // points along (-dz,dx), i.e. to the driver's left.
 export class TrackPose {
@@ -82,6 +90,17 @@ export class TrackPose {
   }
 }
 
+// Fraction of the wake hitting the following car. It broadens and weakens
+// downstream. Only the strongest nearby wake is used in a train.
+export function wakeBehind(me: TrackPose, other: TrackPose, length: number) {
+  const d = deltaS(other.s, me.s, length);
+  if (d < 3 || d > 95 || other.speed < 10 || me.speed < 10) return 0;
+  const offset = (other.d - me.d) / (1.65 + d * 0.018);
+  if (Math.abs(offset) > 1.8) return 0;
+  const speed = Math.min(1, Math.min(me.speed, other.speed) / 66);
+  return speed * speed * Math.exp(-offset * offset) * (1 - d / 95) ** 2;
+}
+
 export type Maneuver = 'follow' | 'draft' | 'pass' | 'defend' | 'alongside' | 'yield' | 'cutback';
 export class Racecraft {
   state: Maneuver = 'follow';
@@ -107,6 +126,10 @@ export class Racecraft {
   private tight = false;
   private closingLimit = Infinity;
   rearClear = true;
+  wake = 0;
+  pressure = 0;
+  private blueFlag = false;
+  private backmarker = false;
 
   begin(width: number, corner: boolean) {
     this.min = -width;
@@ -116,11 +139,15 @@ export class Racecraft {
     this.blockedLeft = this.blockedRight = this.emergency = false;
     this.rearClear = true;
     this.tight = corner;
+    this.wake = 0;
+    this.blueFlag = this.backmarker = false;
   }
 
-  observe(me: TrackPose, other: TrackPose, length: number) {
+  observe(me: TrackPose, other: TrackPose, length: number, lapsAhead = 0) {
     const gap = deltaS(other.s, me.s, length);
     if (gap > 100 || gap < -45 || Math.abs(other.d) > Math.max(8, this.max + 3)) return;
+    this.wake = Math.max(this.wake, wakeBehind(me, other, length));
+    if (gap < 0 && lapsAhead > 0 && other.speed > me.speed - 1) this.blueFlag = true;
     const side = other.d - me.d,
       sep = Math.abs(side),
       closing = me.speed - other.speed;
@@ -132,7 +159,7 @@ export class Racecraft {
     // Reserve lateral space before overlap when a faster car is about to
     // arrive. A move already under way takes time to unwind at the steering rack.
     const overlapSoon = gap > -9 - Math.max(0, -closing) * 0.48 && gap < 10 + Math.max(0, closing) * 0.48;
-    if (overlapSoon && sep > 1.3) {
+    if (overlapSoon && sep > 1.3 && sep < 5.8 && !(gap > 5 && other.speed < 1 && sep < 2.35)) {
       const convergence = clamp(-Math.sign(side) * (other.lateral - me.lateral) * 0.32, 0, 1.1);
       const space = clearance + convergence;
       if (side > 0) this.left = Math.min(this.left, other.d - space);
@@ -158,6 +185,7 @@ export class Racecraft {
       if (room < Math.max(0.6, closing * 0.32) && sep < 2.35 && closing > 1) this.emergency = true;
     }
     if (gap < this.front && (sep < 2.35 || Math.abs(predicted) < 2.35)) {
+      this.backmarker = lapsAhead < 0;
       this.front = gap;
       this.carD = other.d;
       this.speed = other.speed;
@@ -178,24 +206,23 @@ export class Racecraft {
     this.commit = Math.max(0, this.commit - dt);
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.defend = Math.max(0, this.defend - dt);
+    this.pressure = MathUtils.damp(this.pressure, Math.max(0, 1 - this.threat / 38), 1.6, dt);
+    if (this.blueFlag) this.defend = 0;
     this.limit = this.closingLimit;
     const alongside = Number.isFinite(this.left) || Number.isFinite(this.right);
-    const canLeft = !this.blockedLeft && this.carD + 3.1 <= this.max;
-    const canRight = !this.blockedRight && this.carD - 3.1 >= this.min;
-    const intent = skill.attack * style.attack;
+    const canLeft = !this.blockedLeft && this.carD + 3.1 <= Math.min(this.left, this.max);
+    const canRight = !this.blockedRight && this.carD - 3.1 >= Math.max(this.right, this.min);
+    const intent = skill.attack * style.attack + (this.backmarker ? 0.22 : 0);
     const attackRange = clamp(14 + closing * 0.85 + intent * 15, 15, 53);
-    const stalled = gap < 20 && this.speed < 1 && me.speed < 12;
+    const stalled = gap < 32 && this.speed < 1 && me.speed < 24;
     const eligible =
-      !launch &&
-      gap < attackRange &&
+      (!launch || stalled) &&
+      gap < (stalled ? 32 : attackRange) &&
       (this.speed < 2 || closing > 1.8 - intent * 1.5) &&
-      (!this.tight || this.speed < 9);
+      (!this.tight || this.speed < 9 || (intent > 0.82 && gap > 16 && closing > 3 && closing < 9 && !launch));
     this.state = 'follow';
     this.target = line;
-    const outsideFree =
-      stalled &&
-      ((canLeft && this.right > -Infinity && this.left === Infinity) ||
-        (canRight && this.left < Infinity && this.right === -Infinity));
+    const outsideFree = stalled && (canLeft || canRight);
     if (
       (!alongside || outsideFree) &&
       !this.commit &&
@@ -203,8 +230,13 @@ export class Racecraft {
       eligible &&
       (canLeft || canRight)
     ) {
-      const preferred =
-        this.speed < 2 && Math.abs(this.carD) > 1.5 ? Math.sign(this.carD) : turn || (this.carD > 0 ? -1 : 1);
+      const preferred = stalled
+        ? Math.abs(me.d - this.carD) > 0.6
+          ? Math.sign(me.d - this.carD)
+          : Math.sign(this.carD) || 1
+        : this.lastSide
+          ? -this.lastSide
+          : turn || (this.carD > 0 ? -1 : 1);
       this.passSide = canLeft && canRight ? preferred : canLeft ? 1 : -1;
       this.commit = 1.6;
       this.defend = 0;
@@ -214,8 +246,10 @@ export class Racecraft {
       const lo = Math.max(this.min, this.right),
         hi = Math.min(this.max, this.left);
       this.state = 'alongside';
-      this.target = lo <= hi ? clamp(me.d, lo, hi) : clamp(me.d, this.min, this.max);
-      if (lo > hi) this.limit = Math.min(this.limit, Math.max(0, me.speed - 1));
+
+      // Opposite safety margins can overlap even with clear road ahead.
+      // Centre within the remaining space and brake only for longitudinal risk.
+      this.target = lo <= hi ? clamp(me.d, lo, hi) : clamp((lo + hi) * 0.5, this.min, this.max);
       // Keep the chosen side through the short gap between a projected
       // overlap and an actual one. Otherwise slowing briefly in the slipstream
       // can send the pursuer back across the same car's nose.
@@ -239,6 +273,10 @@ export class Racecraft {
         this.cooldown = 0.65;
         this.state = 'yield';
       }
+    } else if (this.blueFlag && !this.tight && !launch) {
+      this.state = 'yield';
+      this.target = me.d;
+      this.limit = Math.min(this.limit, Math.max(28, me.speed - 0.45));
     } else if (!launch && gap > 35) {
       if (!this.cooldown && this.threat < 12 + skill.attack * style.defend * 17 && turn && !this.tight) {
         this.defend = 1.25;
@@ -252,6 +290,18 @@ export class Racecraft {
         this.state = 'draft';
         this.target = this.carD;
       }
+    }
+    if (
+      this.state === 'follow' &&
+      this.tight &&
+      gap > 14 &&
+      gap < 30 &&
+      turn &&
+      !launch &&
+      !this.blueFlag &&
+      intent > 0.55
+    ) {
+      this.target = line - turn * 0.75;
     }
     if (gap < 75 && Math.abs(this.carD - me.d) < 2.35) {
       const passing = this.commit > 0;
@@ -270,6 +320,7 @@ export class Racecraft {
       }
       if (!passing && this.limit < me.speed) this.state = 'yield';
     }
+    if (!this.commit && gap > 65) this.lastSide = 0;
     if (this.emergency) {
       this.state = 'yield';
       this.limit = 0;
