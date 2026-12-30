@@ -1,23 +1,39 @@
 import * as T from 'three';
 import type { RivalModel } from '../ai/AICarController';
-import { RACE_TEAMS, type TeamLiveryConfig } from '../career/CareerTypes';
+import type { TeamLiveryConfig } from '../career/CareerTypes';
 import type { DetachablePartId } from '../damage/DebrisMath';
-import type { TireCompoundType } from '../physics/TireCompound';
+import { TIRE_COMPOUNDS, type TireCompoundType } from '../physics/TireCompound';
 import type { DamageState } from '../physics/VehiclePhysics';
-import { CarModel } from './CarModel';
+import type { CarModel } from './CarModel';
 
-// Body, rear and front wings, fin, endplates, halo and sidewall, respectively.
-// The blank white texel block modulates untextured parts by vertex colour.
-const tiles = [
-  [0, 0, 640, 640],
-  [0, 650, 640, 84],
-  [0, 744, 640, 84],
-  [0, 838, 360, 180],
-  [650, 0, 368, 368],
-  [370, 840, 260, 65],
-  [650, 380, 368, 368],
-  [800, 810, 128, 128],
-];
+import { paintKey, printPanel } from './TeamPaint';
+
+// Pixel rectangles in a single glTF-oriented texture per driver. Gutters
+// keep paint and tyre ink separate through the first mip levels.
+const tiles: Record<string, [number, number, number, number]> = {
+  podl: [0, 0, 500, 174],
+  podr: [508, 0, 500, 174],
+  enginel: [0, 182, 500, 148],
+  enginer: [508, 182, 500, 148],
+  nose: [0, 338, 500, 170],
+  front: [508, 338, 500, 136],
+  wing: [0, 516, 432, 156],
+  trailing: [0, 680, 432, 130],
+  wall: [440, 516, 288, 288],
+  wheel: [736, 516, 140, 140],
+  rearl: [736, 664, 132, 148],
+  rearr: [876, 664, 132, 148],
+  endl: [0, 818, 174, 121],
+  endr: [182, 818, 174, 121],
+  brand: [364, 818, 225, 75],
+  floor: [597, 818, 217, 96],
+  brow: [822, 818, 186, 81],
+  mirror: [364, 901, 210, 82],
+  halo2: [0, 948, 356, 62],
+  paint: [600, 928, 92, 80],
+  helmet: [702, 928, 92, 80],
+  blank: [804, 928, 92, 80],
+};
 
 class Batch {
   positions: number[] = [];
@@ -25,13 +41,17 @@ class Batch {
   colors: number[] = [];
   uv: number[] = [];
   index: number[] = [];
-  add(mesh: T.Mesh, matrix: T.Matrix4, tile: number) {
+  add(mesh: T.Mesh, matrix: T.Matrix4, tile: string) {
     const geometry = mesh.geometry;
     const { position, normal, uv } = geometry.attributes;
     const offset = this.positions.length / 3;
     const v = new T.Vector3(),
       n = new T.Matrix3().getNormalMatrix(matrix);
-    const color = (mesh.material as T.MeshStandardMaterial).color;
+    const mat = mesh.material as T.MeshStandardMaterial;
+    const color = tile === 'blank' ? mat.color.clone() : new T.Color(0xffffff);
+    const key = paintKey(mat);
+    if (key === 'twill' || key === 'grill' || key === 'tread')
+      color.set(key === 'tread' ? 0x202126 : 0x161820);
     const [x, y, w, h] = tiles[tile];
     for (let i = 0; i < position.count; i++) {
       v.fromBufferAttribute(position, i).applyMatrix4(matrix);
@@ -42,7 +62,7 @@ class Batch {
       this.colors.push(color.r, color.g, color.b);
       const u = uv ? T.MathUtils.clamp(uv.getX(i), 0, 1) : 0.5;
       const t = uv ? T.MathUtils.clamp(uv.getY(i), 0, 1) : 0.5;
-      this.uv.push((x + 1 + u * (w - 2)) / 1024, 1 - (y + 1 + (1 - t) * (h - 2)) / 1024);
+      this.uv.push((x + 1 + u * (w - 2)) / 1024, (y + 1 + t * (h - 2)) / 1024);
     }
     const idx = geometry.index,
       flip = matrix.determinant() < 0;
@@ -80,6 +100,21 @@ class Batch {
       this.index[count++] = c;
     }
     this.index.length = count;
+    // Drop vertices no longer referenced by the reduced index buffer.
+    const remap = new Map<number, number>();
+    const kept = new Batch();
+    for (const i of this.index) {
+      if (!remap.has(i)) {
+        remap.set(i, remap.size);
+        const j = i * 3;
+        kept.positions.push(p[j], p[j + 1], p[j + 2]);
+        kept.normals.push(this.normals[j], this.normals[j + 1], this.normals[j + 2]);
+        kept.colors.push(this.colors[j], this.colors[j + 1], this.colors[j + 2]);
+        kept.uv.push(this.uv[i * 2], this.uv[i * 2 + 1]);
+      }
+      kept.index.push(remap.get(i)!);
+    }
+    Object.assign(this, kept);
   }
   finish() {
     const geo = new T.BufferGeometry();
@@ -93,34 +128,35 @@ class Batch {
   }
 }
 
-/** Compile the existing procedural car once. One batch per moving/breakable
- * assembly near the camera, one silhouette per distant car. */
+/** Batch the same articulated Ferrari as the player, once per grid.
+ * Only distant copies are decimated. All nearby cars use the original triangles. */
 export class GridTemplate {
-  readonly source = new CarModel(RACE_TEAMS[1], true);
   readonly parts = new Map<string, { geometry: T.BufferGeometry; origin: T.Vector3 }>();
   readonly distant: T.BufferGeometry;
   readonly middle: T.BufferGeometry;
-  readonly art = this.source.gridParts();
-  constructor() {
+  private originals = new Map<string, CanvasImageSource>();
+  constructor(readonly source: CarModel) {
     const car = this.source;
+    const art = car.gridParts();
     car.group.updateMatrixWorld(true);
     const batches = new Map<string, Batch>();
     const far = new Batch(),
       middle = new Batch();
     const pivots = new Map<string, T.Vector3>();
-    for (const [object, id] of this.art.parts) pivots.set(id, object.getWorldPosition(new T.Vector3()));
+    for (const [object, id] of art.parts) pivots.set(id, object.getWorldPosition(new T.Vector3()));
     car.group.traverseVisible((mesh) => {
       if (!(mesh instanceof T.Mesh) || mesh === car.contactShadowMesh || mesh.material.opacity < 0.1) return;
-      let id = mesh.material === this.art.light ? 'lamp' : 'shell';
+      let id = mesh.material === art.light ? 'lamp' : 'shell';
       for (let root: T.Object3D | null = mesh; root; root = root.parent) {
-        const part = this.art.parts.get(root);
+        const part = art.parts.get(root);
         if (part) {
           id = part;
           break;
         }
       }
-      const decal = this.art.decals.indexOf(mesh.material);
-      const tile = decal >= 0 ? decal : this.art.stripes.includes(mesh.material) ? 6 : 7;
+      const key = mesh.material === art.helmet ? 'helmet' : paintKey(mesh.material);
+      const tile = key === 'wallR' ? 'wall' : key && tiles[key] ? key : 'blank';
+      if (tile !== 'blank' && mesh.material.map) this.originals.set(tile, mesh.material.map.image);
       let batch = batches.get(id);
       if (!batch) {
         batch = new Batch();
@@ -128,33 +164,21 @@ export class GridTemplate {
       }
       batch.add(mesh, mesh.matrixWorld, tile);
       if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-      if (!id.startsWith('wheel')) {
-        const radius = mesh.geometry.boundingSphere!.radius;
-        if (tile < 6 || radius > 0.39) far.add(mesh, mesh.matrixWorld, tile);
-        if (id !== 'flap' && id !== 'lamp' && (tile < 6 || radius > 0.21))
-          middle.add(mesh, mesh.matrixWorld, tile);
-      }
+      const radius = mesh.geometry.boundingSphere!.radius;
+      if (radius > 0.39 || tile === 'wall' || tile === 'wheel' || id === 'flap')
+        far.add(mesh, mesh.matrixWorld, tile);
+      if (id !== 'lamp' && id !== 'flap' && (radius > 0.21 || tile !== 'blank'))
+        middle.add(mesh, mesh.matrixWorld, tile);
     });
-    const tyre = new T.Mesh(
-      new T.CylinderGeometry(0.34, 0.34, 0.36, 12),
-      new T.MeshStandardMaterial({ color: 0x151519 })
-    );
-    tyre.rotation.z = Math.PI / 2;
     for (const [id, batch] of batches) {
       const geometry = batch.finish();
       const origin =
-        id.startsWith('wheel') || id === 'flap' ? pivots.get(id)! : geometry.boundingSphere!.center.clone();
+        id.startsWith('wheel') || id.startsWith('hub') || id === 'flap'
+          ? pivots.get(id)!
+          : geometry.boundingSphere!.center.clone();
       geometry.translate(-origin.x, -origin.y, -origin.z);
       this.parts.set(id, { geometry, origin });
-      if (id.startsWith('wheel')) {
-        tyre.position.copy(origin);
-        tyre.updateMatrix();
-        far.add(tyre, tyre.matrix, 7);
-        middle.add(tyre, tyre.matrix, 7);
-      }
     }
-    tyre.geometry.dispose();
-    tyre.material.dispose();
     far.simplify(0.065);
     middle.simplify(0.032);
     this.distant = far.finish();
@@ -166,32 +190,26 @@ export class GridTemplate {
     const c = canvas.getContext('2d')!;
     c.fillStyle = 'white';
     c.fillRect(0, 0, 1024, 1024);
-    this.art.decals.forEach((mat, i) => {
-      const [x, y, w, h] = tiles[i];
-      if (team === RACE_TEAMS[1] && mat.map) {
-        c.drawImage(mat.map.image as HTMLCanvasElement, x, y, w, h);
-        return;
-      }
+    for (const [key, [x, y, w, h]] of Object.entries(tiles)) {
+      if (key === 'blank') continue;
       c.save();
+      c.beginPath();
+      c.rect(x, y, w, h);
+      c.clip();
       c.translate(x, y);
-      c.fillStyle = team.primaryColor;
-      c.fillRect(0, 0, w, h);
-      c.fillStyle = team.accentColor;
-      c.fillRect(0, h * 0.79, w, h * 0.08);
-      c.fillStyle = team.secondaryColor;
-      c.fillRect(0, h * 0.87, w, h * 0.13);
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.font = 'italic 900 ' + Math.min(h * 0.5, w * 0.23) + 'px Arial';
-      c.fillStyle = team.primaryColor === '#ececed' ? '#111827' : '#ffffff';
-      c.fillText(i === 4 ? team.driverNumber : team.sponsorName, w / 2, h * 0.46, w * 0.9);
-      if (i === 0) {
-        c.font = 'italic 900 115px Arial';
-        c.fillText(team.driverNumber, w / 2, h * 0.19);
+      const original = this.originals.get(key);
+      if (key === 'wall' && original) c.drawImage(original, 0, 0, w, h);
+      else if (key === 'paint' || key === 'helmet') {
+        c.fillStyle = key === 'paint' ? team.primaryColor : team.teamId === 'ferrari' ? '#e32626' : team.accentColor;
+        c.fillRect(0, 0, w, h);
+      } else {
+        c.scale(w / 1000, h / 400);
+        printPanel(c, key, team, original);
       }
       c.restore();
-    });
+    }
     const texture = new T.CanvasTexture(canvas);
+    texture.flipY = false;
     texture.colorSpace = T.SRGBColorSpace;
     texture.anisotropy = 4;
     return texture;
@@ -215,7 +233,8 @@ export class GridCar implements RivalModel {
   private moving = new T.Group();
   private material: T.MeshStandardMaterial;
   private lamp = new T.MeshStandardMaterial({ color: 0xbb1010, emissive: 0xff180a });
-  private compound?: TireCompoundType;
+  private ink = new T.Color();
+  private travel = 0;
   private broken = false;
   constructor(
     private template: GridTemplate,
@@ -228,6 +247,23 @@ export class GridCar implements RivalModel {
       metalness: 0.18,
       side: T.DoubleSide,
     });
+    this.setTireCompoundVisuals('medium');
+    this.material.onBeforeCompile = (shader) => {
+      shader.uniforms.tyreInk = { value: this.ink };
+      const [x, y, w, h] = tiles.wall;
+      shader.fragmentShader =
+        'uniform vec3 tyreInk;\n' +
+        shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          `
+        #include <map_fragment>
+        vec2 atlasPx=vMapUv*1024.0;
+        if(atlasPx.x>${x}.0 && atlasPx.x<${x + w}.0 && atlasPx.y>${y}.0 && atlasPx.y<${y + h}.0){
+          float ink=smoothstep(.042,.30,diffuseColor.g-diffuseColor.b);
+          diffuseColor.rgb=mix(diffuseColor.rgb,tyreInk*diffuseColor.r,ink);
+        }`
+        );
+    };
     for (const [id, part] of template.parts) {
       const mesh = new T.Mesh(part.geometry, id === 'lamp' ? this.lamp : this.material);
       mesh.position.copy(part.origin);
@@ -244,23 +280,11 @@ export class GridCar implements RivalModel {
   }
 
   setTireCompoundVisuals(compound: TireCompoundType) {
-    if (compound === this.compound) return;
-    this.compound = compound;
-    const map = this.material.map!;
-    const c = (map.image as HTMLCanvasElement).getContext('2d')!;
-    const [x, y, w, h] = tiles[6];
-    c.drawImage(this.template.art.sidewall(compound), x, y, w, h);
-    map.needsUpdate = true;
+    this.ink.setHex(TIRE_COMPOUNDS[compound].stripeColorHex);
   }
   setDRS(open: boolean, dt = 0.016) {
-    const flap = this.meshes.flap;
-    flap.rotation.x = T.MathUtils.damp(flap.rotation.x, open ? -0.84 : 0, open ? 22 : 36, dt);
-    const origin = this.template.parts.get('flap')!.origin;
-    flap.position.set(
-      origin.x,
-      origin.y - (0.18 * flap.rotation.x) / 0.84,
-      origin.z - (0.04 * flap.rotation.x) / 0.84
-    );
+    this.travel = T.MathUtils.clamp(this.travel + (open ? 5 : -7.5) * dt, 0, 1);
+    this.meshes.flap.rotation.x = -0.287 * T.MathUtils.smoothstep(this.travel, 0, 1);
   }
   repairWingVisuals() {
     for (const mesh of this.detailed.children) mesh.visible = true;
@@ -331,6 +355,9 @@ export class GridCar implements RivalModel {
         w = this.meshes[id];
       w.position.y =
         this.template.parts.get(id)!.origin.y + (suspension?.[i] ?? 0) - (punctures?.[i] ? 0.07 : 0);
+      const hub = this.meshes['hub' + i];
+      hub.position.y = w.position.y;
+      hub.rotation.y = i < 2 ? steer : 0;
       w.rotation.set(rotations[i], i < 2 ? steer : 0, 0, 'YXZ');
     }
   }

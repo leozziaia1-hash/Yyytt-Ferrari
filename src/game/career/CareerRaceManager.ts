@@ -4,13 +4,15 @@
  * FIA mandatory 2-compound rules enforcement, and podium finish.
  */
 
+import { CarModel } from '../models/CarModel';
+import { findTeam } from './Teams';
 import { GridTemplate, GridCar } from '../models/GridCar';
 import * as THREE from 'three';
 import { TrackPose, Airflow, raceDistance } from '../ai/Racecraft';
 import { coordinateStops } from '../ai/StintStrategy';
 import { AICarController } from '../ai/AICarController';
 import type { DetachablePartId } from '../damage/DebrisMath';
-import { RACE_TEAMS, CareerRaceConfig, DriverLeaderboardEntry, CustomLiverySettings } from './CareerTypes';
+import { DEFAULT_LIVERY_SETTINGS, raceField, RACE_TEAMS, CareerRaceConfig, DriverLeaderboardEntry, CustomLiverySettings } from './CareerTypes';
 import { formatF1TimeGap } from './CircuitWaypoints';
 import { ICircuitDefinition } from '../circuits/ICircuit';
 import { getCircuit } from '../circuits/CircuitRegistry';
@@ -24,6 +26,7 @@ export class CareerRaceManager {
   public scene: THREE.Scene;
   public config: CareerRaceConfig;
   private template?: GridTemplate;
+  private fieldTeam?: string;
   public rivalLevel = 1;
   public aiCars: AICarController[] = [];
   public onAiPartDetached?: (
@@ -80,7 +83,7 @@ export class CareerRaceManager {
   }));
   private _leaderboardPool: DriverLeaderboardEntry[] = [];
 
-  constructor(scene: THREE.Scene, config?: Partial<CareerRaceConfig>) {
+  constructor(scene: THREE.Scene, config?: Partial<CareerRaceConfig>, private carAssembly?: () => THREE.Group) {
     this.scene = scene;
     this.config = {
       gridSize: config?.gridSize ?? 6,
@@ -97,7 +100,7 @@ export class CareerRaceManager {
    * Ensures AI rival car exists in scene only when required for Career Grand Prix mode
    */
   public ensureAiGrid(): void {
-    if (this.aiCars.length === (this.config.gridSize ?? 6) - 1) return;
+    if (this.fieldTeam === this.playerLivery?.teamId && this.aiCars.length === (this.config.gridSize ?? 6) - 1) return;
     this.initAiGrid();
   }
 
@@ -118,15 +121,19 @@ export class CareerRaceManager {
 
   private initAiGrid(): void {
     this.clearAiGrid();
-    this.template = new GridTemplate();
+    if (!this.carAssembly) throw new Error('Falta el modelo 3D de la parrilla');
+    this.fieldTeam = this.playerLivery?.teamId;
+    const field = raceField(this.playerLivery, this.config.gridSize ?? 6);
+    this.template = new GridTemplate(new CarModel(undefined, true, this.carAssembly()));
     for (let i = 1; i < (this.config.gridSize ?? 6); i++) {
       const ai = new AICarController(
-        RACE_TEAMS[i],
+        field[i],
         this.config.difficulty,
         'medium',
         this.config.totalLaps,
-        new GridCar(this.template, RACE_TEAMS[i])
+        new GridCar(this.template, field[i])
       );
+      ai.physics.rollingRadius = .357;
       ai.setCircuit(this.activeCircuit);
       ai.setGridPosition(i + 1);
       ai.carModel.onPartDetached = (partId, clone, worldPos, worldQuat) => {
@@ -516,11 +523,12 @@ export class CareerRaceManager {
 
         entry.id = 'player';
         entry.position = position;
-        entry.driverCode = this.playerLivery?.driverCode || 'YOU';
-        entry.driverName = this.playerLivery?.driverName || 'Tú (Player)';
-        entry.driverNumber = this.playerLivery?.driverNumber || '1';
-        entry.teamName = this.playerLivery?.teamName || 'Apex Racing GP';
-        entry.teamColorCss = this.playerLivery?.primaryColor || '#3b82f6';
+        const livery = this.playerLivery ?? DEFAULT_LIVERY_SETTINGS;
+        entry.driverCode = livery.driverCode;
+        entry.driverName = livery.driverName;
+        entry.driverNumber = livery.driverNumber;
+        entry.teamName = livery.teamName;
+        entry.teamColorCss = findTeam(livery.teamId).colors[3];
         entry.currentLap = Math.min(this.config.totalLaps, result.lap);
         entry.currentSector = playerCurrentSector;
         entry.currentCompound = playerPhysics.tireCompound;

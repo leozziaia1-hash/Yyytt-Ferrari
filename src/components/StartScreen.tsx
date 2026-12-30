@@ -38,7 +38,7 @@ export interface StartScreenProps {
     gridSize?: GridSize,
     rivalLevel?: number
   ) => void;
-  onOpenLiveryStudio?: () => void;
+  onSaveLivery: (settings: CustomLiverySettings) => void;
   customLivery?: CustomLiverySettings;
   careerSeason?: CareerSeasonState;
   onResetCareerSeason?: () => void;

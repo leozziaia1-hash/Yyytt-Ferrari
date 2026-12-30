@@ -35,7 +35,7 @@ import { getCircuit } from './game/circuits/CircuitRegistry';
 import { AssetPreloader } from './game/preload/AssetPreloader';
 import { CinematicOverlay } from './components/CinematicOverlay';
 import { PilotPresentationOverlay } from './components/PilotPresentationOverlay';
-import { CareerStudioModal } from './components/CareerStudioModal';
+import { carLabel, findTeam } from './game/career/Teams';
 import { CareerIntroVideo } from './components/CareerIntroVideo';
 import { CinematicShotInfo } from './game/camera/CinematicDirector';
 import { preloadUiAssets } from './utils/uiAssetPreloader';
@@ -60,7 +60,6 @@ export default function App() {
   const [customLivery, setCustomLivery] = useState<CustomLiverySettings>(() => loadSavedLivery());
   const scoringSeason = useRef(false);
   const [careerSeason, setCareerSeason] = useState<CareerSeasonState>(() => loadCareerSeason());
-  const [showLiveryStudio, setShowLiveryStudio] = useState(false);
   const [isCinematicActive, setIsCinematicActive] = useState(false);
   const [isCareerVideoActive, setIsCareerVideoActive] = useState(false);
   const [isPilotPresentationActive, setIsPilotPresentationActive] = useState(false);
@@ -106,8 +105,8 @@ export default function App() {
   const [rivalLap, setRivalLap] = useState(1);
 
   // 3D Model Management
-  const [car1Name, setCar1Name] = useState(FERRARI_NAME);
-  const [car2Name, setCar2Name] = useState('F1 Turbo GP (Rival)');
+  const [car1Name, setCar1Name] = useState(() => carLabel(customLivery));
+  const [car2Name, setCar2Name] = useState('Rival');
   const [crewName, setCrewName] = useState('Pit Crew Apex Scuderia');
   const [showModelModal, setShowModelModal] = useState(false);
   const [uploadTarget, setUploadTarget] = useState<'car1' | 'car2' | 'crew'>('car1');
@@ -321,6 +320,7 @@ export default function App() {
       const vz = cosY * p.speed - sinY * p.lateralSpeed;
 
       const data: RivalTelemetryData = {
+        driverCode: eng.carModel.liveryConfig.driverCode,
         timestamp: performance.now(),
         seq: ++seq,
         x: Number(p.position.x.toFixed(3)),
@@ -568,7 +568,7 @@ export default function App() {
 
         let eng = engineRef.current;
         if (!eng && containerRef.current) {
-          setLoadingStageText('Montando el Ferrari · 16 y sus componentes...');
+          setLoadingStageText('Montando ' + carLabel(customLivery) + '…');
           const ferrari = await loadFerrari();
           if (!containerRef.current) return;
           eng = new RacingGameEngine(containerRef.current, config.circuitId, ferrari);
@@ -699,7 +699,7 @@ export default function App() {
         setLoadError(true);
       }
     },
-    []
+    [customLivery, graphicsQuality]
   );
 
   startRaceWithLoadingScreenRef.current = startRaceWithLoadingScreen;
@@ -797,6 +797,9 @@ export default function App() {
   }, []);
 
   const handleSaveCustomLivery = useCallback((newLivery: CustomLiverySettings) => {
+    delete customFilesRef.current.car1;
+    if (engineRef.current?.carModel.isCustomModel) engineRef.current.restoreDefaultCar();
+    setCar1Name(carLabel(newLivery));
     setCustomLivery(newLivery);
     saveLivery(newLivery);
     setCareerSeason((prev) => {
@@ -807,8 +810,8 @@ export default function App() {
               driverName: newLivery.driverName,
               driverCode: (newLivery.driverCode || 'PIL').toUpperCase().slice(0, 3),
               driverNumber: newLivery.driverNumber || '1',
-              teamName: newLivery.teamName || 'Escudería Apex',
-              teamColorCss: newLivery.primaryColor,
+              teamName: newLivery.teamName,
+              teamColorCss: findTeam(newLivery.teamId).colors[3],
             }
           : driver
       );
@@ -1146,7 +1149,7 @@ export default function App() {
           onPhaseChange={handlePhaseChange}
           onStartSolo={handleStartSolo}
           onStartCareerMode={handleStartCareerMode}
-          onOpenLiveryStudio={() => setShowLiveryStudio(true)}
+          onSaveLivery={handleSaveCustomLivery}
           customLivery={customLivery}
           careerSeason={careerSeason}
           onResetCareerSeason={handleResetCareerSeason}
@@ -1205,14 +1208,6 @@ export default function App() {
           totalRounds={careerSeason.totalRounds}
         />
       )}
-
-      {/* Apex Livery Studio Modal */}
-      <CareerStudioModal
-        isOpen={showLiveryStudio}
-        onClose={() => setShowLiveryStudio(false)}
-        currentLivery={customLivery}
-        onSave={handleSaveCustomLivery}
-      />
 
       {/* FIA 5-Red-Light Starting Gantry */}
       <StartingLights

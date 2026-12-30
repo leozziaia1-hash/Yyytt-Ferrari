@@ -13,6 +13,8 @@
  *   - Master Launch CTA button with audio feedback
  */
 
+import { TeamSelector } from './TeamSelector';
+import { carLabel, findTeam } from '../game/career/Teams';
 import React, { useState, useEffect } from 'react';
 import {
   Trophy,
@@ -28,12 +30,9 @@ import {
   Compass,
   HelpCircle,
   AlertCircle,
-  Sparkles,
   ChevronRight,
   Sliders,
   CheckCircle2,
-  Palette,
-  Shield,
   Maximize2,
   Minimize2,
   Eye,
@@ -56,16 +55,12 @@ import {
   Clock,
   Swords,
   User,
-  Hash,
-  Pencil,
   ChevronLeft,
-  Target,
-  Crosshair,
   Camera,
 } from 'lucide-react';
 import { CameraDistanceMode, CameraViewMode } from '../game/RacingGameEngine';
 import { MultiplayerRoomState } from '../game/multiplayer/MultiplayerClient';
-import { type GridSize, gridSizes, levels, RaceDifficulty, RaceLapOption, CustomLiverySettings, CareerSeasonState, saveLivery } from '../game/career/CareerTypes';
+import { type GridSize, gridSizes, levels, RaceDifficulty, RaceLapOption, CustomLiverySettings, CareerSeasonState, DEFAULT_LIVERY_SETTINGS } from '../game/career/CareerTypes';
 import { TireCompoundType } from '../game/physics/TireCompound';
 import { playUiClick, playUiHover, playModeSelectChime } from '../utils/uiAudio';
 import type { CircuitId, ICircuitDefinition } from '../game/circuits/ICircuit';
@@ -115,7 +110,7 @@ export interface MainMenuDashboardProps {
     gridSize?: GridSize,
     rivalLevel?: number
   ) => void;
-  onOpenLiveryStudio?: () => void;
+  onSaveLivery: (settings: CustomLiverySettings) => void;
   customLivery?: CustomLiverySettings;
   careerSeason?: CareerSeasonState;
   onResetCareerSeason?: () => void;
@@ -156,84 +151,11 @@ export interface MainMenuDashboardProps {
 export type MenuDedicatedScreen = 'root' | 'career' | 'free' | 'multiplayer' | 'grand_prix';
 export type Screen3Overlay = 'none' | 'tires' | 'circuit' | 'laps' | 'difficulty' | 'setup' | 'livery' | 'multiplayer_modal';
 
-export interface EscuderiaPalette {
-  id: string;
-  name: string;
-  stripesColor: string;
-  dots: [string, string, string, string];
-  primaryColor: string;
-  secondaryColor: string;
-  accentColor: string;
-  driverCode: string;
-}
-
-export const ESCUDERIA_PALETTES: EscuderiaPalette[] = [
-  {
-    id: 'violeta_punk',
-    name: 'VIOLETA PUNK',
-    stripesColor: '#a855f7',
-    dots: ['#8b5cf6', '#d946ef', '#f472b6', '#ffffff'],
-    primaryColor: '#3b0764',
-    secondaryColor: '#a855f7',
-    accentColor: '#f472b6',
-    driverCode: 'PUN',
-  },
-  {
-    id: 'rojo_fatuo',
-    name: 'ROJO FATUO',
-    stripesColor: '#ef4444',
-    dots: ['#ef4444', '#dc2626', '#7f1d1d', '#9ca3af'],
-    primaryColor: '#1a0507',
-    secondaryColor: '#dc2626',
-    accentColor: '#f87171',
-    driverCode: 'FAT',
-  },
-  {
-    id: 'azul_nebula',
-    name: 'AZUL NÉBULA',
-    stripesColor: '#0ea5e9',
-    dots: ['#0284c7', '#38bdf8', '#7dd3fc', '#ffffff'],
-    primaryColor: '#031738',
-    secondaryColor: '#0ea5e9',
-    accentColor: '#38bdf8',
-    driverCode: 'NEB',
-  },
-  {
-    id: 'amarillo_sol',
-    name: 'AMARILLO SOL',
-    stripesColor: '#eab308',
-    dots: ['#eab308', '#facc15', '#fde047', '#94a3b8'],
-    primaryColor: '#1c1917',
-    secondaryColor: '#eab308',
-    accentColor: '#fef08a',
-    driverCode: 'SOL',
-  },
-  {
-    id: 'verde_espectro',
-    name: 'VERDE ESPECTRO',
-    stripesColor: '#10b981',
-    dots: ['#10b981', '#34d399', '#06b6d4', '#64748b'],
-    primaryColor: '#022c22',
-    secondaryColor: '#10b981',
-    accentColor: '#6ee7b7',
-    driverCode: 'ESP',
-  },
-  {
-    id: 'naranja_fusion',
-    name: 'NARANJA FUSIÓN',
-    stripesColor: '#f97316',
-    dots: ['#f97316', '#fb923c', '#ea580c', '#9ca3af'],
-    primaryColor: '#1c1917',
-    secondaryColor: '#f97316',
-    accentColor: '#fed7aa',
-    driverCode: 'FUS',
-  },
-];
-
 export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
   onStartSolo,
   onStartCareerMode,
-  onOpenLiveryStudio,
+  onSaveLivery,
+  car1Name, car2Name, crewName,
   customLivery,
   careerSeason,
   onResetCareerSeason,
@@ -295,20 +217,18 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
   // Screen 3: Superimposed Modal Overlays
   const [activeOverlay, setActiveOverlay] = useState<Screen3Overlay>('none');
-  const [teamName, setTeamName] = useState<string>(customLivery?.teamName || 'VIOLETA PUNK');
-  const [carNumber, setCarNumber] = useState<string>(customLivery?.driverNumber || '27');
-  const [driverDisplayName, setDriverDisplayName] = useState<string>(customLivery?.driverName || 'ALEX VEGA');
-  const [driverCode, setDriverCode] = useState<string>(customLivery?.driverCode || 'PUN');
-  const [primaryColor, setPrimaryColor] = useState<string>(customLivery?.primaryColor || '#3b0764');
-  const [secondaryColor, setSecondaryColor] = useState<string>(customLivery?.secondaryColor || '#a855f7');
-  const [accentColor, setAccentColor] = useState<string>(customLivery?.accentColor || '#f472b6');
-  const [selectedPaletteId, setSelectedPaletteId] = useState<string>(() => {
-    if (customLivery?.teamName) {
-      const match = ESCUDERIA_PALETTES.find((p) => p.name.toLowerCase() === customLivery.teamName.toLowerCase());
-      if (match) return match.id;
-    }
-    return 'violeta_punk';
-  });
+  const selectedLivery = customLivery ?? DEFAULT_LIVERY_SETTINGS;
+  const {driverNumber: carNumber, driverName: driverDisplayName, driverCode} = selectedLivery;
+  const selectedTeam = findTeam(selectedLivery.teamId);
+  const teamName = selectedTeam.short;
+  const teamBadge = (
+    <span className="absolute top-2 left-2 z-10 inline-flex items-center gap-1.5 rounded bg-black/75 px-2 py-1 text-[9px] font-bold tracking-widest text-white">
+      <span className="h-2 w-5 -skew-x-12" style={{
+        background: `linear-gradient(90deg, ${selectedTeam.colors[0]} 50%, ${selectedTeam.colors[1]} 50% 75%, ${selectedTeam.colors[2]} 75%)`
+      }} />
+      ESCUDERÍA 3D
+    </span>
+  );
 
   // Live Digital Clock & Date
   const [currentTime, setCurrentTime] = useState<string>(() => {
@@ -440,9 +360,9 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
     await onCreateRoom({
       playerName: playerName.trim() || 'Piloto Anfitrión',
       laps: mpLaps,
-      car1Name: 'Ferrari · 16',
-      car2Name: 'F1 Turbo GP (Rival)',
-      crewName: 'Pit Crew Scuderia',
+      car1Name: car1Name || carLabel(selectedLivery),
+      car2Name: car2Name || 'Rival',
+      crewName: crewName || 'Pit Crew Scuderia',
       cameraDistance,
       cameraMode,
     });
@@ -607,7 +527,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
       category: 'ESCUDERÍA & PILOTO',
       title: teamName,
       subtitle: `#${carNumber} · ${driverDisplayName} (${driverCode})`,
-      tag: '🏎️ MONOPLAZA',
+      tag: 'VISTA 3D · 2026',
       bg: '/images/cards/btn_livery.webp',
       action: () => {
         playUiClick(750);
@@ -1028,6 +948,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                   <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-black/20 pointer-events-none" />
                   <div className="absolute inset-0 bg-black/10 group-hover:bg-transparent transition-colors pointer-events-none" />
 
+                  {btn.id === 'livery' && teamBadge}
                   {/* ONLY BIG LETTERS / TITLE */}
                   <div className="relative z-10 flex items-center justify-between gap-1 w-full">
                     <span className="text-[10px] sm:text-[11px] md:text-xs font-black uppercase tracking-wide text-white drop-shadow leading-tight font-sans">
@@ -1168,6 +1089,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                   <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-black/20 pointer-events-none" />
                   <div className="absolute inset-0 bg-black/10 group-hover:bg-transparent transition-colors pointer-events-none" />
 
+                  {btn.id === 'livery' && teamBadge}
                   {/* ONLY BIG LETTERS / TITLE */}
                   <div className="relative z-10 flex items-center justify-between gap-1 w-full mt-auto">
                     <span className="text-[9px] xs:text-[10px] sm:text-xs font-black uppercase tracking-wide text-white drop-shadow leading-tight font-sans">
@@ -2112,296 +2034,16 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
         </div>
       )}
 
-      {/* OVERLAY 5: LIVERY & DRIVER IDENTITY - IDENTICAL TO REFERENCE DESIGN */}
       {activeOverlay === 'livery' && (
-        <div className="fixed inset-0 z-50 h-[100dvh] max-h-[100dvh] w-full max-w-[100vw] overflow-hidden flex flex-col justify-between p-2 sm:p-4 md:p-6 animate-in fade-in duration-200 select-none bg-[#05070c]">
-          {/* Background: Authentic High-Fidelity Sunset Pitlane & Wet Asphalt Reflections */}
-          <img
-            src="/assets/aistudio/file_0000000017d882468167dfa6f51ad628_4c32eeea.png"
-            alt="Pitlane Sunset"
-            className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none z-0"
-          />
-          {/* Atmospheric Cinematic Gradients: smooth dark backdrop on UI side, sunset pitlane open on right */}
-          <div className="absolute inset-0 bg-gradient-to-r from-[#06080e] via-[#06080e]/95 via-55% to-transparent pointer-events-none z-0" />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/60 pointer-events-none z-0" />
-
-          {/* Interactive UI Container (Positioned on the Left Exactly as in Reference Image) */}
-          <div className="relative z-10 w-full max-w-4xl flex flex-col justify-between h-full min-h-0 py-0.5 sm:py-1">
-            
-            {/* Top-Left Header: Aerodynamic Dual Slanted Red Winglets + Vertical Divider + Title */}
-            <div className="flex items-center gap-2 sm:gap-3.5 mb-1 sm:mb-2">
-              <div className="flex items-center gap-1 sm:gap-1.5 -skew-x-12 shrink-0">
-                <div className="w-2 sm:w-3.5 h-5 sm:h-8 bg-gradient-to-b from-red-500 to-red-700 rounded-xs shadow-[0_0_12px_rgba(239,68,68,0.9)]" />
-                <div className="w-2 sm:w-3.5 h-5 sm:h-8 bg-gradient-to-b from-red-500 to-red-700 rounded-xs shadow-[0_0_12px_rgba(239,68,68,0.9)]" />
-              </div>
-              <div className="w-[1.5px] h-5 sm:h-8 bg-white/30 shrink-0" />
-              <div className="leading-tight min-w-0">
-                <h2 className="text-sm sm:text-base md:text-xl font-black uppercase tracking-wider text-white font-sans truncate drop-shadow-md">
-                  IDENTIDAD DE PILOTO Y ESCUDERÍA
-                </h2>
-                <p className="text-[9.5px] sm:text-xs text-neutral-300 font-sans tracking-wide truncate">
-                  Define tu presencia en pista
-                </p>
-              </div>
-            </div>
-
-            {/* Top Row: PILOTO | DORSAL | ESCUDERÍA in Chamfered Beveled Dark Container */}
-            <div
-              className="relative w-full rounded-2xl bg-[#080a10]/95 backdrop-blur-xl border border-red-500/40 p-1.5 sm:p-2.5 shadow-[0_0_25px_rgba(239,68,68,0.25)]"
-              style={{
-                clipPath: 'polygon(14px 0, calc(100% - 14px) 0, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0 calc(100% - 14px), 0 14px)',
-              }}
-            >
-              <div className="grid grid-cols-12 gap-1.5 sm:gap-3 items-center">
-                
-                {/* Field 1: PILOTO (7 cols on mobile, 5 on desktop) */}
-                <div className="col-span-7 sm:col-span-5 flex flex-col">
-                  <div className="flex items-center gap-1.5 text-neutral-300 mb-0.5">
-                    <div className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full border border-red-500/80 bg-red-950/60 flex items-center justify-center shrink-0">
-                      <User className="w-2 h-2 sm:w-2.5 sm:h-2.5 text-red-400" />
-                    </div>
-                    <span className="text-[8.5px] sm:text-[9.5px] font-mono uppercase tracking-widest text-neutral-300 font-bold">
-                      PILOTO
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-1 bg-black/60 border border-white/10 hover:border-red-500/60 focus-within:border-red-500/80 rounded-lg sm:rounded-xl px-2 sm:px-3 py-1 sm:py-1.5 transition-colors">
-                    <input
-                      type="text"
-                      value={driverDisplayName}
-                      onChange={(e) => setDriverDisplayName(e.target.value)}
-                      placeholder="ALEX VEGA"
-                      maxLength={20}
-                      className="w-full bg-transparent text-white font-black text-[11px] sm:text-sm uppercase tracking-wider font-sans focus:outline-none placeholder-neutral-500"
-                    />
-                    <Pencil className="w-3 h-3 text-neutral-400 shrink-0 opacity-70" />
-                  </div>
-                </div>
-
-                {/* Field 2: DORSAL (5 cols on mobile, 3 on desktop) */}
-                <div className="col-span-5 sm:col-span-3 flex flex-col">
-                  <div className="flex items-center gap-1.5 text-neutral-300 mb-0.5">
-                    <div className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-xs border border-red-500/80 bg-red-950/60 flex items-center justify-center shrink-0">
-                      <Hash className="w-2 h-2 sm:w-2.5 sm:h-2.5 text-red-400 stroke-[3]" />
-                    </div>
-                    <span className="text-[8.5px] sm:text-[9.5px] font-mono uppercase tracking-widest text-neutral-300 font-bold">
-                      DORSAL
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-1 bg-black/60 border border-white/10 rounded-lg sm:rounded-xl px-1.5 sm:px-2 py-0.5 sm:py-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playUiClick(700);
-                        const num = Math.max(1, (parseInt(carNumber, 10) || 1) - 1);
-                        setCarNumber(num.toString());
-                      }}
-                      className="p-1 hover:text-red-400 text-neutral-300 transition-colors cursor-pointer"
-                      title="Dorsal anterior"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
-                    </button>
-                    <input
-                      type="text"
-                      value={carNumber}
-                      onChange={(e) => setCarNumber(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))}
-                      maxLength={2}
-                      className="w-8 sm:w-10 text-center bg-transparent text-sm sm:text-lg font-black text-white font-mono tracking-wider focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playUiClick(700);
-                        const num = Math.min(99, (parseInt(carNumber, 10) || 1) + 1);
-                        setCarNumber(num.toString());
-                      }}
-                      className="p-1 hover:text-red-400 text-neutral-300 transition-colors cursor-pointer"
-                      title="Dorsal siguiente"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Field 3: ESCUDERÍA (12 cols on mobile, 4 on desktop) */}
-                <div className="col-span-12 sm:col-span-4 flex flex-col">
-                  <div className="flex items-center gap-1.5 text-neutral-300 mb-0.5">
-                    <div className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-xs border border-red-500/80 bg-red-950/60 flex items-center justify-center shrink-0">
-                      <Shield className="w-2 h-2 sm:w-2.5 sm:h-2.5 text-red-400" />
-                    </div>
-                    <span className="text-[8.5px] sm:text-[9.5px] font-mono uppercase tracking-widest text-neutral-300 font-bold">
-                      ESCUDERÍA
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-1 bg-black/60 border border-white/10 hover:border-red-500/60 focus-within:border-red-500/80 rounded-lg sm:rounded-xl px-2 sm:px-3 py-1 sm:py-1.5 transition-colors">
-                    <input
-                      type="text"
-                      value={teamName}
-                      onChange={(e) => setTeamName(e.target.value)}
-                      placeholder="VIOLETA PUNK"
-                      maxLength={25}
-                      className="w-full bg-transparent text-white font-black text-[11px] sm:text-sm uppercase tracking-wider font-sans focus:outline-none placeholder-neutral-500 truncate"
-                    />
-                    <Pencil className="w-3 h-3 text-neutral-400 shrink-0 opacity-70" />
-                    {/* Double Slanted Team Livery Icon Matching Current Selection */}
-                    <div className="flex items-center gap-0.5 -skew-x-12 shrink-0 ml-1">
-                      <div className="w-2 h-4 sm:w-2.5 sm:h-5 rounded-xs shadow-sm" style={{ backgroundColor: secondaryColor || primaryColor }} />
-                      <div className="w-2 h-4 sm:w-2.5 sm:h-5 rounded-xs shadow-sm" style={{ backgroundColor: secondaryColor || primaryColor }} />
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-            {/* Middle Section: PALETAS DE COLORES DE ESCUDERÍA Panel */}
-            <div
-              className="relative w-full rounded-2xl bg-[#080a10]/95 backdrop-blur-xl border border-red-500/40 p-2 sm:p-2.5 mt-1 sm:mt-2 shadow-[0_0_25px_rgba(239,68,68,0.25)] flex flex-col justify-between"
-              style={{
-                clipPath: 'polygon(14px 0, calc(100% - 14px) 0, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0 calc(100% - 14px), 0 14px)',
-              }}
-            >
-              <div className="mb-1">
-                <span className="text-[10px] sm:text-[11.5px] font-black uppercase tracking-wider text-white font-sans drop-shadow-sm">
-                  PALETAS DE COLORES DE ESCUDERÍA
-                </span>
-              </div>
-
-              {/* 6 Color Preset Cards */}
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 sm:gap-2">
-                {ESCUDERIA_PALETTES.map((preset) => {
-                  const isSelected = selectedPaletteId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        playUiClick(700);
-                        setSelectedPaletteId(preset.id);
-                        setTeamName(preset.name);
-                        setPrimaryColor(preset.primaryColor);
-                        setSecondaryColor(preset.secondaryColor);
-                        setAccentColor(preset.accentColor);
-                        setDriverCode(preset.driverCode);
-                      }}
-                      className={`group relative rounded-xl p-1.5 sm:p-2 text-center transition-all duration-200 cursor-pointer flex flex-col items-center justify-between ${
-                        isSelected
-                          ? 'border-2 border-red-500 bg-[#170e20]/95 shadow-[0_0_20px_rgba(239,68,68,0.7),inset_0_0_10px_rgba(239,68,68,0.25)] scale-[1.02]'
-                          : 'border border-white/10 bg-[#0d1017]/85 hover:border-white/30 hover:bg-[#151922]/90'
-                      }`}
-                    >
-                      {/* Checkmark in top-right when selected */}
-                      {isSelected && (
-                        <div className="absolute top-1 right-1 w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full bg-red-600 border border-white flex items-center justify-center shadow-md">
-                          <Check className="w-2 h-2 sm:w-2.5 sm:h-2.5 text-white stroke-[3.5]" />
-                        </div>
-                      )}
-
-                      {/* Double Slanted Colored Bars Icon */}
-                      <div className="flex items-center justify-center gap-1 -skew-x-12 my-0.5 sm:my-1">
-                        <div
-                          className="w-2.5 sm:w-3.5 h-4 sm:h-6 rounded-xs shadow-md"
-                          style={{ backgroundColor: preset.stripesColor }}
-                        />
-                        <div
-                          className="w-2.5 sm:w-3.5 h-4 sm:h-6 rounded-xs shadow-md"
-                          style={{ backgroundColor: preset.stripesColor }}
-                        />
-                      </div>
-
-                      {/* Palette Title */}
-                      <span className="text-[8px] sm:text-[9.5px] font-black uppercase tracking-tight text-white font-sans mt-0.5 leading-tight truncate w-full">
-                        {preset.name}
-                      </span>
-
-                      {/* 4 Color Dots */}
-                      <div className="flex items-center justify-center gap-0.5 sm:gap-1 mt-1">
-                        {preset.dots.map((d, i) => (
-                          <div
-                            key={i}
-                            className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full border border-black/40 shadow-xs shrink-0"
-                            style={{ backgroundColor: d }}
-                          />
-                        ))}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Studio Banner: ESTUDIO DE DISEÑO Y PATROCINADORES with authentic helmet asset */}
-              <button
-                type="button"
-                onClick={() => {
-                  playUiClick(750);
-                  setActiveOverlay('none');
-                  if (onOpenLiveryStudio) onOpenLiveryStudio();
-                }}
-                className="group relative w-full mt-1 sm:mt-2 py-1 sm:py-1.5 px-2 sm:px-4 rounded-xl bg-black/60 hover:bg-black/85 border border-white/15 hover:border-red-500/70 transition-all cursor-pointer flex items-center justify-center gap-2 sm:gap-3 shadow-lg overflow-hidden"
-              >
-                {/* Left Authentic Racing Helmet Graphic */}
-                <div className="absolute left-2 sm:left-4 flex items-center pointer-events-none">
-                  <img
-                    src="/images/livery_studio_helmet.png"
-                    alt="Helmet Studio"
-                    className="h-5 sm:h-7 md:h-8 object-contain rounded-xs drop-shadow-[0_0_8px_rgba(217,70,239,0.5)]"
-                  />
-                </div>
-
-                <span className="text-[9.5px] sm:text-xs md:text-sm font-black uppercase tracking-[0.18em] text-white font-sans group-hover:text-red-400 transition-colors drop-shadow-md">
-                  ESTUDIO DE DISEÑO Y PATROCINADORES
-                </span>
-              </button>
-            </div>
-
-            {/* Bottom Actions: Centered GUARDAR Y CONFIRMAR + Left VOLVER */}
-            <div className="flex flex-col items-center justify-center mt-1 sm:mt-2 w-full relative">
-              {/* Slanted Hexagon-Cut Ferrari-Red Parallelogram Confirm Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  playUiClick(850);
-                  saveLivery({
-                    driverName: driverDisplayName.trim() || 'ALEX VEGA',
-                    driverCode: (driverCode || 'PUN').toUpperCase().slice(0, 3),
-                    driverNumber: carNumber || '27',
-                    teamName: teamName.trim() || 'VIOLETA PUNK',
-                    primaryColor: primaryColor || '#3b0764',
-                    secondaryColor: secondaryColor || '#a855f7',
-                    accentColor: accentColor || '#f472b6',
-                    haloColor: '#0c0f16',
-                    sponsorName: (teamName || 'VIOLETA PUNK').toUpperCase(),
-                  });
-                  setActiveOverlay('none');
-                }}
-                className="relative px-8 sm:px-18 md:px-24 py-1.5 sm:py-2 bg-gradient-to-r from-red-800 via-red-600 to-red-800 hover:from-red-700 hover:via-red-500 hover:to-red-700 text-white font-black text-xs sm:text-sm tracking-[0.25em] uppercase transition-all duration-200 shadow-[0_0_30px_rgba(239,35,60,0.85)] cursor-pointer active:scale-95 border-t border-b border-red-300"
-                style={{
-                  clipPath: 'polygon(16px 0, calc(100% - 16px) 0, 100% 50%, calc(100% - 16px) 100%, 16px 100%, 0 50%)',
-                }}
-              >
-                GUARDAR Y CONFIRMAR
-              </button>
-
-              {/* Bottom Left: VOLVER Button */}
-              <div className="w-full flex items-center justify-start mt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playUiClick(700);
-                    setActiveOverlay('none');
-                  }}
-                  className="px-3 py-1 rounded-lg bg-black/80 hover:bg-black border border-white/20 hover:border-red-500 text-white font-black text-[10px] sm:text-[11px] tracking-wider uppercase transition-all flex items-center gap-1.5 cursor-pointer shadow-md"
-                  style={{
-                    clipPath: 'polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%)',
-                  }}
-                >
-                  <ChevronLeft className="w-3 h-3 text-red-500 stroke-[3]" />
-                  <span>VOLVER</span>
-                </button>
-              </div>
-            </div>
-
-          </div>
-        </div>
+        <TeamSelector current={selectedLivery}
+          onClose={() => setActiveOverlay('none')}
+          onSave={(settings) => {
+            playUiClick(950);
+            if (playerName === driverDisplayName) setPlayerName(settings.driverName);
+            onSaveLivery(settings);
+            setActiveOverlay('none');
+          }}
+        />
       )}
 
       {/* OVERLAY 6: ASSISTS & SETUP MODAL - EXACT REPLICA OF REFERENCE DESIGN */}

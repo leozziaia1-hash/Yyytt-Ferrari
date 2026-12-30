@@ -16,6 +16,8 @@ import * as THREE from 'three';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { DynamicSkySystem } from './environment/DynamicSkySystem';
 import { EngineSound, EngineAudioLayersState } from './audio/EngineSound';
+import { ferrariFactory } from './models/Ferrari';
+import { TEAMS, teamSettings } from './career/Teams';
 import { CarModel } from './models/CarModel';
 import { ParticleSystem } from './particles/ParticleSystem';
 import { DebrisRigidBodySystem } from './damage/DebrisRigidBodySystem';
@@ -132,6 +134,7 @@ export class RacingGameEngine {
   private spray?: BarcelonaSpray;
   private readonly asphaltSlip = [0, 0, 0, 0];
   public physics: VehiclePhysics;
+  private readonly carAssembly: () => THREE.Group;
   public carModel: CarModel;
   public activeCircuit: ICircuitDefinition;
   public track: ITrackWorld;
@@ -335,7 +338,7 @@ export class RacingGameEngine {
     this.raceLoopManager.playerInDrsZone = val;
   }
 
-  constructor(container: HTMLElement, initialCircuitId: CircuitId = 'square_apex', ferrariScene?: THREE.Group) {
+  constructor(container: HTMLElement, initialCircuitId: CircuitId, ferrariScene: THREE.Group) {
     this.container = container;
     this.activeCircuit = getCircuit(initialCircuitId);
 
@@ -397,15 +400,16 @@ export class RacingGameEngine {
     this.audio = new EngineSound();
     const pPose = this.activeCircuit.gridSlots.player;
     this.physics = new VehiclePhysics(pPose.x, pPose.z, pPose.yaw);
-    this.carModel = new CarModel(undefined, false, ferrariScene);
-    if (ferrariScene) this.physics.rollingRadius = .357;
+    this.carAssembly = ferrariFactory(ferrariScene);
+    this.carModel = new CarModel(undefined, false, this.carAssembly());
+    this.physics.rollingRadius = this.rivalPhysics.rollingRadius = .357;
     this.track = this.activeCircuit.createTrackBuilder();
     this.particles = new ParticleSystem();
     this.heatHaze = new HeatHazeEffect();
     this.speedEffect = new SpeedPostEffect(this.camera);
     this.cinematicOptics = new CinematicPostEffect(this.camera);
     this.pitStop = new PitStopManager(this.carModel);
-    this.careerRaceManager = new CareerRaceManager(this.scene);
+    this.careerRaceManager = new CareerRaceManager(this.scene, undefined, this.carAssembly);
     this.careerRaceManager.setCircuit(this.activeCircuit);
 
     // 5. Modular Subsystems
@@ -2047,7 +2051,8 @@ export class RacingGameEngine {
 
   private ensureRivalCarModel(): CarModel {
     if (!this.rivalCarModel) {
-      this.rivalCarModel = new CarModel();
+      const other = this.carModel.liveryConfig.teamId === 'ferrari' ? TEAMS[1] : TEAMS[0];
+      this.rivalCarModel = new CarModel(liverySettingsToTeamConfig(teamSettings(other)), true, this.carAssembly());
       this.rivalCarModel.onPartDetached = (partId, clone, worldPos, worldQuat) => {
         this.debrisSystem.spawnDetachedPart(partId, clone, worldPos, worldQuat, this.rivalPhysics, 'rival');
         const sY = Math.sin(this.rivalPhysics.yaw);
@@ -2065,8 +2070,11 @@ export class RacingGameEngine {
   }
 
   public updateRivalCar(telemetry: RivalTelemetryData): void {
-    this.ensureRivalCarModel();
-
+    const rival = this.ensureRivalCarModel();
+    if (telemetry.driverCode && rival.liveryConfig.driverCode !== telemetry.driverCode) {
+      const team = TEAMS.find(t => t.drivers.some(d => d[1] === telemetry.driverCode));
+      if (team) rival.setLivery(liverySettingsToTeamConfig(teamSettings(team, team.drivers.findIndex(d => d[1] === telemetry.driverCode))));
+    }
     this.rivalTelemetry = telemetry;
     this.rivalLapCount = telemetry.lapCount;
     this.rivalCurrentSector = telemetry.currentSector;
@@ -2179,11 +2187,7 @@ export class RacingGameEngine {
   }
 
   public async loadCustomRivalCar(file: File): Promise<{ success: boolean; name: string; error?: string }> {
-    if (!this.rivalCarModel) {
-      this.rivalCarModel = new CarModel();
-      this.scene.add(this.rivalCarModel.group);
-    }
-    return this.rivalCarModel.loadCustomModel(file);
+    return this.ensureRivalCarModel().loadCustomModel(file);
   }
 
   public restoreDefaultRivalCar(): void {

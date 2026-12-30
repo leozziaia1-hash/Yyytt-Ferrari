@@ -15,6 +15,8 @@
  */
 
 import * as THREE from 'three';
+import { TeamPaint } from './TeamPaint';
+import { carLabel } from '../career/Teams';
 import { DRS_HINGE, FERRARI_NAME, FerrariRig, setFerrariCompound } from './Ferrari';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { safeMergeBufferGeometries, safeMergeAndDispose } from '../utils/GeometryUtils';
@@ -216,6 +218,7 @@ export class CarModel {
   private currentDrsAngle: number = 0.12; // Initial state: 0.12 rad (Closed High Downforce Mode)
   private drsVelocity: number = 0;
 
+  private paint?: TeamPaint;
   public readonly ferrari?: FerrariRig;
 
   constructor(livery?: TeamLiveryConfig, isAi: boolean = false, ferrariScene?: THREE.Group) {
@@ -229,6 +232,8 @@ export class CarModel {
       this.currentModelName = FERRARI_NAME;
       this.ferrari = new FerrariRig(ferrariScene, this.proceduralBodyGroup);
       this.bindFerrari(this.ferrari);
+      this.paint = new TeamPaint(this.proceduralBodyGroup);
+      this.setLivery(this.liveryConfig);
     } else {
       this.createLiveryTexture();
       this.initMaterials();
@@ -244,29 +249,14 @@ export class CarModel {
   /** Articulation roots and decal maps for the shared grid geometry. */
   public gridParts() {
     const parts = new Map<THREE.Object3D, string>();
-    this.wheelPivots.forEach((pivot, i) => parts.set(pivot, 'wheel' + i));
+    this.wheelPivots.forEach((pivot, i) => parts.set(pivot, 'hub' + i));
+    this.wheelMeshes.forEach((wheel, i) => parts.set(wheel, 'wheel' + i));
     parts.set(this.drsPivotGroup, 'flap');
     for (const id of Object.keys(this._prevPartDetached) as DetachablePartId[]) {
       const part = this.getDetachableSourceObject(id);
       if (part) parts.set(part, id);
     }
-    return {
-      parts,
-      light: this.fiaRainLight,
-      stripes: this.tireStripeMaterials,
-      sidewall: (compound: TireCompoundType) =>
-        this.createTireSidewallTexture(
-          '#' + TIRE_COMPOUNDS[compound].stripeColorHex.toString(16).padStart(6, '0')
-        ).image as HTMLCanvasElement,
-      decals: [
-        this.bodyMaterial,
-        this.rearWingMaterial,
-        this.frontWingFlapMaterial,
-        this.sharkFinMaterial,
-        this.endplateDecalMaterial,
-        this.haloDecalMaterial,
-      ],
-    };
+    return { parts, light: this.ferrari?.rainLight, helmet: this.helmetShellMat };
   }
 
   private buildHelmet(carBodyGroup: THREE.Group): void {
@@ -4999,7 +4989,7 @@ export class CarModel {
     });
     this.ensureCastShadows();
     this.isCustomModel = false;
-    this.currentModelName = this.ferrari ? FERRARI_NAME : 'Apex F1 Turbo GP';
+    this.currentModelName = this.ferrari ? carLabel(this.liveryConfig) : 'Apex F1 Turbo GP';
   }
 
   /**
@@ -5211,7 +5201,9 @@ export class CarModel {
   public setLivery(livery: TeamLiveryConfig): void {
     this.liveryConfig = livery;
     if (this.ferrari) {
-      this.helmetShellMat?.color.set(livery.accentColor || '#e32626');
+      this.paint?.apply(livery);
+      if (!this.isCustomModel) this.currentModelName = carLabel(livery);
+      this.helmetShellMat?.color.set(livery.teamId === 'ferrari' ? '#e32626' : livery.accentColor);
       return;
     }
 
@@ -5265,6 +5257,7 @@ export class CarModel {
    * Complete GPU resource and texture cleanup for the vehicle model
    */
   public dispose(): void {
+    this.paint?.dispose();
     this.modelLoadGeneration++;
     this.disposeCustomModel();
 

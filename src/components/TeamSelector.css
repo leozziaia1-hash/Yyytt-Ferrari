@@ -1,0 +1,391 @@
+.ts-dialog {
+  --gap: clamp(10px, 2.4vmin, 26px);
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: max(5px, env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right))
+    max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
+  border: 0;
+  background: #080b11;
+  color: #fafbff;
+  font-family: Inter, Arial, sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.ts-dialog[open] {
+  display: grid;
+  grid-template-areas: 'bar bar' 'show teams' 'seats confirm';
+  grid-template-columns: minmax(0, 1fr) clamp(212px, 26vw, 360px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: var(--gap);
+}
+.ts-dialog::backdrop {
+  background: #080b11;
+}
+.ts-dialog button {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+  border-radius: 6px;
+  font-weight: 700;
+  transition:
+    background-color 0.18s,
+    border-color 0.18s;
+}
+.ts-dialog button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -3px;
+}
+.ts-dialog button:active {
+  filter: brightness(0.8);
+}
+.ts-dialog button svg {
+  flex-shrink: 0;
+}
+.ts-bar,
+.ts-rail nav,
+.ts-tools {
+  display: flex;
+  align-items: center;
+}
+.ts-bar {
+  grid-area: bar;
+  gap: 12px;
+  border-bottom: 1px solid #ffffff20;
+  padding-bottom: 4px;
+}
+.ts-bar button,
+.ts-tools button,
+.ts-rail nav button {
+  border: 1px solid #ffffff22;
+  background: #ffffff06;
+}
+.ts-bar h1 {
+  font-size: clamp(15px, 2.3vmin, 24px);
+  text-transform: uppercase;
+  letter-spacing: 0.045em;
+  font-style: italic;
+  font-weight: 950;
+}
+.ts-bar span,
+.ts-rail nav span {
+  font:
+    700 12px ui-monospace,
+    monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.13em;
+}
+.ts-bar span {
+  margin-left: auto;
+}
+.ts-bar b {
+  color: var(--team);
+  margin: 0 6px;
+}
+.ts-display {
+  grid-area: show;
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  background:
+    radial-gradient(ellipse at 50% 65%, color-mix(in srgb, var(--team) 27%, transparent), transparent 68%),
+    linear-gradient(180deg, #0e121b 0%, #252c3a 59%, #47505c 60%, #222833 61%, #0d1018 100%);
+}
+.ts-display::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: repeating-linear-gradient(
+    110deg,
+    transparent 0 11%,
+    #ffffff09 11.1% 11.2%,
+    transparent 11.3% 15%
+  );
+  mask-image: linear-gradient(black, transparent 61%);
+}
+.ts-banner {
+  position: absolute;
+  z-index: 1;
+  top: clamp(10px, 3vmin, 36px);
+  left: clamp(13px, 3vw, 48px);
+  pointer-events: none;
+}
+.ts-banner h2 {
+  font:
+    italic 1000 clamp(26px, min(6vw, 8dvh), 90px) / 1 Arial,
+    sans-serif;
+  letter-spacing: -0.061em;
+  text-transform: uppercase;
+}
+.ts-banner p {
+  margin: 8px 0 0 5px;
+  padding-left: 9px;
+  border-left: 4px solid var(--team);
+  color: #e1e6ef;
+  font-size: clamp(10px, 1.65vmin, 16px);
+  font-weight: 550;
+  line-height: 1.2;
+}
+.ts-stage {
+  position: absolute;
+  inset: 12% 0 2%;
+}
+.ts-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.ts-stage canvas:active {
+  cursor: grabbing;
+}
+.ts-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #10151d77;
+  font-size: 13px;
+  text-align: center;
+}
+.ts-tools {
+  pointer-events: none;
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  right: 8px;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #c0c6d3;
+  text-shadow: 0 1px 3px #000;
+}
+.ts-tools button {
+  pointer-events: auto;
+  background: #0b0f17ba;
+  color: white;
+}
+.ts-tools button[aria-pressed='true'] {
+  color: var(--team);
+}
+.ts-rail {
+  grid-area: teams;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+}
+.ts-rail nav {
+  justify-content: space-between;
+  color: #a8b0bf;
+}
+.ts-rail nav b {
+  color: white;
+}
+.ts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #606470 transparent;
+  overscroll-behavior: contain;
+}
+.ts-list button,
+.ts-seats button {
+  background: #141820;
+  border: 1px solid #ffffff0f;
+  color: #c3c9d6;
+  flex: 1;
+  justify-content: flex-start;
+  padding: 0 12px;
+}
+.ts-list button {
+  font-size: clamp(13px, 1.9vmin, 17px);
+  white-space: nowrap;
+  min-height: clamp(44px, 6.2dvh, 62px);
+}
+.ts-list i {
+  display: block;
+  width: 36px;
+  height: 18px;
+  transform: skewX(-19deg);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px #ffffff18;
+  margin-right: 4px;
+}
+.ts-list svg,
+.ts-seats svg {
+  margin-left: auto;
+  color: var(--team);
+}
+.ts-list button[aria-pressed='true'],
+.ts-seats button[aria-pressed='true'] {
+  border-color: var(--team);
+  color: #fff;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--team) 18%, #151821), #161b25);
+  box-shadow: inset 3px 0 var(--team);
+}
+.ts-seats {
+  grid-area: seats;
+  display: flex;
+  gap: 8px;
+}
+.ts-seats button {
+  min-width: 0;
+  padding: 7px clamp(8px, 2vw, 28px);
+  min-height: clamp(56px, 8dvh, 84px);
+}
+.ts-seats b {
+  font:
+    italic 1000 clamp(23px, 4.1vmin, 48px) / 1 Arial,
+    sans-serif;
+  letter-spacing: -0.06em;
+}
+.ts-seats button[aria-pressed='true'] b {
+  color: var(--team);
+}
+.ts-seats span {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  font-weight: 500;
+  line-height: 1.23;
+  font-size: clamp(11px, 1.6vmin, 15px);
+}
+.ts-seats strong {
+  text-transform: uppercase;
+  letter-spacing: -0.02em;
+  font-size: clamp(13px, 2vmin, 20px);
+  font-weight: 900;
+}
+.ts-dialog .ts-confirm {
+  grid-area: confirm;
+  background: linear-gradient(108deg, #f6f7fb 0 76%, #e0e3eb 76.4%);
+  color: #090c12;
+  letter-spacing: 0.025em;
+  font-size: clamp(12px, 1.8vmin, 17px);
+  text-transform: uppercase;
+  font-weight: 900;
+  font-style: italic;
+  min-height: 50px;
+  justify-content: space-between;
+  padding: 0 7%;
+}
+@media (orientation: portrait), (max-width: 560px) and (min-height: 470px) {
+  .ts-dialog[open] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas: 'bar' 'show' 'seats' 'teams' 'confirm';
+    row-gap: clamp(6px, 1.5dvh, 14px);
+  }
+  .ts-banner h2 {
+    font-size: clamp(28px, 8.75vw, 64px);
+  }
+  .ts-rail {
+    gap: 4px;
+  }
+  .ts-list {
+    flex-direction: row;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    touch-action: pan-x;
+  }
+  .ts-list button {
+    scroll-snap-align: center;
+    flex: none;
+    min-height: 52px;
+    padding: 0 14px;
+  }
+  .ts-list i {
+    width: 24px;
+  }
+  .ts-rail nav span {
+    font-size: 11px;
+  }
+  .ts-confirm {
+    min-height: 54px;
+  }
+  .ts-tools span {
+    font-size: 10px;
+  }
+  .ts-dialog .ts-confirm {
+    padding: 0 9%;
+  }
+}
+@media (max-height: 490px) and (orientation: landscape) {
+  .ts-dialog[open] {
+    --gap: 7px;
+    grid-template-columns: minmax(0, 1fr) clamp(180px, 30vw, 250px);
+    padding-top: max(2px, env(safe-area-inset-top));
+  }
+  .ts-bar {
+    padding: 0;
+    border: 0;
+  }
+  .ts-tools span {
+    display: none;
+  }
+  .ts-tools {
+    inset: auto 4px 4px;
+  }
+  .ts-banner {
+    top: 7px;
+    left: 10px;
+  }
+  .ts-banner h2 {
+    font-size: clamp(19px, 6.7dvh, 32px);
+  }
+  .ts-banner p {
+    margin: 3px 0 0;
+  }
+  .ts-stage {
+    inset: 10% 0 0;
+  }
+  .ts-rail {
+    gap: 5px;
+  }
+  .ts-rail nav span {
+    font-size: 10px;
+  }
+  .ts-list button {
+    min-height: 44px;
+  }
+  .ts-seats button {
+    min-height: 48px;
+    gap: 6px;
+    padding: 5px 8px;
+  }
+  .ts-dialog .ts-confirm {
+    min-height: 46px;
+  }
+}
+@media (max-width: 370px), (max-width: 650px) and (orientation: landscape) {
+  .ts-seats svg,
+  .ts-tools span {
+    display: none;
+  }
+  .ts-seats strong {
+    font-size: 11px;
+  }
+  .ts-seats b {
+    font-size: 20px;
+  }
+  .ts-seats button {
+    gap: 5px;
+    padding: 5px 7px;
+  }
+}

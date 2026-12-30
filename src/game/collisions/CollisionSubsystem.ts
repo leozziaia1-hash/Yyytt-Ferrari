@@ -603,6 +603,7 @@ export class CollisionSubsystem {
     }
 
     const playerZones = playerCarModel.ferrari && !playerCarModel.isCustomModel ? FERRARI_ZONES : CAR_COLLIDER_ZONES;
+    const rivalZones = rivalCarModel?.isCustomModel ? CAR_COLLIDER_ZONES : FERRARI_ZONES;
     const carbonProps = BARRIER_MATERIAL_PROPS.carbon_f1;
 
     for (let i = 0; i < carCount; i++) {
@@ -622,8 +623,8 @@ export class CollisionSubsystem {
         const sinB = Math.sin(carB.physics.yaw);
         const cosB = Math.cos(carB.physics.yaw);
 
-        const zonesA = carA.isPlayer ? playerZones : CAR_COLLIDER_ZONES;
-        const zonesB = carB.isPlayer ? playerZones : CAR_COLLIDER_ZONES;
+        const zonesA = carA.isPlayer ? playerZones : carA.aiRef ? FERRARI_ZONES : rivalZones;
+        const zonesB = carB.isPlayer ? playerZones : carB.aiRef ? FERRARI_ZONES : rivalZones;
         for (let z = 0; z < zonesA.length; z++) {
           const zd = zonesA[z];
           localToWorldXZ(carA.physics.position.x, carA.physics.position.z, sinA, cosA, zd.localFwd, zd.localRight, this._zoneWorldA[z]);

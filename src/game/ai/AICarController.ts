@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CarModel } from '../models/CarModel';
+import type { CarModel } from '../models/CarModel';
 import { TeamLiveryConfig, RaceDifficulty, DriverLeaderboardEntry } from '../career/CareerTypes';
 import { TireCompoundType, TIRE_COMPOUNDS } from '../physics/TireCompound';
 import { ParticleSystem } from '../particles/ParticleSystem';
@@ -151,14 +151,14 @@ export class AICarController {
     difficulty: RaceDifficulty = 'hard',
     startingCompound: TireCompoundType = 'medium',
     totalRaceLaps: number = 20,
-    visual?: RivalModel
+    visual: RivalModel
   ) {
     this.team = team;
     this.difficulty = difficulty;
     this.totalLaps = totalRaceLaps;
     this.startCompound = this.currentCompound = startingCompound;
     this.compoundsUsed.add(startingCompound);
-    this.carModel = visual ?? new CarModel(team, true);
+    this.carModel = visual;
     this.carModel.setTireCompoundVisuals(startingCompound);
 
     // Initialize dedicated vehicle physics instance

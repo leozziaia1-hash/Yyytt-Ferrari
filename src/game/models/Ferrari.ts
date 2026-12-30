@@ -380,3 +380,23 @@ export class FerrariRig {
     }
   }
 }
+
+// Capture the untouched assembly before FerrariRig reparents its meshes.
+// Share immutable GLB data, isolate paint and morph buffers on every rig.
+export function ferrariFactory(original: THREE.Group) {
+  return () => {
+    const copy = original.clone(true);
+    const materials = new Map<THREE.MeshStandardMaterial, THREE.MeshStandardMaterial>();
+    for (const mesh of copy.children as Surface[]) {
+      const source = mesh.material;
+      if (!materials.has(source)) {
+        const material = source.clone();
+        if (source.map) material.map = source.map.clone();
+        materials.set(source, material);
+      }
+      mesh.material = materials.get(source)!;
+      mesh.geometry = mesh.geometry.clone();
+    }
+    return copy;
+  };
+}

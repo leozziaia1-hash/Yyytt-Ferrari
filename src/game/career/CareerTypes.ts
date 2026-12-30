@@ -2,6 +2,7 @@
  * CareerTypes.ts - Multi-Car Grand Prix Race Definitions & Teams
  */
 
+import { findTeam, TEAMS, teamSettings } from './Teams';
 import { TireCompoundType } from '../physics/TireCompound';
 
 export type RaceDifficulty = 'easy' | 'amateur' | 'medium' | 'expert' | 'hard';
@@ -16,92 +17,32 @@ export const levels: { id: RaceDifficulty; name: string; description: string }[]
 ];
 export type RaceLapOption = 9 | 20 | 50;
 
-export interface TeamLiveryConfig {
+export interface TeamLiveryConfig extends CustomLiverySettings {
   id: string;
-  driverNumber: string;
-  driverName: string;
-  driverCode: string;
-  teamName: string;
-  primaryColor: string; // Hex string e.g. '#1d4ed8'
-  secondaryColor: string; // Accent / Pods e.g. '#ef4444'
-  accentColor: string; // Stripes / Endplates
-  haloColor: string;
-  sponsorName: string;
   teamColorHex: number;
   teamColorCss: string;
-  pitStallX: number; // Pit lane X dock position (-24, -12, 0, 12, 24)
-  pitStallZ: number; // Pit lane Z dock position (-116.0)
+  pitStallX: number;
+  pitStallZ: number;
 }
 
-export const RACE_TEAMS: TeamLiveryConfig[] = [
-  {
-    id: 'player',
-    driverNumber: '1',
-    driverName: 'M. Verstappen',
-    driverCode: 'VER',
-    teamName: 'Oracle Red Bull Racing',
-    primaryColor: '#040814', // Authentic Red Bull Matte Midnight Navy Blue
-    secondaryColor: '#cc0022', // Charging Bull Crimson Red
-    accentColor: '#fec008', // Sunburst Solar Yellow
-    haloColor: '#0c0f16',
-    sponsorName: 'ORACLE RED BULL',
-    teamColorHex: 0x050a16,
-    teamColorCss: '#050a16',
-    pitStallX: -22.0,
-    pitStallZ: -116.0,
-  },
-  {
-    id: 'scuderia',
-    driverNumber: '16',
-    driverName: 'C. Leclerc',
-    driverCode: 'LEC',
-    teamName: 'Scuderia Corsa',
-    primaryColor: '#dc2626', // Rosso Corsa
-    secondaryColor: '#facc15', // Modena Yellow
-    accentColor: '#ffffff',
-    haloColor: '#0f172a',
-    sponsorName: 'SANTANDER',
-    teamColorHex: 0xdc2626,
-    teamColorCss: '#dc2626',
-    pitStallX: 22.0,
-    pitStallZ: -116.0,
-  },
-];
+const stalls = [22, -48, -41, -34, -15, -8, -1, 6, 13, 30];
 
-const teams = [
-  ['Aurora', '#008478', '#54f1cd', 'A. Ríos', 'RIO', 'M. Vidal', 'VID'],
-  ['Tempest', '#2046bd', '#f9d136', 'C. Park', 'PAR', 'S. Weber', 'WEB'],
-  ['Cobalto', '#ee7317', '#182341', 'I. Ferri', 'FER', 'R. Reyes', 'REY'],
-  ['Sylvan', '#177044', '#b6f14c', 'J. Soto', 'SOT', 'K. Ito', 'ITO'],
-  ['Delta', '#ececed', '#ba1844', 'L. Dubois', 'DUB', 'F. Costa', 'COS'],
-  ['Boreal', '#783cc7', '#f597da', 'T. Alves', 'ALV', 'V. Lind', 'LIN'],
-  ['Zenit', '#37a0d4', '#fafafa', 'E. Costa', 'ECO', 'H. Silva', 'SIL'],
-  ['Solana', '#efbe16', '#202231', 'N. Santos', 'SAN', 'J. Luna', 'LUN'],
-  ['Nox', '#353740', '#f54980', 'P. Vega', 'VEG', 'B. Hayes', 'HAY'],
-];
-teams.forEach(([teamName, primaryColor, accentColor, a, ac, b, bc], i) => {
-  for (const [j, driverName, driverCode] of [
-    [0, a, ac],
-    [1, b, bc],
-  ] as const) {
-    RACE_TEAMS.push({
-      id: driverCode.toLowerCase(),
-      driverName,
-      driverCode,
-      teamName,
-      driverNumber: String(21 + i * 2 + j),
-      primaryColor,
-      accentColor,
-      secondaryColor: '#141b27',
-      haloColor: '#161b20',
-      sponsorName: teamName.toUpperCase(),
-      teamColorCss: primaryColor,
-      teamColorHex: parseInt(primaryColor.slice(1), 16),
-      pitStallX: [-48, -41, -34, -15, -8, -1, 6, 13, 30][i],
-      pitStallZ: -116,
-    });
+// One representative per opposing constructor in short fields. In the full
+// field the nine pairs share pit boxes, leaving two single-car entries.
+export function raceField(player: CustomLiverySettings = DEFAULT_LIVERY_SETTINGS, size: GridSize = 20) {
+  const field = [liverySettingsToTeamConfig(player)];
+  const rivals = TEAMS.filter((team) => team.id !== findTeam(player.teamId).id);
+  for (const [box, team] of rivals.entries()) {
+    for (let seat = 0; seat < (size === 20 && box > 0 ? 2 : 1); seat++) {
+      if (field.length === size) return field;
+      const config = liverySettingsToTeamConfig(teamSettings(team, seat));
+      config.id = team.id + '-' + config.driverCode;
+      config.pitStallX = stalls[box];
+      field.push(config);
+    }
   }
-});
+  return field;
+}
 
 export interface DriverLeaderboardEntry {
   raceId?: string;
@@ -143,6 +84,7 @@ export interface CareerRaceConfig {
 }
 
 export interface CustomLiverySettings {
+  teamId?: string;
   driverName: string;
   driverCode: string;
   driverNumber: string;
@@ -186,17 +128,8 @@ export interface CareerSeasonState {
   };
 }
 
-export const DEFAULT_LIVERY_SETTINGS: CustomLiverySettings = {
-  driverName: 'Max Verstappen',
-  driverCode: 'VER',
-  driverNumber: '1',
-  teamName: 'Oracle Red Bull Racing',
-  primaryColor: '#040814',
-  secondaryColor: '#cc0022',
-  accentColor: '#fec008',
-  haloColor: '#0c0f16',
-  sponsorName: 'ORACLE',
-};
+export const DEFAULT_LIVERY_SETTINGS = teamSettings(TEAMS[0]);
+export const RACE_TEAMS = raceField();
 
 export const FIA_POINTS_MAP: Record<number, number> = {
   1: 25,
@@ -220,7 +153,10 @@ export function loadSavedLivery(): CustomLiverySettings {
     const raw = localStorage.getItem('apex_custom_livery');
     if (raw) {
       const parsed = JSON.parse(raw);
-      return { ...DEFAULT_LIVERY_SETTINGS, ...parsed };
+      const team = TEAMS.find((t) => t.id === parsed.teamId || t.name === parsed.teamName);
+      if (!team) return { ...DEFAULT_LIVERY_SETTINGS };
+      const seat = team.drivers.findIndex((d) => d[1] === parsed.driverCode);
+      return teamSettings(team, seat);
     }
   } catch (e) {
     console.error('Error loading custom livery:', e);
@@ -237,24 +173,12 @@ export function saveLivery(settings: CustomLiverySettings): void {
 }
 
 export function liverySettingsToTeamConfig(settings: CustomLiverySettings): TeamLiveryConfig {
-  let hexNum = 0x050a16;
-  try {
-    hexNum = parseInt(settings.primaryColor.replace('#', ''), 16);
-  } catch {}
-
+  const color = findTeam(settings.teamId).colors[3];
   return {
+    ...settings,
     id: 'player',
-    driverNumber: settings.driverNumber || '1',
-    driverName: settings.driverName || 'Piloto',
-    driverCode: (settings.driverCode || 'PIL').toUpperCase().slice(0, 3),
-    teamName: settings.teamName || 'Escudería Apex',
-    primaryColor: settings.primaryColor,
-    secondaryColor: settings.secondaryColor,
-    accentColor: settings.accentColor,
-    haloColor: settings.haloColor,
-    sponsorName: settings.sponsorName || 'ORACLE',
-    teamColorHex: hexNum,
-    teamColorCss: settings.primaryColor,
+    teamColorHex: parseInt(color.slice(1), 16),
+    teamColorCss: color,
     pitStallX: -22.0,
     pitStallZ: -116.0,
   };
@@ -264,7 +188,37 @@ export function loadCareerSeason(): CareerSeasonState {
   try {
     const raw = localStorage.getItem('apex_career_season');
     if (raw) {
-      return JSON.parse(raw);
+      const season: CareerSeasonState = JSON.parse(raw);
+      const field = raceField(loadSavedLivery());
+      const legacy = [
+        'player',
+        'scuderia',
+        'rio',
+        'vid',
+        'par',
+        'web',
+        'fer',
+        'rey',
+        'sot',
+        'ito',
+        'dub',
+        'cos',
+        'alv',
+        'lin',
+        'eco',
+        'sil',
+        'san',
+        'lun',
+        'veg',
+        'hay',
+      ];
+      for (const row of season.standings) {
+        const car = field[legacy.indexOf(row.id)];
+        if (!car) continue;
+        const { id, driverName, driverCode, driverNumber, teamName, teamColorCss } = car;
+        Object.assign(row, { id, driverName, driverCode, driverNumber, teamName, teamColorCss });
+      }
+      return season;
     }
   } catch (e) {
     console.error('Error loading career season:', e);
@@ -281,23 +235,11 @@ export function loadCareerSeason(): CareerSeasonState {
         driverCode: livery.driverCode,
         driverNumber: livery.driverNumber,
         teamName: livery.teamName,
-        teamColorCss: livery.primaryColor,
+        teamColorCss: findTeam(livery.teamId).colors[3],
         points: 0,
         wins: 0,
         podiums: 0,
         isPlayer: true,
-      },
-      {
-        id: 'scuderia',
-        driverName: 'C. Leclerc',
-        driverCode: 'LEC',
-        driverNumber: '16',
-        teamName: 'Scuderia Corsa',
-        teamColorCss: '#dc2626',
-        points: 0,
-        wins: 0,
-        podiums: 0,
-        isPlayer: false,
       },
     ],
     teamObjective: {

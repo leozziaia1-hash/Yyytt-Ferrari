@@ -61,6 +61,7 @@ export interface CompactDamageData {
 }
 
 export interface RivalTelemetryData {
+  driverCode?: string;
   timestamp: number;
   seq?: number;
   x: number;
