@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { buildWorkshops } from './BarcelonaWorkshop';
 import { LAP_LENGTH, sampleTrack } from './BarcelonaLayout';
 
-// One texture sheet for the whole complex. Keep crowd and glass variations
+// Base texture sheet for the complex. Keep crowd and glass variations
 // deterministic so a restart never reshuffles the spectators.
 type Tile = [number, number, number, number];
 type Point = [number, number, number];
@@ -19,8 +20,6 @@ const tower: Tile = [0, 448, 1024, 320];
 const ranking: Tile = [1024, 448, 208, 768];
 const startLights: Tile = [1232, 448, 816, 224];
 const pv: Tile = [1232, 672, 816, 224];
-const serviceWall: Tile = [1232, 1056, 448, 160];
-const serviceFloor: Tile = [1680, 1056, 160, 160];
 const louvres: Tile = [1840, 1056, 208, 160];
 const shutter: Tile = [0, 768, 1024, 448];
 const numberTile = (i: number): Tile => [1232 + 68 * (i % 12), 896 + 80 * Math.floor(i / 12), 68, 80];
@@ -301,27 +300,6 @@ function createAtlas() {
     const box = numberTile(i);
     rect(...box, '#242a30');
     text(String(i + 1).padStart(2, '0'), box[0] + 34, box[1] + 42, 59, 46, 'white');
-  }
-  // Fixed light falloff along the workshop walls, seams and kick plates.
-  band(serviceWall, ['#242930', '#656976', '#7f8390', '#656670', '#464b54', '#1e2128']);
-  rect(1232, 1082, 448, 5, '#272c34');
-  rect(1232, 1176, 448, 5, '#272c34');
-  rect(1232, 1171, 448, 2, '#ced4d8');
-  for (let i = 0; i < 8; i++) {
-    const u = 1235 + i * 56;
-    rect(u, 1060, 2, 149, '#292e38');
-    rect(u + 2, 1060, 1, 149, '#bcc2c4');
-    rect(u + 10, 1079, 31, 2, '#dfeaf2');
-    rect(u + 14, 1172, 25, 2, '#272c34');
-  }
-  const shade = c.createRadialGradient(1760, 1139, 12, 1760, 1139, 99);
-  shade.addColorStop(0, '#747881');
-  shade.addColorStop(0.74, '#4c5158');
-  shade.addColorStop(1, '#20252a');
-  rect(...serviceFloor, shade);
-  for (let i = 0; i < 160; i += 20) {
-    rect(1680, 1056 + i, 160, 0.8, '#24293140');
-    rect(1680 + i, 1056, 0.8, 160, '#24293140');
   }
   band(louvres, ['#7f8186', '#515659', '#515759']);
   for (let i = 0; i < 158; i += 8) {
@@ -604,14 +582,6 @@ function garages(group: THREE.Group, { section, next }: Kit) {
       // Recessed service area, ceiling battens and work benches.
       if (active || i % 3 !== 2) {
         box(x, 0.004, -94.4, pitch - 0.53, 0.009, 18.99, 0x777d7c);
-        panel(serviceFloor, x, 0.016, -94.41, pitch - 0.54, 18.93, 0, 0xd8d9da, END);
-        for (const side of [-1, 1]) {
-          const u = x + side * (pitch * 0.5 - 0.3);
-          panel(serviceWall, u, 2.29, -94.53, 18.72, 4.57, side * END);
-          box(u - side * 0.02, 3.55, -94.5, 0.1, 0.18, 18.07, team);
-          box(u - side * 0.08, 2.14, -89.21, 0.17, 1.43, 2.64, dark);
-          panel(glazing, u - side * 0.18, 2.17, -89.21, 2.51, 1.26, side * END, 0x72808c);
-        }
         for (let j = 0; j < 5; j++) {
           const u = x + (j - 2) * 2.65;
           box(u, 2.02, -86.34, 2.5, 3.98, 1.31, team);
@@ -622,7 +592,6 @@ function garages(group: THREE.Group, { section, next }: Kit) {
           box(u, 4.41, -95.42, 0.155, 0.1, 15.92, 0xe3e9ee);
           for (let k = 0; k < 3; k++) box(u, 0.37 + k * 0.24, -87.18, 1.97, 0.048, 0.095, silver);
         }
-        panel(active ? circuit : fascia, x, 2.26, -87.19, 7.76, 1.53, FRONT);
         for (const z of [-89, -93, -97, -101]) box(x, 4.56, z, pitch - 0.65, 0.24, 0.21, steel);
         box(x, 4.35, -103.86, pitch - 0.81, 0.39, 0.33, team);
       } else {
@@ -647,8 +616,6 @@ function garages(group: THREE.Group, { section, next }: Kit) {
       box(x, 8.17, -108.51, pitch, 0.14, 0.42, white);
       rail(x, 7.39, -108.52, pitch);
       box(x, 9.12, -94.76, pitch, 4.05, 19.58, 0x233640);
-      panel(glazing, x, 9.03, -104.59, pitch, 3.79, FRONT, 0x95afb9);
-      panel(glazing, x, 9.03, -84.94, pitch, 3.79);
       for (let j = 0; j < 4; j++) box(left + (j * pitch) / 4, 9.12, -104.71, 0.16, 4.08, 0.19, silver);
       for (let j = 0; j < 18; j++) {
         if (next() < 0.18) continue;
@@ -704,9 +671,6 @@ function raceControl(group: THREE.Group, { section }: Kit) {
     for (const dir of [-1, 1]) {
       const x0 = x + dir * (w / 2 + 0.03),
         z0 = z + dir * (d / 2 + 0.03);
-      const tint = floor < 2 ? 0xd4b387 : 0xd3d9d3;
-      panel(glazing, x0, y + 0.61, z, d, 2.37, dir === -1 ? END : -END, tint);
-      panel(glazing, x, y + 0.61, z0, w, 2.37, dir === -1 ? FRONT : 0, tint);
       if (floor === 2 || floor === 3) {
         for (const sign of [-1, 1]) {
           const brand = floor === 3 ? fascia : pirelli;
@@ -877,6 +841,7 @@ export function buildBarcelonaPaddock(group: THREE.Group): void {
   const kit = buildingKit();
   grandstand(group, kit);
   garages(group, kit);
+  buildWorkshops(group);
   raceControl(group, kit);
   timing(group, kit);
   rooftop(group, kit);

@@ -4,6 +4,7 @@
  */
 
 import * as THREE from 'three';
+import type { GameTelemetry } from '../RacingGameEngine';
 import { SplinePoint } from '../career/CircuitWaypoints';
 import { StaticObstacle, DynamicProp } from '../world/TrackBuilder';
 import { GrandstandCrowdSystem } from '../crowd/GrandstandCrowdSystem';
@@ -19,6 +20,7 @@ export interface ITrackWorld {
   dispose?: () => void;
   impartImpulseToProp: (prop: DynamicProp, vel: THREE.Vector3, normal: THREE.Vector3) => void;
   updateDynamicProps: (dt: number) => void;
+  updatePitDisplay?: (data: GameTelemetry) => void;
   updateVisualDynamicProps?: (dt: number) => void;
   updateNearbyShadowCasters?: (center: THREE.Vector3, radius?: number) => void;
   syncDynamicPropsVisuals?: (alpha: number) => void;

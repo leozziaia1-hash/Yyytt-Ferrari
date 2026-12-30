@@ -15,6 +15,7 @@ import {
   runOffWidth,
 } from './BarcelonaLayout';
 import { buildBarcelonaInfield } from './BarcelonaInfield';
+import { buildPitDisplay } from './BarcelonaPitDisplay';
 import { buildBarcelonaPaddock } from './BarcelonaPaddock';
 import { buildBarcelonaLandscape } from './BarcelonaLandscape';
 import { buildBarcelonaTrackside } from './BarcelonaTrackside';
@@ -99,6 +100,7 @@ function ground(group: THREE.Group, soil: THREE.Texture) {
 }
 
 export class BarcelonaTrackBuilder implements ITrackWorld {
+  readonly updatePitDisplay: ReturnType<typeof buildPitDisplay>;
   private readonly boards = new BarcelonaBoards();
   readonly dynamicProps = this.boards.dynamicProps;
   readonly impartImpulseToProp = this.boards.impartImpulseToProp.bind(this.boards);
@@ -113,6 +115,7 @@ export class BarcelonaTrackBuilder implements ITrackWorld {
     this.group.name = 'Montmeló · GP 2025';
     this.buildRoad();
     buildBarcelonaPaddock(this.group);
+    this.updatePitDisplay = buildPitDisplay(this.group);
     buildBarcelonaInfield(this.group);
     buildBarcelonaTrackside(this.group, this.boards);
     buildBarcelonaLandscape(this.group);

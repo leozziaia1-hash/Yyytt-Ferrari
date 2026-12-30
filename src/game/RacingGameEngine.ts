@@ -1,3 +1,4 @@
+import { plankContact } from './particles/TrackEffects';
 import { projectTrack, roadAttitude, gravelAt, runOffWidth } from './circuits/barcelona/BarcelonaLayout';
 /**
  * RacingGameEngine.ts - Master 3D Game Coordinator (Refactored Architecture)
@@ -1163,13 +1164,13 @@ export class RacingGameEngine {
     const slipRL = Math.max(slips[2], isDriftingAtSpeed ? 0.75 : isBurnout ? 0.95 : 0);
     const slipRR = Math.max(slips[3], isDriftingAtSpeed ? 0.75 : isBurnout ? 0.95 : 0);
 
-    this.particles.emitContinuousTireSmoke(2, wRL, slipRL, carVel, speedKmh, isBurnout);
-    this.particles.emitContinuousTireSmoke(3, wRR, slipRR, carVel, speedKmh, isBurnout);
+    this.particles.emitContinuousTireSmoke(2, wRL, slipRL, carVel, speedKmh, isBurnout, dt);
+    this.particles.emitContinuousTireSmoke(3, wRR, slipRR, carVel, speedKmh, isBurnout, dt);
 
     if (this.physics.isDrifting && speedKmh > 18) {
-      if (slips[0] > 0.22) this.particles.emitContinuousTireSmoke(0, wFL, slips[0] * 0.85, carVel, speedKmh, false);
+      if (slips[0] > 0.22) this.particles.emitContinuousTireSmoke(0, wFL, slips[0] * 0.85, carVel, speedKmh, false, dt);
       else this.particles.breakTireSmokeTrail(0);
-      if (slips[1] > 0.22) this.particles.emitContinuousTireSmoke(1, wFR, slips[1] * 0.85, carVel, speedKmh, false);
+      if (slips[1] > 0.22) this.particles.emitContinuousTireSmoke(1, wFR, slips[1] * 0.85, carVel, speedKmh, false, dt);
       else this.particles.breakTireSmokeTrail(1);
     } else {
       this.particles.breakTireSmokeTrail(0);
@@ -1196,12 +1197,12 @@ export class RacingGameEngine {
     }
 
     if (this.physics.damage.engineHealth < 45) {
-      const hoodPos = MathPool.V2.set(
-        carPos.x + sinY * 0.9,
-        carPos.y + 0.65,
-        carPos.z + cosY * 0.9
+      const engineCover = MathPool.V2.set(
+        carPos.x - sinY * 0.88,
+        carPos.y + 0.49,
+        carPos.z - cosY * 0.88
       );
-      this.particles.emitEngineDamageSmoke(hoodPos, this.physics.damage.engineHealth);
+      this.particles.emitEngineDamageSmoke(engineCover, this.physics.damage.engineHealth, carVel, dt);
     }
 
     const coolantLeak = this.physics.damage.coolantLeakIntensity ?? 0;
@@ -1225,21 +1226,11 @@ export class RacingGameEngine {
       this.particles.emitOilLeakSmoke(rearCoverPos, oilLeak, carVel);
     }
 
-    // Realistic titanium plank scrape friction sparks (fires on authentic bottoming and kerb strikes, not continuous electric arcs)
-    const plankScrapeFL = this.physics.wheelSuspensionCompression[0] > 0.94;
-    const plankScrapeFR = this.physics.wheelSuspensionCompression[1] > 0.94;
-    const plankScrapeRL = this.physics.wheelSuspensionCompression[2] > 0.94;
-    const plankScrapeRR = this.physics.wheelSuspensionCompression[3] > 0.94;
-    const totalPlankScrape = (plankScrapeFL || plankScrapeFR || plankScrapeRL || plankScrapeRR) && speedKmh > 195;
+    const contact = plankContact(speedKmh, this.physics.wheelSuspensionCompression, carPos.x, carPos.z);
     const rearDirVec = MathPool.V6.set(-sinY, 0, -cosY);
-
-    if (totalPlankScrape) {
-      const plankCenter = MathPool.V3.set(
-        carPos.x - sinY * 0.5,
-        carPos.y + 0.015,
-        carPos.z - cosY * 0.5
-      );
-      this.particles.emitUnderbodyTitaniumSparks(plankCenter, rearDirVec, carVel, dt, 0.40);
+    if (contact > 0 && !this.physics.isInPitStop) {
+      const plank = MathPool.V3.set(carPos.x - sinY * 1.39, groundY + 0.015, carPos.z - cosY * 1.39);
+      this.particles.emitUnderbodyTitaniumSparks(plank, rearDirVec, carVel, dt, contact);
     }
 
     // --- Hanging / Dragging Damaged Elements: Front Wing, Rear Wing, Broken Suspension & Crushed Floor Sparks ---
@@ -1431,6 +1422,7 @@ export class RacingGameEngine {
     t.penaltySeconds = this.totalPenaltySeconds;
     t.penaltyAlert = this.penaltyAlert ? { ...this.penaltyAlert } : null;
 
+    this.track.updatePitDisplay?.(t);
     if (this.onTelemetryUpdate) {
       this.onTelemetryUpdate(t);
     }
@@ -1798,7 +1790,8 @@ export class RacingGameEngine {
   public applyCircuitAtmosphere(circuitId: CircuitId): void {
     const isSingapore = circuitId === 'singapore_marina';
     const isBarcelona = circuitId === 'barcelona_catalunya';
-    this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y : undefined;
+    this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y
+      : isSingapore ? () => SINGAPORE_TRACK_SURFACE_Y : undefined;
     this.camera.far = isBarcelona ? 5500 : 1200;
     this.camera.updateProjectionMatrix();
     const isNight = false; // Always use high-radiance, high-visibility cinematic lighting
@@ -2098,6 +2091,10 @@ export class RacingGameEngine {
     this.rivalPhysics.steerAngle = interp.steerAngle;
     this.rivalPhysics.slipRatio = interp.slipRatio;
 
+    if (this.rivalTelemetry) {
+      this.audio.updateRival(this.rivalPhysics.position, this.physics.position, this.physics.yaw,
+        interp.rpm, interp.gear, interp.speed, dt);
+    }
     const rivalWorldY = interp.y + getCircuitVehicleVisualOffset(this.activeCircuit.id);
     this.rivalCarModel.group.position.set(interp.x, rivalWorldY, interp.z);
     const road = this.activeCircuit.id === 'barcelona_catalunya'

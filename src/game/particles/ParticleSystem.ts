@@ -10,6 +10,7 @@
  */
 
 import * as THREE from 'three';
+import { smokeField, smokeVertex, smokeFragment, sparkVertex, sparkFragment } from './TrackEffects';
 import { createF1SkidMaterial } from './F1SkidShader';
 import { BarrierMaterialType } from '../collisions/CollisionMath';
 import {
@@ -50,6 +51,7 @@ interface SmokePuff {
   growthExponent: number;
   buoyancy: number;
   drag: number;
+  ground?: number;
 }
 
 interface DebrisChunk {
@@ -91,12 +93,13 @@ export class ParticleSystem {
   private sparkInstPos!: Float32Array;
   private sparkInstVel!: Float32Array;
   private sparkInstLife!: Float32Array;
-  private maxSparks = 220;
+  private maxSparks = 288;
   private sparkSpawnAccumulator = 0;
+  private plankAccumulator = 0;
   private dragSparkAccumulator = 0;
   private vortexTime = 0;
 
-  // --- 2. Ultra-Realistic Volumetric Smoke System (Instanced Quads with Pre-Baked Texture & Zero-Math GPU Pass) ---
+  // --- 2. Ultra-Realistic Volumetric Smoke System (Instanced Quads with Turbulent Density Fields) ---
   private smokePuffs: SmokePuff[] = [];
   private smokePool: SmokePuff[] = [];
   private smokeMesh!: THREE.Mesh;
@@ -104,17 +107,19 @@ export class ParticleSystem {
   private smokeMaterial!: THREE.ShaderMaterial;
   private smokeInstPos!: Float32Array;      // vec3 (x, y, z)
   private smokeInstParams!: Float32Array;   // vec4 (size, rotation, opacity, progress)
-  private smokeInstColor!: Float32Array;    // vec4 (r, g, b, coreAbsorption)
+  private smokeInstColor!: Float32Array;    // vec4 (r, g, b, groundHeight)
   private smokeInstVel!: Float32Array;      // vec3 (vx, vy, vz)
-  private maxSmoke = 72;
+  private maxSmoke = 144;
   private sunDirection = new THREE.Vector3(-0.6, 0.7, 0.4).normalize();
   private smokeTime = 0;
+  private engineSmokeBudget = 0;
   private lastTireSmokePositions: THREE.Vector3[] = [
     new THREE.Vector3(),
     new THREE.Vector3(),
     new THREE.Vector3(),
     new THREE.Vector3(),
   ];
+  private tireSmokeBudget = [0, 0, 0, 0];
   private lastTireSmokeActive: boolean[] = [false, false, false, false];
 
   // --- 3. 3-Layer Carbon Fiber Fracture Shards (Splinters, Cambered Skin Flakes, Filaments + Nomex Honeycomb Core) ---
@@ -194,12 +199,10 @@ export class ParticleSystem {
   private rightVortexHistory: THREE.Vector3[] = [];
 
   // Procedural Textures
-  private smokeTexture!: THREE.CanvasTexture;
+  private smokeTexture!: THREE.DataTexture;
   private groundGlowTexture!: THREE.CanvasTexture;
 
   // Scratch objects for zero runtime GC allocations
-  private prevActiveSparks = 0;
-  private prevActiveSmoke = 0;
   private prevActiveScorches = 0;
 
   // Pools to eliminate GC allocation completely
@@ -346,50 +349,7 @@ export class ParticleSystem {
    * Generates procedural radial alpha masks and scorch textures
    */
   private createTextures(): void {
-    // 1. High-Fidelity Multi-Octave Volumetric Cumulus Smoke Texture (256x256)
-    const smokeCanvas = document.createElement('canvas');
-    smokeCanvas.width = 256;
-    smokeCanvas.height = 256;
-    const sCtx = smokeCanvas.getContext('2d')!;
-
-    sCtx.clearRect(0, 0, 256, 256);
-
-    // Multi-scale overlapping cellular billow lobes
-    const baseGrad = sCtx.createRadialGradient(128, 128, 8, 128, 128, 122);
-    baseGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
-    baseGrad.addColorStop(0.35, 'rgba(245, 245, 248, 0.78)');
-    baseGrad.addColorStop(0.65, 'rgba(220, 225, 235, 0.38)');
-    baseGrad.addColorStop(0.88, 'rgba(180, 185, 195, 0.09)');
-    baseGrad.addColorStop(1.0, 'rgba(140, 145, 155, 0.0)');
-    sCtx.fillStyle = baseGrad;
-    sCtx.fillRect(0, 0, 256, 256);
-
-    // 48 Organic cellular micro-lobes creating billowy cauliflower/cumulus edges
-    const seedPoints = [
-      { r: 0.25, lobes: 10, radiusMin: 24, radiusMax: 42, alpha: 0.22 },
-      { r: 0.50, lobes: 18, radiusMin: 18, radiusMax: 34, alpha: 0.16 },
-      { r: 0.72, lobes: 20, radiusMin: 14, radiusMax: 26, alpha: 0.10 },
-    ];
-
-    for (const tier of seedPoints) {
-      for (let i = 0; i < tier.lobes; i++) {
-        const angle = (i / tier.lobes) * Math.PI * 2 + (Math.sin(i * 3.7) * 0.4);
-        const dist = tier.r * 110 + (Math.cos(i * 2.1) * 12);
-        const lx = 128 + Math.cos(angle) * dist;
-        const ly = 128 + Math.sin(angle) * dist;
-        const lRadius = tier.radiusMin + ((i * 17) % 11) * 1.5;
-
-        const lobeGrad = sCtx.createRadialGradient(lx, ly, 2, lx, ly, lRadius);
-        lobeGrad.addColorStop(0.0, `rgba(255, 255, 255, ${tier.alpha})`);
-        lobeGrad.addColorStop(0.5, `rgba(240, 242, 248, ${tier.alpha * 0.55})`);
-        lobeGrad.addColorStop(1.0, 'rgba(200, 205, 215, 0.0)');
-        sCtx.fillStyle = lobeGrad;
-        sCtx.beginPath();
-        sCtx.arc(lx, ly, lRadius, 0, Math.PI * 2);
-        sCtx.fill();
-      }
-    }
-    this.smokeTexture = new THREE.CanvasTexture(smokeCanvas);
+    this.smokeTexture = smokeField();
 
     // 2. Specular Ground Reflection Glow Texture (Gaussian Radial)
     const glowCanvas = document.createElement('canvas');
@@ -467,93 +427,16 @@ export class ParticleSystem {
     this.sparkInstGeo.setAttribute('aInstanceLife', lifeAttr);
 
     const sparkMaterial = new THREE.ShaderMaterial({
-      vertexShader: `
-        attribute vec3 aInstancePos;
-        attribute vec3 aInstanceVel;
-        attribute vec2 aInstanceLife; // (currentLife, maxLife)
-
-        varying vec2 vUv;
-        varying float vProgress;
-
-        void main() {
-          vUv = uv;
-          float maxLife = aInstanceLife.y;
-          float life = aInstanceLife.x;
-          float progress = maxLife > 0.0 ? clamp(life / maxLife, 0.0, 1.0) : 1.0;
-          vProgress = progress;
-
-          if (maxLife <= 0.0 || progress >= 1.0) {
-            gl_Position = vec4(0.0, -99999.0, 0.0, 1.0);
-            return;
-          }
-
-          float speed = length(aInstanceVel);
-          vec3 forward = speed > 0.001 ? normalize(aInstanceVel) : vec3(0.0, 0.0, 1.0);
-
-          // Velocity ribbon length & dynamic thickness
-          float lengthScale = clamp(speed * 0.075 + 0.18, 0.18, 1.6);
-          float thickness = clamp((1.0 - progress) * 0.038, 0.004, 0.038);
-
-          // Calculate view-aligned side vector
-          vec3 toCamera = normalize(cameraPosition - aInstancePos);
-          vec3 side = cross(forward, toCamera);
-          float sideLen = length(side);
-          if (sideLen < 0.001) {
-            side = abs(forward.y) < 0.99 ? cross(forward, vec3(0.0, 1.0, 0.0)) : cross(forward, vec3(1.0, 0.0, 0.0));
-          }
-          side = normalize(side);
-
-          // Trailing ribbon vertex computation (front at uv.y = 0.0, tail at uv.y = 1.0)
-          vec3 worldPos = aInstancePos - (forward * (uv.y * lengthScale)) + (side * ((uv.x - 0.5) * thickness));
-
-          gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
-        }
-      `,
-      fragmentShader: `
-        varying vec2 vUv;
-        varying float vProgress;
-
-        void main() {
-          if (vProgress >= 1.0) discard;
-
-          // Transverse analytical Gaussian profile from centerline (uv.x = 0.5)
-          float distFromCenter = abs(vUv.x - 0.5) * 2.0;
-          float coreGlow = exp(-distFromCenter * distFromCenter * 14.0); // Intense super-white core
-          float haloGlow = exp(-distFromCenter * distFromCenter * 3.2) * 0.72; // Soft thermal glow
-
-          // Longitudinal taper: hot needle point at front, smooth decay toward tail
-          float tailFade = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.25);
-          float alpha = (coreGlow + haloGlow) * tailFade * (1.0 - vProgress);
-          if (alpha < 0.005) discard;
-
-          // Authentic Titanium Friction Thermal Spectrum (Eliminates harsh electric blue-white arcs)
-          // 0.00 - 0.20: Incandescent Warm Golden Titanium (+2200K)
-          // 0.20 - 0.55: Brilliant Molten Racing Amber (1600K)
-          // 0.55 - 1.00: Deep Crimson Ember (850K) -> Off
-          vec3 thermalColor;
-          if (vProgress < 0.20) {
-            float f = vProgress / 0.20;
-            thermalColor = mix(vec3(1.0, 0.90, 0.45), vec3(1.0, 0.68, 0.18), f);
-          } else if (vProgress < 0.55) {
-            float f = (vProgress - 0.20) / 0.35;
-            thermalColor = mix(vec3(1.0, 0.68, 0.18), vec3(0.95, 0.38, 0.05), f);
-          } else {
-            float f = (vProgress - 0.55) / 0.45;
-            thermalColor = mix(vec3(0.95, 0.38, 0.05), vec3(0.40, 0.04, 0.0), f);
-          }
-
-          vec3 titaniumCore = vec3(1.02, 0.94, 0.72);
-          vec3 finalColor = mix(thermalColor, titaniumCore, coreGlow * (1.0 - vProgress * 0.75));
-
-          gl_FragColor = vec4(finalColor * alpha, alpha);
-        }
-      `,
+      vertexShader: sparkVertex,
+      fragmentShader: sparkFragment,
+      forceSinglePass: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       transparent: true,
       side: THREE.DoubleSide,
     });
 
+    this.sparkInstGeo.instanceCount = 0;
     this.sparkMesh = new THREE.Mesh(this.sparkInstGeo, sparkMaterial);
     this.sparkMesh.frustumCulled = false;
     this.group.add(this.sparkMesh);
@@ -567,7 +450,7 @@ export class ParticleSystem {
    * Module 4: Dynamic Specular Ground Contact Glow (Reflejo en Asfalto)
    */
   private initGroundContactGlow(): void {
-    const glowGeo = new THREE.PlaneGeometry(3.6, 3.6);
+    const glowGeo = new THREE.PlaneGeometry(1.45, 1.45);
     glowGeo.rotateX(-Math.PI / 2);
 
     this.groundGlowMaterial = new THREE.MeshBasicMaterial({
@@ -625,7 +508,7 @@ export class ParticleSystem {
 
     this.smokeInstPos = new Float32Array(this.maxSmoke * 3);
     this.smokeInstParams = new Float32Array(this.maxSmoke * 4); // [size, rotation, opacity, progress]
-    this.smokeInstColor = new Float32Array(this.maxSmoke * 4);  // [r, g, b, coreAbsorption]
+    this.smokeInstColor = new Float32Array(this.maxSmoke * 4);  // [r, g, b, groundHeight]
     this.smokeInstVel = new Float32Array(this.maxSmoke * 3);
 
     // Initialize all instances off-screen
@@ -655,133 +538,17 @@ export class ParticleSystem {
         uTexture: { value: this.smokeTexture },
         uSunDir: { value: this.sunDirection },
         uTime: { value: 0.0 },
-        uFloor: { value: 0.0 },
       },
-      vertexShader: `
-        attribute vec3 aInstancePos;
-        attribute vec4 aInstanceParams; // x: size, y: rotation, z: opacity, w: progress
-        attribute vec4 aInstanceColor;  // rgb: color, a: coreDensity
-        attribute vec3 aInstanceVel;
-
-        uniform vec3 uSunDir;
-
-        varying vec2 vUv;
-        varying vec4 vColor;
-        varying vec3 vWorldPos;
-        varying float vProgress;
-        varying vec3 vSunDirCam;
-        varying float vNearFade;
-
-        void main() {
-          vUv = uv;
-          float size = aInstanceParams.x;
-          float rot = aInstanceParams.y;
-          float opacity = aInstanceParams.z;
-          float progress = aInstanceParams.w;
-          vProgress = progress;
-
-          if (opacity <= 0.001 || size <= 0.001) {
-            gl_Position = vec4(0.0, -99999.0, 0.0, 1.0);
-            return;
-          }
-
-          // Billboard orientation vectors from camera view matrix
-          vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
-          vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-
-          // In-plane continuous rotation
-          float c = cos(rot);
-          float s = sin(rot);
-          vec2 localPos = position.xy;
-          vec2 rotatedOffset = vec2(
-            localPos.x * c - localPos.y * s,
-            localPos.x * s + localPos.y * c
-          );
-
-          // Dynamic velocity elongation along velocity vector for tire spray
-          float speed = length(aInstanceVel);
-          vec3 velDir = speed > 0.1 ? aInstanceVel / speed : vec3(0.0);
-          float stretch = clamp(speed * 0.04, 0.0, 0.40) * (1.0 - progress);
-
-          vec3 worldPos = aInstancePos
-            + (camRight * rotatedOffset.x + camUp * rotatedOffset.y) * size
-            - velDir * (rotatedOffset.y * stretch * size);
-
-          vWorldPos = worldPos;
-
-          // Soft near-camera fade: prevents full-screen overdraw when camera enters smoke plume in corners
-          float camDist = length(cameraPosition - worldPos);
-          vNearFade = smoothstep(0.8, 2.5, camDist);
-
-          // Transform sun direction to camera space once per vertex
-          vSunDirCam = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
-
-          vColor = vec4(aInstanceColor.rgb, opacity);
-
-          gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform sampler2D uTexture;
-        uniform vec3 uSunDir;
-        uniform float uTime;
-        uniform float uFloor;
-
-        varying vec2 vUv;
-        varying vec4 vColor;
-        varying vec3 vWorldPos;
-        varying float vProgress;
-        varying vec3 vSunDirCam;
-        varying float vNearFade;
-
-        void main() {
-          // 1. Hardware texture sample of pre-baked multi-lobe billow
-          vec4 tex = texture2D(uTexture, vUv);
-
-          // 2. High-speed polynomial erosion
-          float erosionThreshold = vProgress * 0.58;
-          float alphaErosion = smoothstep(erosionThreshold, erosionThreshold + 0.35, tex.r);
-
-          // 3. Camera-space analytical curvature normal (zero world-space cross products)
-          vec2 nUv = (vUv - 0.5) * 2.0;
-          float rSq = dot(nUv, nUv);
-          float nz = sqrt(max(0.0, 1.0 - rSq * 0.82));
-          vec3 camNormal = normalize(vec3(nUv * 0.72, nz));
-
-          // 4. Half-Lambert diffuse scattering in camera space
-          float NdotL = dot(camNormal, vSunDirCam);
-          float directLight = clamp(NdotL * 0.58 + 0.42, 0.22, 1.25);
-
-          // 5. Forward Scattering (radiant silver backlighting when facing sun)
-          float forwardScatter = pow(clamp(-vSunDirCam.z, 0.0, 1.0), 3.5) * 0.50;
-
-          // 6. Ambient Hemispheric Skylight & Asphalt Ground Absorption
-          float skyGround = clamp(camNormal.y * 0.5 + 0.5, 0.0, 1.0);
-          vec3 skyLight = vec3(0.78, 0.82, 0.92);
-          vec3 asphaltAbsorption = vec3(0.20, 0.21, 0.24);
-          vec3 ambientEnv = mix(asphaltAbsorption, skyLight, skyGround);
-
-          // 7. Volumetric Optical Depth (Beer-Lambert attenuation)
-          float coreDensity = pow(nz, 1.35);
-          vec3 sunShading = vec3(1.15, 1.10, 1.04) * directLight;
-          vec3 litColor = vColor.rgb * (ambientEnv * 0.50 + sunShading) + vec3(1.0, 0.98, 0.94) * forwardScatter;
-
-          // 8. Ground Soft Contact Fade
-          float groundFade = clamp((vWorldPos.y - uFloor - 0.010) / 0.16, 0.0, 1.0);
-
-          // 9. Combined Final Alpha with near-camera soft clipping
-          float finalAlpha = tex.a * vColor.a * vNearFade * (0.38 + 0.62 * coreDensity) * alphaErosion * groundFade;
-          if (finalAlpha <= 0.008) discard;
-
-          gl_FragColor = vec4(litColor, finalAlpha);
-        }
-      `,
+      vertexShader: smokeVertex,
+      fragmentShader: smokeFragment,
+      forceSinglePass: true,
       transparent: true,
       depthWrite: false,
       blending: THREE.NormalBlending,
       side: THREE.DoubleSide,
     });
 
+    this.smokeInstGeo.instanceCount = 0;
     this.smokeMesh = new THREE.Mesh(this.smokeInstGeo, this.smokeMaterial);
     this.smokeMesh.frustumCulled = false;
     this.group.add(this.smokeMesh);
@@ -957,7 +724,7 @@ export class ParticleSystem {
       const spread = 0.25;
       spark.position.set(
         contactPos.x + (Math.random() - 0.5) * 0.14,
-        (isFloorContact ? Math.max(this.floorAt(contactPos) + 0.025, contactPos.y) : contactPos.y) + Math.random() * 0.18,
+        isFloorContact ? this.floorAt(contactPos) + 0.024 : contactPos.y + Math.random() * 0.12,
         contactPos.z + (Math.random() - 0.5) * 0.14
       );
       if (isFloorContact) {
@@ -1006,10 +773,10 @@ export class ParticleSystem {
     const carSpeed = carVelocity.length();
     if (carSpeed < 12.0) return;
 
-    // Framerate-independent accumulation
-    this.sparkSpawnAccumulator += intensity * 190.0 * Math.max(0.001, Math.min(0.05, dt));
-    const count = Math.min(14, Math.floor(this.sparkSpawnAccumulator));
-    this.sparkSpawnAccumulator -= count;
+    const span = Math.min(0.06, Math.max(0, dt));
+    this.plankAccumulator += intensity * (460 + 5.3 * carSpeed) * span;
+    const count = Math.floor(this.plankAccumulator);
+    this.plankAccumulator -= count;
 
     for (let i = 0; i < count; i++) {
       let spark: Spark;
@@ -1021,31 +788,24 @@ export class ParticleSystem {
         spark = this.popOldest(this.sparks)!;
       }
 
-      // Fan-out angle in the aerodynamic ground-effect wake
-      const fanAngle = (Math.random() - 0.5) * 0.32;
-      const cosA = Math.cos(fanAngle);
-      const sinA = Math.sin(fanAngle);
-      const sprayDirX = rearDir.x * cosA - rearDir.z * sinA;
-      const sprayDirZ = rearDir.x * sinA + rearDir.z * cosA;
-
-      const ejectSpeed = carSpeed * (0.82 + Math.random() * 0.42) + 5.5;
-
-      // Spawn precisely at the titanium skid block keel plane
-      spark.position.set(
-        floorPos.x + (Math.random() - 0.5) * 0.22,
-        Math.max(this.floorAt(floorPos) + 0.008, floorPos.y + (Math.random() - 0.5) * 0.02),
-        floorPos.z + (Math.random() - 0.5) * 0.22
-      );
-
-      // Low trajectory skimming the asphalt, then sucked up into the rear diffuser updraft
+      // Interpolate across the distance travelled during this video frame.
+      // Fresh particles still follow the car, then quickly lose momentum.
+      const age = (i + Math.random()) * span / count;
+      const lateral = (Math.random() < 0.5 ? -1 : 1) * (0.13 + Math.random() * 0.085);
+      const scatter = (Math.random() - 0.5) * (3 + carSpeed * 0.159);
+      const carry = 0.24 + 0.58 * Math.random();
+      const lift = 0.48 + Math.random() ** 2 * 5.42;
       spark.velocity.set(
-        sprayDirX * ejectSpeed + (Math.random() - 0.5) * 1.6,
-        Math.random() * 1.9 + 0.35,
-        sprayDirZ * ejectSpeed + (Math.random() - 0.5) * 1.6
+        carVelocity.x * carry + rearDir.z * scatter, lift,
+        carVelocity.z * carry - rearDir.x * scatter
       );
-
-      spark.life = 0;
-      spark.maxLife = 0.26 + Math.random() * 0.30;
+      spark.position.set(
+        floorPos.x + lateral * rearDir.z + (spark.velocity.x - carVelocity.x) * age, 0,
+        floorPos.z - lateral * rearDir.x + (spark.velocity.z - carVelocity.z) * age
+      );
+      spark.position.y = this.floorAt(spark.position) + 0.015 + age * lift;
+      spark.life = age;
+      spark.maxLife = 0.12 + Math.random() ** 1.42 * 0.43;
       this.sparks.push(spark);
     }
 
@@ -1096,7 +856,7 @@ export class ParticleSystem {
 
       spark.position.set(
         contactPos.x + (Math.random() - 0.5) * 0.12,
-        Math.max(this.floorAt(contactPos) + 0.025, contactPos.y) + Math.random() * 0.04,
+        this.floorAt(contactPos) + 0.016 + Math.random() * 0.018,
         contactPos.z + (Math.random() - 0.5) * 0.12
       );
       spark.velocity.set(
@@ -1144,20 +904,19 @@ export class ParticleSystem {
         spark = this.popOldest(this.sparks)!;
       }
 
-      const spread = 0.85;
-      const speed = 12.0 + Math.random() * 18.0;
+      // Glancing fragments form a fan along the surface, with a handful
+      // of heavier chips reaching above the cockpit.
+      const angle = Math.atan2(normal.z, normal.x) +
+        (Math.random() - 0.5) * (normal.y > 0.7 ? 2 * Math.PI : 2.6);
+      const speed = 3.2 + Math.random() ** 1.3 * 15;
       spark.position.set(
-        pos.x + (Math.random() - 0.5) * 0.25,
-        pos.y + Math.random() * 0.2,
-        pos.z + (Math.random() - 0.5) * 0.25
+        pos.x + (Math.random() - 0.5) * 0.18,
+        pos.y + Math.random() * 0.12,
+        pos.z + (Math.random() - 0.5) * 0.18
       );
-      const nx = normal.x * 2.2 + (Math.random() - 0.5) * spread;
-      const ny = Math.random() * 3.8 + 1.0;
-      const nz = normal.z * 2.2 + (Math.random() - 0.5) * spread;
-      const len = Math.hypot(nx, ny, nz) || 1.0;
-      spark.velocity.set((nx / len) * speed, (ny / len) * speed, (nz / len) * speed);
+      spark.velocity.set(Math.cos(angle) * speed, 0.6 + Math.random() ** 2 * 6.9, Math.sin(angle) * speed);
       spark.life = 0;
-      spark.maxLife = 0.35 + Math.random() * 0.55;
+      spark.maxLife = 0.18 + Math.random() * 0.45;
       this.sparks.push(spark);
     }
 
@@ -1618,7 +1377,7 @@ export class ParticleSystem {
 
       puff.position.set(
         pos.x + (Math.random() - 0.5) * 0.5,
-        0.1,
+        this.floorAt(pos) + 0.1,
         pos.z + (Math.random() - 0.5) * 0.5
       );
       puff.velocity.set(
@@ -1655,7 +1414,7 @@ export class ParticleSystem {
     slipRatio: number = 0.5,
     tireVelocity?: THREE.Vector3
   ): void {
-    const opacityFactor = Math.min(0.96, 0.55 + slipRatio * 0.42);
+    const opacityFactor = Math.min(0.81, 0.12 + slipRatio * 0.70);
 
     for (let i = 0; i < count; i++) {
       let puff: SmokePuff;
@@ -1684,49 +1443,29 @@ export class ParticleSystem {
         puff = this.popOldest(this.smokePuffs)!;
       }
 
-      // Tire tangential velocity + turbulent scatter
-      const vx = tireVelocity
-        ? tireVelocity.x * (0.35 + Math.random() * 0.35) + (Math.random() - 0.5) * 1.4
-        : (Math.random() - 0.5) * 1.4;
-      const vz = tireVelocity
-        ? tireVelocity.z * (0.35 + Math.random() * 0.35) + (Math.random() - 0.5) * 1.4
-        : (Math.random() - 0.5) * 1.4;
-      const vy = 0.35 + Math.random() * 0.85 + slipRatio * 0.6;
-
-      const isBasePlume = i === 0 && Math.random() < 0.65;
-
+      const dense = Math.random() < 0.53;
+      const carry = 0.15 + Math.random() * 0.24;
+      const heat = Math.min(1, Math.max(0, slipRatio));
       puff.position.set(
-        pos.x + (Math.random() - 0.5) * 0.32,
-        0.04 + Math.random() * 0.06,
-        pos.z + (Math.random() - 0.5) * 0.32
+        pos.x + (Math.random() - 0.5) * 0.18,
+        this.floorAt(pos) + 0.09 + Math.random() * 0.07,
+        pos.z + (Math.random() - 0.5) * 0.18
       );
-      puff.velocity.set(vx, vy, vz);
-
-      if (isBasePlume) {
-        // Concentrated hot high-density vapor at contact patch
-        puff.size = 0.32 + Math.random() * 0.18;
-        puff.maxSize = 1.8 + Math.random() * 0.6 + slipRatio * 0.5;
-        puff.growthExponent = 0.38; // rapid early thermal expansion
-        puff.maxLife = 0.65 + Math.random() * 0.35;
-        puff.maxOpacity = Math.min(0.85, opacityFactor * 1.05);
-        puff.buoyancy = 0.50 + Math.random() * 0.3;
-        puff.drag = 2.0;
-        puff.colorR = 0.96;
-        puff.colorG = 0.96;
-        puff.colorB = 0.98;
-      } else {
-        // Dispersed volumetric swirling cloud
-        puff.size = 0.45 + Math.random() * 0.25;
-        puff.maxSize = 2.4 + Math.random() * 0.7 + slipRatio * 0.6;
-        puff.growthExponent = 0.48;
-        puff.maxLife = 0.90 + Math.random() * 0.40;
-        puff.maxOpacity = opacityFactor * 0.75;
-        puff.buoyancy = 0.28 + Math.random() * 0.25;
-        puff.drag = 1.2;
-        puff.colorR = 0.93;
-        puff.colorG = 0.93;
-        puff.colorB = 0.95;
-      }
+      puff.velocity.set(
+        (tireVelocity?.x ?? 0) * carry + (Math.random() - 0.5) * 1.8,
+        0.31 + Math.random() * 0.52 + heat * 0.54,
+        (tireVelocity?.z ?? 0) * carry + (Math.random() - 0.5) * 1.8
+      );
+      puff.size = (dense ? 0.36 : 0.52) + Math.random() * 0.17;
+      puff.maxSize = (dense ? 2.07 : 3.1) + Math.random() * 0.81 + heat;
+      puff.growthExponent = dense ? 0.61 : 0.53;
+      puff.maxLife = (dense ? 0.65 : 1.13) + 0.49 * Math.random() + 0.21 * heat;
+      puff.maxOpacity = opacityFactor * (dense ? 0.98 : 0.65);
+      puff.buoyancy = 0.44 + Math.random() * 0.45;
+      puff.drag = 2.4 + Math.random() * 1.2;
+      puff.colorR = 0.93;
+      puff.colorG = 0.95;
+      puff.colorB = 0.99;
 
       puff.rotation = Math.random() * Math.PI * 2;
       puff.rotationSpeed = (Math.random() - 0.5) * 2.6;
@@ -1746,41 +1485,35 @@ export class ParticleSystem {
     slipRatio: number,
     tireVelocity?: THREE.Vector3,
     _carSpeedKmh: number = 0,
-    isBurnout: boolean = false
+    isBurnout: boolean = false,
+    dt = 1 / 60
   ): void {
     if (slipRatio < 0.18 && !isBurnout) {
-      this.lastTireSmokeActive[wheelIdx] = false;
+      this.breakTireSmokeTrail(wheelIdx);
       return;
     }
-
-    if (!this.lastTireSmokeActive[wheelIdx]) {
-      this.lastTireSmokePositions[wheelIdx].copy(currentPos);
+    const last = this.lastTireSmokePositions[wheelIdx];
+    const distance = last.distanceTo(currentPos);
+    const strength = isBurnout ? Math.max(0.85, slipRatio) : slipRatio;
+    if (!this.lastTireSmokeActive[wheelIdx] || distance > 12) {
+      last.copy(currentPos);
       this.lastTireSmokeActive[wheelIdx] = true;
-      this.emitTireSmoke(currentPos, 1, slipRatio, tireVelocity);
+      this.tireSmokeBudget[wheelIdx] = 0;
+      this.emitTireSmoke(currentPos, 1, strength, tireVelocity);
       return;
     }
-
-    const lastPos = this.lastTireSmokePositions[wheelIdx];
-    const dist = currentPos.distanceTo(lastPos);
-
-    if (dist < 0.28) {
-      if (isBurnout || slipRatio > 0.55) {
-        this.emitTireSmoke(currentPos, 1, slipRatio, tireVelocity);
-      }
-      return;
+    // Combine a stationary burnout rate with a distance clock. Carry the
+    // fractional step over, so changing frame rate never changes density.
+    const delta = Math.min(0.08, dt);
+    const units = Math.min(65 * delta, distance / 0.62 + delta * (isBurnout ? 26 : 9));
+    const previous = this.tireSmokeBudget[wheelIdx];
+    const steps = Math.floor(previous + units);
+    this.tireSmokeBudget[wheelIdx] = previous + units - steps;
+    for (let i = 1; i <= steps; i++) {
+      this._scratchVec1.lerpVectors(last, currentPos, (i - previous) / units);
+      this.emitTireSmoke(this._scratchVec1, 1, strength, tireVelocity);
     }
-
-    // Sub-frame interpolation steps (every ~0.55 meters of tire displacement to prevent overdraw burst while maintaining continuous visual ribbon)
-    const stepDist = 0.55;
-    const steps = Math.min(2, Math.max(1, Math.floor(dist / stepDist)));
-
-    for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      this._scratchVec1.lerpVectors(lastPos, currentPos, t);
-      this.emitTireSmoke(this._scratchVec1, 1, slipRatio, tireVelocity);
-    }
-
-    this.lastTireSmokePositions[wheelIdx].copy(currentPos);
+    last.copy(currentPos);
   }
 
   public breakTireSmokeTrail(wheelIdx?: number): void {
@@ -1994,9 +1727,18 @@ export class ParticleSystem {
   }
 
   /**
-   * Emit progressive engine damage smoke from the hood
+   * Emit smoke from the damaged power unit with a time-based density budget
    */
-  public emitEngineDamageSmoke(pos: THREE.Vector3, engineHealth: number): void {
+  public emitEngineDamageSmoke(pos: THREE.Vector3, engineHealth: number, carVel?: THREE.Vector3, dt = 1 / 60): void {
+    const severity = THREE.MathUtils.clamp((45 - engineHealth) / 45, 0, 1);
+    this.engineSmokeBudget += Math.min(dt, 0.08) * (12 + severity * 26);
+    while (this.engineSmokeBudget >= 1) {
+      this.engineSmokeBudget--;
+      this.enginePuff(pos, engineHealth, carVel);
+    }
+  }
+
+  private enginePuff(pos: THREE.Vector3, engineHealth: number, carVel?: THREE.Vector3): void {
     const isSevere = engineHealth < 35;
     const isCritical = engineHealth < 20;
 
@@ -2042,20 +1784,19 @@ export class ParticleSystem {
 
     puff.position.set(
       pos.x + (Math.random() - 0.5) * 0.4,
-      0.25,
+      pos.y,
       pos.z + (Math.random() - 0.5) * 0.4
     );
     puff.velocity.set(
-      (Math.random() - 0.5) * 0.6,
+      (carVel?.x ?? 0) * 0.32 + (Math.random() - 0.5) * 0.6,
       1.8 + Math.random() * 1.4,
-      (Math.random() - 0.5) * 0.6
+      (carVel?.z ?? 0) * 0.32 + (Math.random() - 0.5) * 0.6
     );
     puff.size = 0.65;
-    puff.maxSize = isSevere ? 4.2 : 3.0;
+    puff.maxSize = (isSevere ? 3.45 : 2.36) + Math.random() * 0.82;
     puff.rotation = Math.random() * Math.PI * 2;
     puff.rotationSpeed = (Math.random() - 0.5) * 2.2;
-    puff.opacity = isSevere ? 0.94 : 0.65;
-    puff.maxOpacity = isSevere ? 0.94 : 0.65;
+    puff.opacity = puff.maxOpacity = isCritical ? 0.85 : isSevere ? 0.65 : 0.44;
     puff.life = 0;
     puff.maxLife = 1.4 + Math.random() * 0.8;
     puff.colorR = r;
@@ -2079,7 +1820,7 @@ export class ParticleSystem {
 
       spark.position.set(
         pos.x + (Math.random() - 0.5) * 0.3,
-        0.3,
+        pos.y,
         pos.z + (Math.random() - 0.5) * 0.3
       );
       spark.velocity.set(
@@ -2529,7 +2270,7 @@ export class ParticleSystem {
           const wakeFactor = Math.exp(-(localZ * localZ) / 10.0);
           
           // Inward Venturi suction towards vehicle centerline
-          const suction = -Math.sign(localX) * carSpeed * 2.4 * wakeFactor * dt;
+          const suction = -Math.sign(localX) * carSpeed * 0.22 * wakeFactor * dt;
           s.velocity.x += carRightX * suction;
           s.velocity.z += carRightZ * suction;
 
@@ -2543,19 +2284,21 @@ export class ParticleSystem {
         }
       }
 
-      // Ballistic gravity & air drag
-      s.velocity.y -= 14.5 * dt;
-      s.velocity.x *= Math.max(0, 1.0 - 0.35 * dt);
-      s.velocity.z *= Math.max(0, 1.0 - 0.35 * dt);
+      // Fast, fine particles decelerate faster than the heavy fragments.
+      const drag = Math.exp(-dt * (0.67 + 0.49 / s.maxLife + 0.029 * s.velocity.length()));
+      s.velocity.multiplyScalar(drag);
+      s.velocity.y -= 9.81 * dt;
       s.position.addScaledVector(s.velocity, dt);
 
-      // Bounce on tarmac with realistic friction and restitution
-      const floorY = this.floorAt(s.position) + 0.03;
+      const floorY = this.floorAt(s.position) + 0.014;
       if (s.position.y < floorY) {
         s.position.y = floorY;
-        s.velocity.y *= -0.42;
-        s.velocity.x *= 0.74;
-        s.velocity.z *= 0.74;
+        const rebound = Math.max(0, -s.velocity.y);
+        s.velocity.y = rebound * (0.26 + 0.29 * Math.random());
+        const friction = rebound < 0.3 ? Math.exp(-dt * 13) : 0.68;
+        s.velocity.x *= friction;
+        s.velocity.z *= friction;
+        s.life += Math.min(0.024, rebound * 0.009);
 
         // Ground contact scorch probability
         if (Math.random() < 0.08 && Math.abs(s.velocity.y) > 0.8) {
@@ -2564,38 +2307,25 @@ export class ParticleSystem {
       }
     }
 
-    // Upload Instanced Spark Attributes to GPU (Only if there are active sparks or previous ones to clear)
-    const activeSparks = this.sparks.length;
-    if (activeSparks > 0 || this.prevActiveSparks > 0) {
-      const updateLimit = Math.max(activeSparks, this.prevActiveSparks);
+    // Limit both buffer uploads and draw counts to live particles.
+    const activeSparks = this.sparkInstGeo.instanceCount = this.sparks.length;
+    if (activeSparks > 0) {
+      const updateLimit = activeSparks;
       for (let i = 0; i < updateLimit; i++) {
         const pIdx = i * 3;
         const lIdx = i * 2;
 
-        if (i < activeSparks) {
-          const s = this.sparks[i];
-          this.sparkInstPos[pIdx] = s.position.x;
-          this.sparkInstPos[pIdx + 1] = s.position.y;
-          this.sparkInstPos[pIdx + 2] = s.position.z;
+        const s = this.sparks[i];
+        this.sparkInstPos[pIdx] = s.position.x;
+        this.sparkInstPos[pIdx + 1] = s.position.y;
+        this.sparkInstPos[pIdx + 2] = s.position.z;
 
-          this.sparkInstVel[pIdx] = s.velocity.x;
-          this.sparkInstVel[pIdx + 1] = s.velocity.y;
-          this.sparkInstVel[pIdx + 2] = s.velocity.z;
+        this.sparkInstVel[pIdx] = s.velocity.x - (carVelocity?.x ?? 0);
+        this.sparkInstVel[pIdx + 1] = s.velocity.y - (carVelocity?.y ?? 0);
+        this.sparkInstVel[pIdx + 2] = s.velocity.z - (carVelocity?.z ?? 0);
 
-          this.sparkInstLife[lIdx] = s.life;
-          this.sparkInstLife[lIdx + 1] = s.maxLife;
-        } else {
-          this.sparkInstPos[pIdx] = 0;
-          this.sparkInstPos[pIdx + 1] = -99999;
-          this.sparkInstPos[pIdx + 2] = 0;
-
-          this.sparkInstVel[pIdx] = 0;
-          this.sparkInstVel[pIdx + 1] = 0;
-          this.sparkInstVel[pIdx + 2] = 0;
-
-          this.sparkInstLife[lIdx] = 1.0;
-          this.sparkInstLife[lIdx + 1] = 0.0;
-        }
+        this.sparkInstLife[lIdx] = s.life;
+        this.sparkInstLife[lIdx + 1] = s.maxLife;
       }
       const posAttr = this.sparkInstGeo.getAttribute('aInstancePos') as THREE.InstancedBufferAttribute;
       const velAttr = this.sparkInstGeo.getAttribute('aInstanceVel') as THREE.InstancedBufferAttribute;
@@ -2613,7 +2343,6 @@ export class ParticleSystem {
       lifeAttr.addUpdateRange(0, updateLimit * 2);
       lifeAttr.needsUpdate = true;
     }
-    this.prevActiveSparks = activeSparks;
 
     // --- 2. Update 3D Carbon Fiber Shards (Splinters, Cambered Flakes, Filaments + Ground-Flat Settling) ---
     for (let i = this.debrisList.length - 1; i >= 0; i--) {
@@ -2795,10 +2524,10 @@ export class ParticleSystem {
     }
 
     if (this.groundGlowIntensity > 0.01) {
-      this.groundGlowIntensity = Math.max(0, this.groundGlowIntensity - dt * 2.8);
+      this.groundGlowIntensity = Math.max(0, this.groundGlowIntensity - dt * 6.2);
       this.groundGlowMesh.visible = true;
       this.groundGlowMesh.position.set(this.groundGlowPos.x, this.floorAt(this.groundGlowPos) + 0.012, this.groundGlowPos.z);
-      this.groundGlowMaterial.opacity = Math.min(0.85, this.groundGlowIntensity * 0.85);
+      this.groundGlowMaterial.opacity = this.groundGlowIntensity * 0.31;
     } else {
       this.groundGlowMesh.visible = false;
     }
@@ -2865,101 +2594,79 @@ export class ParticleSystem {
 
         if (localZ > -6.0 && localZ < 1.0 && Math.abs(localX) < 3.0) {
           const wakeFactor = Math.exp(-(localZ * localZ) / 12.0);
-          p.velocity.x += -Math.sign(localX) * carSpeed * 0.8 * wakeFactor * dt;
-          p.velocity.z += -Math.sign(localX) * carSpeed * 0.8 * wakeFactor * dt;
-          p.velocity.x += carForward!.x * carSpeed * 0.18 * wakeFactor * dt;
-          p.velocity.z += carForward!.z * carSpeed * 0.18 * wakeFactor * dt;
-          p.velocity.y += carSpeed * 0.08 * wakeFactor * dt;
+          const swirl = localX * 0.34 + Math.sin(p.rotation + localZ * 0.8) * 0.26;
+          const across = swirl * carSpeed * wakeFactor * dt;
+          p.velocity.x += carRightX * across + carForward!.x * carSpeed * 0.23 * wakeFactor * dt;
+          p.velocity.z += carRightZ * across + carForward!.z * carSpeed * 0.23 * wakeFactor * dt;
+          p.velocity.y += carSpeed * 0.16 * wakeFactor * dt;
         }
       }
 
-      // Air resistance and thermal buoyancy
-      const dragFactor = Math.max(0, 1.0 - (p.drag || 1.3) * dt);
-      p.velocity.x *= dragFactor;
-      p.velocity.z *= dragFactor;
-      p.velocity.y += (p.buoyancy || 0.35) * dt;
+      const drag = 1 - Math.exp(-(p.drag || 1.3) * dt);
+      const eddy = this.smokeTime * 1.92 + p.rotation + p.position.x * 0.16 + p.position.z * 0.11;
+      p.velocity.x += (0.84 + Math.cos(eddy) * 0.46 - p.velocity.x) * drag;
+      p.velocity.z += (0.26 + Math.sin(eddy) * 0.52 - p.velocity.z) * drag;
+      p.velocity.y += (p.buoyancy - p.velocity.y * 0.93 + 0.3 * Math.sin(eddy)) * dt;
       p.position.addScaledVector(p.velocity, dt);
 
-      // Floor boundary with gentle deceleration
-      const floorY = this.floorAt(p.position) + 0.02;
-      if (p.position.y < floorY) {
-        p.position.y = floorY;
+      // Store each plume's own ground elevation for the fragment shader.
+      p.ground = this.floorAt(p.position);
+      if (p.position.y < p.ground + 0.06) {
+        p.position.y = p.ground + 0.06;
         p.velocity.y = Math.max(0, p.velocity.y * 0.5);
       }
-
-      p.rotation += p.rotationSpeed * dt;
+      p.rotation += p.rotationSpeed * dt * (0.77 - 0.52 * p.life / p.maxLife);
     }
 
-    const activeSmoke = this.smokePuffs.length;
+    const activeSmoke = this.smokeInstGeo.instanceCount = this.smokePuffs.length;
     this.smokeTime += dt;
     if (this.smokeMaterial && this.smokeMaterial.uniforms.uTime) {
       this.smokeMaterial.uniforms.uTime.value = this.smokeTime;
-      this.smokeMaterial.uniforms.uFloor.value = carPos ? this.floorAt(carPos) : 0;
     }
-    if (activeSmoke > 0 || this.prevActiveSmoke > 0) {
-      const updateLimit = Math.max(activeSmoke, this.prevActiveSmoke);
+    if (activeSmoke > 0) {
+      const updateLimit = activeSmoke;
       for (let i = 0; i < updateLimit; i++) {
         const pIdx = i * 3;
         const paramIdx = i * 4;
         const colIdx = i * 4;
         const vIdx = i * 3;
 
-        if (i < activeSmoke) {
-          const p = this.smokePuffs[i];
-          this.smokeInstPos[pIdx] = p.position.x;
-          this.smokeInstPos[pIdx + 1] = p.position.y;
-          this.smokeInstPos[pIdx + 2] = p.position.z;
+        const p = this.smokePuffs[i];
+        this.smokeInstPos[pIdx] = p.position.x;
+        this.smokeInstPos[pIdx + 1] = p.position.y;
+        this.smokeInstPos[pIdx + 2] = p.position.z;
 
-          const progress = p.life / p.maxLife;
+        const progress = p.life / p.maxLife;
 
-          // Non-linear volumetric expansion: fast thermal pop, steady billow
-          const growth = Math.pow(progress, p.growthExponent || 0.45);
-          const currentSize = p.size + (p.maxSize - p.size) * growth;
+        // Non-linear volumetric expansion: fast thermal pop, steady billow
+        const growth = Math.pow(progress, p.growthExponent || 0.45);
+        const currentSize = p.size + (p.maxSize - p.size) * growth;
 
-          // Smooth attack / sustain / cubic fade-out
-          let opacityEnvelope: number;
-          if (progress < 0.10) {
-            opacityEnvelope = (progress / 0.10);
-          } else if (progress < 0.45) {
-            opacityEnvelope = 1.0;
-          } else {
-            const decayT = (progress - 0.45) / 0.55;
-            opacityEnvelope = Math.pow(1.0 - decayT, 1.6);
-          }
-          const currentOpacity = p.maxOpacity * opacityEnvelope;
-
-          this.smokeInstParams[paramIdx] = currentSize;
-          this.smokeInstParams[paramIdx + 1] = p.rotation;
-          this.smokeInstParams[paramIdx + 2] = currentOpacity;
-          this.smokeInstParams[paramIdx + 3] = progress;
-
-          this.smokeInstColor[colIdx] = p.colorR;
-          this.smokeInstColor[colIdx + 1] = p.colorG;
-          this.smokeInstColor[colIdx + 2] = p.colorB;
-          this.smokeInstColor[colIdx + 3] = 1.0;
-
-          this.smokeInstVel[vIdx] = p.velocity.x;
-          this.smokeInstVel[vIdx + 1] = p.velocity.y;
-          this.smokeInstVel[vIdx + 2] = p.velocity.z;
+        // Smooth attack / sustain / cubic fade-out
+        let opacityEnvelope: number;
+        if (progress < 0.042) {
+          opacityEnvelope = (progress / 0.042);
+        } else if (progress < 0.45) {
+          opacityEnvelope = 1.0;
         } else {
-          this.smokeInstPos[pIdx] = 0;
-          this.smokeInstPos[pIdx + 1] = -99999;
-          this.smokeInstPos[pIdx + 2] = 0;
-
-          this.smokeInstParams[paramIdx] = 0;
-          this.smokeInstParams[paramIdx + 1] = 0;
-          this.smokeInstParams[paramIdx + 2] = 0.0;
-          this.smokeInstParams[paramIdx + 3] = 1.0;
-
-          this.smokeInstColor[colIdx] = 1;
-          this.smokeInstColor[colIdx + 1] = 1;
-          this.smokeInstColor[colIdx + 2] = 1;
-          this.smokeInstColor[colIdx + 3] = 0;
-
-          this.smokeInstVel[vIdx] = 0;
-          this.smokeInstVel[vIdx + 1] = 0;
-          this.smokeInstVel[vIdx + 2] = 0;
+          const decayT = (progress - 0.45) / 0.55;
+          opacityEnvelope = Math.pow(1.0 - decayT, 1.6);
         }
+        const currentOpacity = p.maxOpacity * opacityEnvelope;
+
+        this.smokeInstParams[paramIdx] = currentSize;
+        this.smokeInstParams[paramIdx + 1] = p.rotation;
+        this.smokeInstParams[paramIdx + 2] = currentOpacity;
+        this.smokeInstParams[paramIdx + 3] = progress;
+
+        this.smokeInstColor[colIdx] = p.colorR;
+        this.smokeInstColor[colIdx + 1] = p.colorG;
+        this.smokeInstColor[colIdx + 2] = p.colorB;
+        this.smokeInstColor[colIdx + 3] = p.ground ?? 0;
+
+        this.smokeInstVel[vIdx] = p.velocity.x;
+        this.smokeInstVel[vIdx + 1] = p.velocity.y;
+        this.smokeInstVel[vIdx + 2] = p.velocity.z;
       }
 
       const posAttr = this.smokeInstGeo.getAttribute('aInstancePos') as THREE.InstancedBufferAttribute;
@@ -2983,7 +2690,6 @@ export class ParticleSystem {
       velAttr.addUpdateRange(0, updateLimit * 3);
       velAttr.needsUpdate = true;
     }
-    this.prevActiveSmoke = activeSmoke;
   }
 
   /**

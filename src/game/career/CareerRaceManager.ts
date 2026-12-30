@@ -286,7 +286,8 @@ export class CareerRaceManager {
         playerPhysics.yaw,
         rival.physics.rpm,
         rival.physics.gear,
-        rival.physics.speed
+        rival.physics.speed,
+        dt
       );
     }
 

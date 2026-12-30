@@ -298,7 +298,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
           </div>
 
 
-          {/* Section: Arquitectura Acústica Híbrida - Rugido Americano + V12 F1 */}
+          {/* Section: V12 atmosférico */}
           <div className="bg-neutral-950/80 border border-teal-500/30 rounded-xl p-3.5 space-y-3 shadow-lg">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2.5">
               <div className="flex items-center gap-2">
@@ -308,14 +308,14 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <h4 className="text-xs font-black text-white uppercase tracking-wider">
-                      Acústica Profesional: Motor Grave PCM + Transmisión F1
+                      Motor V12 atmosférico
                     </h4>
                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300 font-bold border border-teal-500/30">
-                      Muestras Dinámicas
+                      Síntesis en tiempo real
                     </span>
                   </div>
                   <p className="text-[10px] text-neutral-400">
-                    Muestras PCM de combustión real multicanal + Silbido de engranajes rectos F1 (100% libre de interferencias eléctricas)
+                    Ajusta el motor, los dos colectores de escape, la admisión y la caja de cambios.
                   </p>
                 </div>
               </div>
@@ -325,7 +325,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                 <button
                   onClick={() => onSetAudioSoloLayer?.('all')}
                   className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all active:scale-95 cursor-pointer ${
-                    soloLayer === 'all'
+                    soloLayer === 'all' && audioLayers.base && audioLayers.intake && audioLayers.v12 && audioLayers.whistle
                       ? 'bg-teal-500 text-black shadow-md shadow-teal-500/30 font-black'
                       : 'bg-neutral-800 text-neutral-300 hover:bg-neutral-700 border border-white/5'
                   }`}
@@ -349,7 +349,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
 
             {/* Layer Cards Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {/* Layer 1: Base PCM - Rugido Americano */}
+              {/* Layer 1: Motor */}
               <div className={`p-2.5 rounded-lg border transition-all flex items-center justify-between ${
                 audioLayers.base
                   ? soloLayer === 'base'
@@ -360,9 +360,9 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                 <div>
                   <div className="font-bold flex items-center gap-1.5 text-[11px]">
                     <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" />
-                    1. Rugido Americano (Cross-Plane V8 PCM)
+                    1. Bloque V12
                   </div>
-                  <div className="text-[9px] text-neutral-400">Pegada y retumbe grave profundo (muestras PCM dinámicas)</div>
+                  <div className="text-[9px] text-neutral-400">Vibración del cigüeñal y resonancia del bloque</div>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -386,7 +386,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                 </div>
               </div>
 
-              {/* Layer 2: Aullido V12 F1 PCM */}
+              {/* Layer 2: Escape */}
               <div className={`p-2.5 rounded-lg border transition-all flex items-center justify-between ${
                 audioLayers.v12
                   ? soloLayer === 'v12'
@@ -397,7 +397,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                 <div>
                   <div className="font-bold flex items-center gap-1.5 text-[11px]">
                     <span className="w-2 h-2 rounded-full bg-cyan-400 inline-block" />
-                    2. Aullido V12 F1 (Escape Competición PCM)
+                    2. Escape de competición
                   </div>
                   <div className="text-[9px] text-neutral-400">Aullido agudo de colector y resonancia en altas</div>
                 </div>
@@ -434,9 +434,9 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                 <div>
                   <div className="font-bold flex items-center gap-1.5 text-[11px]">
                     <span className="w-2 h-2 rounded-full bg-indigo-400 inline-block" />
-                    3. Transmisión F1 (Dientes Rectos)
+                    3. Transmisión
                   </div>
-                  <div className="text-[9px] text-neutral-400">Silbido de engranajes rectos dog-box (aislado y sedoso)</div>
+                  <div className="text-[9px] text-neutral-400">Silbido de los engranajes de dientes rectos</div>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -471,7 +471,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                 <div>
                   <div className="font-bold flex items-center gap-1.5 text-[11px]">
                     <span className="w-2 h-2 rounded-full bg-rose-400 inline-block" />
-                    4. Admisión Airbox (Garganta Dinámica)
+                    4. Admisión
                   </div>
                   <div className="text-[9px] text-neutral-400">Gruñido de aspiración al pisar el acelerador</div>
                 </div>
@@ -508,7 +508,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                     : 'bg-neutral-900/40 border-white/5 text-neutral-400 line-through'
                 }`}
               >
-                <span>Filtro Motor (620-4200Hz)</span>
+                <span>Filtro dinámico de escape</span>
                 <span className={`px-1.5 py-0.2 rounded text-[8px] font-black ${
                   audioLayers.engineFilter ? 'bg-teal-500/20 text-teal-300' : 'bg-neutral-800 text-neutral-400'
                 }`}>
@@ -536,7 +536,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
             <div className="text-[9px] text-neutral-400 bg-neutral-900/60 rounded-lg p-2 border border-white/5 flex items-center gap-1.5">
               <span className="text-teal-400 font-bold shrink-0">Calibración Híbrida:</span>
               <span>
-                Cuerpo muscular en bajas revoluciones + aullido de monoplaza V12 F1 y silbido sinusoidal armónico en altas. Cero saturación digital ni chasquidos.
+                El V12 responde al acelerador y a cada cambio de marcha. Usa Solo para escuchar una capa por separado.
               </span>
             </div>
           </div>
