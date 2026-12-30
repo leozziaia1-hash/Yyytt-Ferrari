@@ -21,6 +21,7 @@ import {
   formatF1TimeGap,
 } from '../career/CircuitWaypoints';
 import { ICircuitDefinition } from '../circuits/ICircuit';
+import { BarcelonaRunoff } from '../circuits/barcelona/BarcelonaRunoff';
 import { projectTrack, racingOffset, roadAttitude, sampleTrack } from '../circuits/barcelona/BarcelonaLayout';
 import { isInsideDrsZone } from '../race/DrsLogic';
 
@@ -212,6 +213,7 @@ export class AICarController {
    */
   public setCircuit(circuit: ICircuitDefinition): void {
     this.activeCircuit = circuit;
+    this.physics.runoff = circuit.id === 'barcelona_catalunya' ? new BarcelonaRunoff() : undefined;
     this.waypoints = circuit.waypoints;
     this.totalTrackLength = circuit.totalLength;
   }
@@ -453,7 +455,7 @@ export class AICarController {
       } else if (this.recoveryPhase === 'turn_in') {
         this.recoveryTimer -= dt;
         this.physics.gear = 1;
-        this.currentInputs.throttle = 0.85;
+        this.currentInputs.throttle = this.physics.runoff?.gravel ? 0.48 : 0.85;
         this.currentInputs.brake = 0;
         this.currentInputs.steering = THREE.MathUtils.clamp(headingErr * 1.5, -1.0, 1.0);
         this.currentInputs.handbrake = false;
@@ -959,6 +961,9 @@ export class AICarController {
       this.currentInputs.drs = this.physics.isDrsOpen;
     }
 
+    // Ease out of the trap before requesting full power again.
+    if (this.physics.runoff?.gravel && this.speedKmh < 22) throttleInput = Math.min(0.48, throttleInput);
+
     // 11. Stuck / Collision Detection & Autonomous Recovery Trigger
     if (isRaceActive && !isControlsLocked && !this.isInPitLane) {
       if (this.speedKmh < 4.0 && throttleInput > 0.35) {
@@ -1048,6 +1053,7 @@ export class AICarController {
   /** Run down the inside of T14, stop at the team's stall, then merge after the pit wall. */
   private updateBarcelonaPit(dt: number): void {
     const car = this.physics;
+    car.runoff?.sample(car, dt, 0);
     const pos = car.position;
     const laneZ = -115.5;
     const boxZ = -110.5;
@@ -1341,7 +1347,7 @@ export class AICarController {
     const roll = THREE.MathUtils.lerp(this.physics.prevRoll, this.physics.roll, clampedAlpha);
 
     const surface = this.activeCircuit?.id === 'barcelona_catalunya' ? roadAttitude(x, z, yaw) : null;
-    const vehicleWorldY = surface ? surface.y + 0.35 : y;
+    const vehicleWorldY = surface ? surface.y + 0.35 + (this.physics.runoff?.heave ?? 0) : y;
     this.position.set(x, surface ? vehicleWorldY : y, z);
     this.carModel.group.position.set(x, vehicleWorldY, z);
     const pitch = surface ? THREE.MathUtils.lerp(this.physics.prevPitch, this.physics.pitch, clampedAlpha) : 0;

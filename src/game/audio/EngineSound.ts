@@ -688,6 +688,44 @@ export class EngineSound {
     this.flatTireThumpGain.connect(this.masterGain);
   }
 
+  private runoffSound?: { source: AudioBufferSourceNode; gain: GainNode; tone: BiquadFilterNode };
+
+  // A low rolling bed and short, irregular impacts on the carbon floor.
+  public updateRunoff(gravel: number, grass: number, speed: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain) return;
+    const intensity = Math.min(1, speed / 32) * (gravel + grass * 0.34);
+    if (!this.runoffSound && intensity > 0 && !this.isMuted && this.isEngineSoundEnabled) {
+      const source = ctx.createBufferSource(), gain = ctx.createGain(), tone = ctx.createBiquadFilter();
+      const rate = ctx.sampleRate, buffer = ctx.createBuffer(1, rate * 3, rate);
+      const data = buffer.getChannelData(0);
+      let low = 0;
+      for (let i = 0; i < data.length; i++) {
+        low += (Math.random() * 2 - 1 - low) * 0.055;
+        data[i] = low * 1.3;
+      }
+      for (let i = 0; i < data.length; i += Math.ceil(rate * (0.001 + Math.random() ** 2 * 0.018))) {
+        const f = 2 * Math.PI * (360 + Math.random() * 3200) / rate;
+        const level = 0.08 + 0.59 * Math.random() ** 3;
+        for (let j = 0; j < rate * 0.019 && i + j < data.length; j++) {
+          data[i + j] += level * Math.exp(-320 * j / rate) * (Math.sin(f * j) + Math.random() - 0.5);
+        }
+      }
+      source.buffer = buffer;
+      source.loop = true;
+      tone.type = 'lowpass';
+      gain.gain.value = 0;
+      source.connect(tone).connect(gain).connect(this.masterGain);
+      source.start();
+      this.runoffSound = { source, gain, tone };
+    }
+    if (!this.runoffSound) return;
+    const { source, gain, tone } = this.runoffSound;
+    gain.gain.setTargetAtTime(this.isEngineSoundEnabled && !this.isMuted ? 0.75 * Math.sqrt(intensity) : 0, ctx.currentTime, 0.065);
+    tone.frequency.setTargetAtTime(470 + gravel * 6100, ctx.currentTime, 0.06);
+    source.playbackRate.setTargetAtTime(0.52 + Math.min(1.18, speed / 53), ctx.currentTime, 0.08);
+  }
+
   public updateFlatTireSound(hasPuncture: boolean, speedMs: number): void {
     if (!this.isInitialized || !this.ctx || this.isMuted) return;
     if (!hasPuncture && !this.lastHadPuncture) return;
@@ -914,6 +952,11 @@ export class EngineSound {
 
   public dispose(): void {
     try {
+      this.runoffSound?.source.stop();
+      this.runoffSound?.source.disconnect();
+      this.runoffSound?.gain.disconnect();
+      this.runoffSound?.tone.disconnect();
+      this.runoffSound = undefined;
       this.player?.dispose();
       this.rival?.dispose();
       this.rivalSeen = 0;

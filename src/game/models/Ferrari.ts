@@ -233,6 +233,59 @@ export class FerrariRig {
     }
   }
 
+  private readonly dust = Array.from({ length: 5 }, () => ({ value: 0 }));
+  private readonly restorePaint: Array<() => void> = [];
+
+  // Fit a second material layer over the existing wear and deformation shaders.
+  // Restoring the previous hook also restores the original program on circuit change.
+  setSurfaceDust(enabled: boolean) {
+    for (const restore of this.restorePaint) restore();
+    this.restorePaint.length = 0;
+    for (const weight of this.dust) weight.value = 0;
+    if (!enabled) return;
+    const coat = (mesh: Surface, channel: number) => {
+      const mat = mesh.material;
+      const base = mat.onBeforeCompile, key = mat.customProgramCacheKey;
+      const cache = mat.customProgramCacheKey() + '-grit-' + (channel === 4 ? 'body' : 'tyre');
+      mat.customProgramCacheKey = () => cache;
+      mat.onBeforeCompile = (shader, renderer) => {
+        base.call(mat, shader, renderer);
+        shader.uniforms.uGravel = this.dust[channel];
+        const vary = 'varying vec3 vDustCoord;\n';
+        shader.vertexShader = vary + shader.vertexShader.replace('#include <begin_vertex>',
+          '#include <begin_vertex>\n vDustCoord = position;');
+        shader.fragmentShader = vary + 'uniform float uGravel;\n' + shader.fragmentShader.replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           if (uGravel > 0.001) {
+             vec3 q = vDustCoord;
+             vec3 cell3 = floor(q * vec3(270., 240., 170.));
+             float fleck = fract(sin(dot(cell3, vec3(17.31, 78.17, 47.15))) * 18539.81);
+             float bands = sin(q.x * 91. + 2. * sin(q.z * 16.) + q.y * 8.) * .5 + .5;
+             float coat = ${channel === 4
+              ? '(.045 + .23 * (1.-smoothstep(.15,.64,q.y))) * (.63+.37*bands) + .43*step(.957,fleck)'
+              : '.14 + .14 * bands + .21 * smoothstep(.7,1.,fleck)'};
+             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.50,.34,.19) * (.65 + fleck*.42), coat*uGravel);
+           }`
+        );
+      };
+      mat.needsUpdate = true;
+      this.restorePaint.push(() => {
+        mat.onBeforeCompile = base;
+        mat.customProgramCacheKey = key;
+        mat.needsUpdate = true;
+      });
+    };
+    for (let i = 0; i < 4; i++) coat(this.surface('wheel' + i, 'Neumático · banda'), i);
+    for (const panel of this.panels) coat(panel.mesh, 4);
+    coat(this.nose, 4);
+  }
+
+  updateSurfaceDust(wheels: readonly { dirt: number }[], film: number) {
+    for (let i = 0; i < 4; i++) this.dust[i].value = wheels[i].dirt;
+    this.dust[4].value = film;
+  }
+
   createSpareWing(front: boolean): THREE.Group {
     return (front ? this.pristineFront : this.pristineRear).clone();
   }

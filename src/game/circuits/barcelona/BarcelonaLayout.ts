@@ -203,6 +203,10 @@ export function terrainHeight(x: number, z: number) {
   return -0.45 + (terrain + 0.45) * t * t * (3 - 2 * t);
 }
 
+export function pitApron(s: number, side: number) {
+  return side > 0 && (s >= 4230 || s < 555);
+}
+
 // Where the outside gravel traps begin, measured from the road edge.
 // The rest of the shoulders are paved or grass.
 export function gravelAt(s: number, side: number) {

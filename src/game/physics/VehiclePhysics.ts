@@ -8,6 +8,7 @@
  * - Comprehensive damage degradation and pit stop repair system
  */
 
+import type { BarcelonaRunoff } from '../circuits/barcelona/BarcelonaRunoff';
 import * as THREE from 'three';
 import { TireCompoundType, TIRE_COMPOUNDS } from './TireCompound';
 import {
@@ -73,6 +74,7 @@ export interface DamageState {
 }
 
 export class VehiclePhysics {
+  public runoff?: BarcelonaRunoff;
   // World transforms
   public position = { x: 0, y: 0.35, z: 0 };
   public yaw: number = 0;              // Heading angle in radians
@@ -227,6 +229,7 @@ export class VehiclePhysics {
     this.prevPitch = 0;
     this.prevRoll = 0;
     this.smoothedLongAccel = 0;
+    this.runoff?.reset();
     this.speed = 0;
     this.lateralSpeed = 0;
     this.angularVelocity = 0;
@@ -270,6 +273,7 @@ export class VehiclePhysics {
   }
 
   public repairTires(): void {
+    if (this.runoff) for (const w of this.runoff.wheels) w.dirt = 0;
     this.tireWear = [0, 0, 0, 0];
     this.isPunctured = [false, false, false, false];
     this.wheelEffectiveGrip = [1.0, 1.0, 1.0, 1.0];
@@ -426,6 +430,11 @@ export class VehiclePhysics {
     wheelLoads[2] = THREE.MathUtils.clamp(0.25 - latTransfer * 0.5 - longTransfer * 0.5, 0.04, 0.55); // RL
     wheelLoads[3] = THREE.MathUtils.clamp(0.25 + latTransfer * 0.5 - longTransfer * 0.5, 0.04, 0.55); // RR
 
+    const runoff = this.runoff;
+    if (runoff) {
+      const drive = this.gear < 0 ? activeInputs.brake : activeInputs.throttle;
+      runoff.sample(this, clampedDt, activeInputs.handbrake ? 0 : drive, wheelLoads);
+    }
     const cliffThreshold = compoundConfig.cliffThreshold || 80;
     let anyInCliff = false;
     let maxFlatSpot = 0;
@@ -440,10 +449,11 @@ export class VehiclePhysics {
 
       const wheelSlip = this.wheelSlipRatios[i] || 0;
       const loadFactor = wheelLoads[i] / 0.25;
+      const abrasion = 1 - 0.82 * (runoff?.wheels[i].loose ?? 0);
 
       // 1. Flat-spotting accumulation under intentional wheel lockup ("Bloquear"):
       if (inputs.handbrake && absSpeed > 1.0) {
-        this.tireFlatSpot[i] = Math.min(1.0, this.tireFlatSpot[i] + 0.35 * clampedDt);
+        this.tireFlatSpot[i] = Math.min(1.0, this.tireFlatSpot[i] + 0.35 * clampedDt * abrasion);
       } else if (this.tireFlatSpot[i] > 0) {
         // Smooth gradual scuff cleaning if driving smoothly
         this.tireFlatSpot[i] = Math.max(0, this.tireFlatSpot[i] - 0.005 * clampedDt);
@@ -495,7 +505,7 @@ export class VehiclePhysics {
         ? (0.85 * wearMultiplier * clampedDt * Math.max(0, 1.0 - (speedKmh / 40.0)))
         : 0;
 
-      const totalWearRate = (baseWearDelta + slipWear + brakeLockWear + launchBurnoutWear);
+      const totalWearRate = (baseWearDelta + slipWear + brakeLockWear + launchBurnoutWear) * abrasion;
       this.tireWear[i] = Math.min(100, this.tireWear[i] + totalWearRate);
 
       // 100% WEAR = TIRE BLOWOUT / REVENTÓN (PINCHAZO)!
@@ -507,6 +517,12 @@ export class VehiclePhysics {
       }
     }
 
+    if (runoff) {
+      for (let i = 0; i < 4; i++) {
+        this.wheelEffectiveGrip[i] *= runoff.wheels[i].grip;
+        this.wheelGripIndex[i] *= runoff.wheels[i].grip;
+      }
+    }
     this.isTireCliffActive = anyInCliff;
 
     const avgFrontGrip = (this.wheelEffectiveGrip[0] + this.wheelEffectiveGrip[1]) / 2;
@@ -810,7 +826,12 @@ export class VehiclePhysics {
     const preStepSpeed = this.speed;
     const netLongForce = drivingForce + brakeForce + handbrakeDrag + limpOverspeedBrake + damageOverspeedBrake - airResistance - rollingResistance;
     const longAccel = netLongForce / this.mass;
-    this.speed += longAccel * clampedDt;
+    if (runoff?.loose) {
+      this.speed = runoff.longitudinal(this, drivingForce / this.mass, (brakeForce + handbrakeDrag) / this.mass,
+        (limpOverspeedBrake + damageOverspeedBrake - airResistance - rollingResistance) / this.mass, clampedDt);
+    } else {
+      this.speed += longAccel * clampedDt;
+    }
 
     if (mobilityMaxSpeedKmh !== null) {
       const maxMobilityMs = mobilityMaxSpeedKmh / 3.6;
@@ -862,7 +883,7 @@ export class VehiclePhysics {
         if (Math.abs(this.lateralSpeed) < 0.005) this.lateralSpeed = 0;
 
         // 3. Frotamiento cinético directo decelerando el avance
-        this.speed *= Math.exp(-0.45 * clampedDt);
+        if (!runoff?.loose) this.speed *= Math.exp(-0.45 * clampedDt);
 
         // La orientación visual de las ruedas sigue el volante
         this.visualSteerAngle = this.steerAngle;
@@ -907,7 +928,11 @@ export class VehiclePhysics {
         }
 
         const gripYawResponse = aeroState.balanceMode === 'understeer' ? 28.0 : 45.0;
-        this.angularVelocity += (targetSteerYaw - this.angularVelocity) * Math.min(1.0, gripYawResponse * clampedDt);
+        if (runoff?.loose) {
+          runoff.steer(this, activeInputs, clampedDt, targetSteerYaw, gripYawResponse, aeroState.lateralDamping);
+        } else {
+          this.angularVelocity += (targetSteerYaw - this.angularVelocity) * Math.min(1.0, gripYawResponse * clampedDt);
+        }
 
         if (aeroState.lateralWashAccel !== 0) {
           this.lateralSpeed += aeroState.lateralWashAccel * Math.sign(this.speed) * clampedDt;
@@ -915,12 +940,13 @@ export class VehiclePhysics {
         }
 
         // On-rails when aero is balanced (damping=45), progressive lateral slide when aero downforce is lost
-        this.lateralSpeed *= Math.exp(-aeroState.lateralDamping * clampedDt);
+        if (!runoff?.loose) this.lateralSpeed *= Math.exp(-aeroState.lateralDamping * clampedDt);
         if (Math.abs(this.lateralSpeed) < 0.005) this.lateralSpeed = 0;
 
         this.visualSteerAngle = this.steerAngle;
       }
     } else {
+      if (runoff?.loose) this.lateralSpeed *= Math.exp(-6 * clampedDt);
       this.angularVelocity *= (1.0 - 28.0 * clampedDt);
       if (Math.abs(this.angularVelocity) < 0.001) this.angularVelocity = 0;
       this.visualSteerAngle = this.steerAngle;
@@ -975,6 +1001,7 @@ export class VehiclePhysics {
       }
     }
 
+    if (runoff) runoff.suspension(this, clampedDt, isLockupActive);
     this.slipRatio = Math.max(
       this.wheelSlipRatios[0],
       this.wheelSlipRatios[1],
@@ -1011,9 +1038,9 @@ export class VehiclePhysics {
     }
     this.tireVibrationShudder = flatSpotVibration;
 
-    this.pitch = this.punctureWobble * 0.5 + flatSpotVibration * 0.45;
+    this.pitch = this.punctureWobble * 0.5 + flatSpotVibration * 0.45 + (runoff?.pitch ?? 0);
     const maxRoll = 0.040;
-    const targetRoll = THREE.MathUtils.clamp(lateralG * 0.022, -maxRoll, maxRoll) + this.punctureWobble + flatSpotVibration * 0.60;
+    const targetRoll = THREE.MathUtils.clamp(lateralG * 0.022, -maxRoll, maxRoll) + this.punctureWobble + flatSpotVibration * 0.60 + (runoff?.roll ?? 0);
     this.roll += (targetRoll - this.roll) * Math.min(1.0, 18.0 * clampedDt);
 
     // --- 9. FORWARD WHEEL ROLLING (BLOQUEO DETIENE LAS 4 RUEDAS) ---

@@ -1,5 +1,7 @@
+import { BarcelonaSpray } from './circuits/barcelona/BarcelonaSpray';
 import { plankContact } from './particles/TrackEffects';
-import { projectTrack, roadAttitude, gravelAt, runOffWidth } from './circuits/barcelona/BarcelonaLayout';
+import { BarcelonaRunoff } from './circuits/barcelona/BarcelonaRunoff';
+import { projectTrack, roadAttitude } from './circuits/barcelona/BarcelonaLayout';
 /**
  * RacingGameEngine.ts - Master 3D Game Coordinator (Refactored Architecture)
  * High-performance orchestrator delegating to specialized subsystems:
@@ -126,6 +128,8 @@ export class RacingGameEngine {
 
   // Primary Subsystems
   public audio: EngineSound;
+  private spray?: BarcelonaSpray;
+  private readonly asphaltSlip = [0, 0, 0, 0];
   public physics: VehiclePhysics;
   public carModel: CarModel;
   public activeCircuit: ICircuitDefinition;
@@ -743,13 +747,16 @@ export class RacingGameEngine {
       this.audio.update(
         audioRpm,
         audioThrottle,
-        this.isPaused ? 0 : this.physics.slipRatio,
+        this.isPaused ? 0 : this.physics.slipRatio * (1 - (this.physics.runoff?.loose ?? 0)),
         speedMs,
         this.physics.damage.engineHealth / 100,
-        this.isPaused ? false : this.physics.isDrifting,
+        !this.isPaused && this.physics.isDrifting && (this.physics.runoff?.loose ?? 0) < 0.5,
         this.physics.gear,
         this.inputs.brake > 0.1 || this.inputs.handbrake
       );
+      const surface = this.physics.runoff;
+      this.audio.updateRunoff(surface?.gravel ?? 0, surface ? surface.loose - surface.gravel : 0,
+        this.isPaused ? 0 : speedMs + 12 * (surface?.wheels[2].spin ?? 0));
       this.audio.updateFlatTireSound(this.physics.hasAnyPuncture, speedMs);
     }
 
@@ -851,6 +858,7 @@ export class RacingGameEngine {
     if (!isPitAutomated) {
       this.physics.update(fixedDt, activeInputs);
     } else {
+      this.physics.runoff?.sample(this.physics, fixedDt, 0);
       this.physics.lateralSpeed = 0;
       this.physics.angularVelocity = 0;
     }
@@ -876,14 +884,6 @@ export class RacingGameEngine {
       if (!isPitAutomated && !this.isControlsLocked && Math.abs(ph.speed) > 0.5) {
         const grade = road.slope * (Math.sin(ph.yaw) * road.dx + Math.cos(ph.yaw) * road.dz);
         ph.speed -= fixedDt * 9.81 * grade;
-        const side = Math.sign(road.lateral);
-        const offRoad = road.distance - road.halfWidth;
-        const onPitApron = side > 0 && (road.s > 4230 || road.s < 555);
-        if (!onPitApron && offRoad > runOffWidth(road.s, side)) {
-          const gravel = gravelAt(road.s, side);
-          ph.speed *= Math.exp(-fixedDt * (gravel ? 0.49 : 0.15));
-          ph.lateralSpeed *= Math.exp(-fixedDt * (gravel ? 1.8 : 0.6));
-        }
       }
     }
 
@@ -1055,7 +1055,7 @@ export class RacingGameEngine {
     const lift = this.pitStop.carElevatedY;
     const road = this.activeCircuit.id === 'barcelona_catalunya'
       ? roadAttitude(interpX, interpZ, interpYaw) : undefined;
-    const vehicleWorldY = interpY + lift;
+    const vehicleWorldY = interpY + lift + (this.physics.runoff?.heave ?? 0);
     this.carModel.group.position.set(interpX, vehicleWorldY, interpZ);
     this.carModel.group.rotation.set(
       this.physics.pitch + (road?.pitch ?? 0),
@@ -1131,7 +1131,23 @@ export class RacingGameEngine {
       cosY * this.physics.speed - sinY * this.physics.lateralSpeed
     );
 
-    const slips = this.physics.wheelSlipRatios;
+    const runoff = this.physics.runoff;
+    let slips = this.physics.wheelSlipRatios;
+    if (this.spray && runoff) {
+      this.spray.emit(this.physics, this.particles, dt, true);
+      this.carModel.ferrari?.updateSurfaceDust(runoff.wheels, runoff.film);
+      if (this.isMultiplayer && this.rivalCarModel) {
+        this.spray.emit(this.rivalPhysics, this.particles, dt);
+      } else if (!this.isFreePractice) {
+        for (const ai of this.careerRaceManager.aiCars) {
+          if (ai.carModel.group.position.distanceToSquared(carPos) < 160 * 160)
+            this.spray.emit(ai.physics, this.particles, dt);
+        }
+      }
+      this.spray.step(dt);
+      for (let i = 0; i < 4; i++) this.asphaltSlip[i] = runoff.wheels[i].loose > 0.5 ? 0 : slips[i];
+      slips = this.asphaltSlip;
+    }
     this.particles.addFourWheelSkidmarks(this._fourWheelsArray, slips, carForward);
 
     const isDriftingAtSpeed = this.physics.isDrifting && speedKmh > 10;
@@ -1140,8 +1156,10 @@ export class RacingGameEngine {
     const slipRL = Math.max(slips[2], isDriftingAtSpeed ? 0.75 : isBurnout ? 0.95 : 0);
     const slipRR = Math.max(slips[3], isDriftingAtSpeed ? 0.75 : isBurnout ? 0.95 : 0);
 
-    this.particles.emitContinuousTireSmoke(2, wRL, slipRL, carVel, speedKmh, isBurnout, dt);
-    this.particles.emitContinuousTireSmoke(3, wRR, slipRR, carVel, speedKmh, isBurnout, dt);
+    if (runoff?.wheels[2].loose) this.particles.breakTireSmokeTrail(2);
+    else this.particles.emitContinuousTireSmoke(2, wRL, slipRL, carVel, speedKmh, isBurnout, dt);
+    if (runoff?.wheels[3].loose) this.particles.breakTireSmokeTrail(3);
+    else this.particles.emitContinuousTireSmoke(3, wRR, slipRR, carVel, speedKmh, isBurnout, dt);
 
     if (this.physics.isDrifting && speedKmh > 18) {
       if (slips[0] > 0.22) this.particles.emitContinuousTireSmoke(0, wFL, slips[0] * 0.85, carVel, speedKmh, false, dt);
@@ -1154,19 +1172,19 @@ export class RacingGameEngine {
     }
 
     if (this.physics.hasAnyPuncture && speedKmh > 2.0) {
-      if (this.physics.isPunctured[0]) {
+      if (this.physics.isPunctured[0] && !runoff?.wheels[0].loose) {
         this.particles.emitContinuousScrapeSparks(wFL, MathPool.UP, carVel, dt, 0.75);
         if (Math.random() < 0.25) this.particles.emitTireSmoke(wFL, 1, 0.45, carVel);
       }
-      if (this.physics.isPunctured[1]) {
+      if (this.physics.isPunctured[1] && !runoff?.wheels[1].loose) {
         this.particles.emitContinuousScrapeSparks(wFR, MathPool.UP, carVel, dt, 0.75);
         if (Math.random() < 0.25) this.particles.emitTireSmoke(wFR, 1, 0.45, carVel);
       }
-      if (this.physics.isPunctured[2]) {
+      if (this.physics.isPunctured[2] && !runoff?.wheels[2].loose) {
         this.particles.emitContinuousScrapeSparks(wRL, MathPool.UP, carVel, dt, 0.75);
         if (Math.random() < 0.25) this.particles.emitTireSmoke(wRL, 1, 0.45, carVel);
       }
-      if (this.physics.isPunctured[3]) {
+      if (this.physics.isPunctured[3] && !runoff?.wheels[3].loose) {
         this.particles.emitContinuousScrapeSparks(wRR, MathPool.UP, carVel, dt, 0.75);
         if (Math.random() < 0.25) this.particles.emitTireSmoke(wRR, 1, 0.45, carVel);
       }
@@ -1202,7 +1220,7 @@ export class RacingGameEngine {
       this.particles.emitOilLeakSmoke(rearCoverPos, oilLeak, carVel);
     }
 
-    const contact = plankContact(speedKmh, this.physics.wheelSuspensionCompression, carPos.x, carPos.z);
+    const contact = runoff?.loose ? 0 : plankContact(speedKmh, this.physics.wheelSuspensionCompression, carPos.x, carPos.z);
     const rearDirVec = MathPool.V6.set(-sinY, 0, -cosY);
     if (contact > 0 && !this.physics.isInPitStop) {
       const plank = MathPool.V3.set(carPos.x - sinY * 1.39, groundY + 0.015, carPos.z - cosY * 1.39);
@@ -1763,6 +1781,15 @@ export class RacingGameEngine {
 
   public applyCircuitAtmosphere(circuitId: CircuitId): void {
     const isBarcelona = circuitId === 'barcelona_catalunya';
+    if (this.spray) {
+      this.spray.dispose();
+      this.particles.clearPlumes();
+    }
+    this.spray = isBarcelona ? new BarcelonaSpray() : undefined;
+    if (this.spray) this.scene.add(this.spray.group);
+    this.carModel.ferrari?.setSurfaceDust(isBarcelona);
+    this.physics.runoff = isBarcelona ? new BarcelonaRunoff() : undefined;
+    this.rivalPhysics.runoff = isBarcelona ? new BarcelonaRunoff() : undefined;
     this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y : undefined;
     this.camera.far = isBarcelona ? 5500 : 1200;
     this.camera.updateProjectionMatrix();
@@ -1868,7 +1895,15 @@ export class RacingGameEngine {
     }
   }
 
+  private resetRunoffEffects() {
+    if (!this.spray) return;
+    this.spray.clear();
+    this.particles.clearPlumes();
+    this.rivalPhysics.runoff?.reset();
+  }
+
   public initCareerRace(laps: RaceLapOption, difficulty: RaceDifficulty, startingCompound: TireCompoundType, livery?: CustomLiverySettings): void {
+    this.resetRunoffEffects();
     this.isMultiplayer = false;
     this.isFreePractice = false;
     this.physics.setTireCompound(startingCompound);
@@ -1902,6 +1937,7 @@ export class RacingGameEngine {
   }
 
   public initFreePractice(startingCompound: TireCompoundType = 'soft'): void {
+    this.resetRunoffEffects();
     this.isFreePractice = true;
     this.isMultiplayer = false;
     this.isControlsLocked = false;
@@ -1954,6 +1990,7 @@ export class RacingGameEngine {
   }
 
   public initMultiplayer(playerId: 'p1' | 'p2', laps: number = 3): void {
+    this.resetRunoffEffects();
     this.isMultiplayer = true;
     this.isFreePractice = false;
     this.myPlayerId = playerId;
@@ -2039,7 +2076,8 @@ export class RacingGameEngine {
       this.audio.updateRival(this.rivalPhysics.position, this.physics.position, this.physics.yaw,
         interp.rpm, interp.gear, interp.speed, dt);
     }
-    const rivalWorldY = interp.y;
+    this.rivalPhysics.runoff?.sample(this.rivalPhysics, dt, 0);
+    const rivalWorldY = interp.y + (this.rivalPhysics.runoff?.heave ?? 0);
     this.rivalCarModel.group.position.set(interp.x, rivalWorldY, interp.z);
     const road = this.activeCircuit.id === 'barcelona_catalunya'
       ? roadAttitude(interp.x, interp.z, interp.yaw) : undefined;
@@ -2109,7 +2147,7 @@ export class RacingGameEngine {
       this.particles.emitOilLeakSmoke(rearPos, rivalOil);
     }
 
-    if (interp.slipRatio > 0.18) {
+    if (interp.slipRatio > 0.18 && !this.rivalPhysics.runoff?.loose) {
       const p = this.rivalCarModel.group.position;
       const yaw = interp.yaw;
       const cosY = Math.cos(yaw);
@@ -2150,6 +2188,7 @@ export class RacingGameEngine {
   }
 
   public dispose(): void {
+    this.spray?.dispose();
     this.isDisposed = true;
     this.isRunning = false;
     if (this.animFrameId !== null) {

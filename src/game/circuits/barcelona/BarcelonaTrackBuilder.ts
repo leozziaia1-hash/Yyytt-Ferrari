@@ -12,6 +12,7 @@ import {
   racingOffset,
   terrainHeight,
   gravelAt,
+  pitApron,
   runOffWidth,
 } from './BarcelonaLayout';
 import { buildBarcelonaInfield } from './BarcelonaInfield';
@@ -174,7 +175,7 @@ export class BarcelonaTrackBuilder implements ITrackWorld {
           edgeB = side * b.halfWidth;
         const w = side < 0 ? -a.left : a.right,
           v = side < 0 ? -b.left : b.right;
-        const pit = side > 0 && (s >= 4230 || s < 555);
+        const pit = pitApron(s, side);
         const pitStall = side > 0 && (s >= 4552 || s < 294);
         const pitLane = side > 0 && (s >= LAP_LENGTH + PIT_WALL.from || s < PIT_WALL.to);
         const kerb = kerbs.some(([k, min, max]) => side === k && s >= min && s < max);

@@ -1404,6 +1404,38 @@ export class ParticleSystem {
     }
   }
 
+  public clearPlumes(): void {
+    this.smokePool.push(...this.smokePuffs);
+    this.smokePuffs.length = this.smokeInstGeo.instanceCount = 0;
+    this.breakTireSmokeTrail();
+  }
+
+  // Dust shares the lit turbulence, wake and elevation clipping pass with smoke.
+  // Reserve capacity for engine damage and impacts rather than evicting their plumes.
+  public emitRunoffDust(x: number, y: number, z: number, vx: number, vz: number,
+    energy: number, grass: boolean, residual: number): void {
+    if (this.smokePuffs.length >= this.maxSmoke - 16) return;
+    const fine = Math.random() < 0.51;
+    const tone = 0.88 + Math.random() * 0.17;
+    const p = this.smokePool.pop() ?? { position: new THREE.Vector3(), velocity: new THREE.Vector3() } as SmokePuff;
+    p.position.set(x, y + 0.09 + Math.random() * 0.12, z);
+    p.velocity.set(vx, (0.52 + Math.random() * (fine ? 2.22 : 0.94)) * energy, vz);
+    p.size = 0.26 + 0.26 * Math.random();
+    p.maxSize = (fine ? 3.75 : 1.62) * (0.6 + energy) + 0.75 * Math.random();
+    p.maxLife = fine ? 2.3 + 1.55 * Math.random() : 0.68 + Math.random() * 0.7;
+    p.buoyancy = fine ? 0.13 : -0.8;
+    p.drag = fine ? 3.2 : 1.65;
+    p.growthExponent = fine ? 0.51 : 0.66;
+    p.maxOpacity = (fine ? 0.73 : 1.06) * (0.24 + 0.76 * energy) * (1 - 0.68 * residual);
+    p.colorR = tone * (grass ? 0.64 : 0.99);
+    p.colorG = tone * (grass ? 0.61 : 0.855);
+    p.colorB = tone * (grass ? 0.43 : 0.69);
+    p.rotation = Math.random() * 6.28;
+    p.rotationSpeed = (Math.random() - 0.5) * 1.55;
+    p.opacity = p.life = 0;
+    this.smokePuffs.push(p);
+  }
+
   /**
    * Emit billowing tire smoke during drift, burnout, or hard braking
    * Ejects smoke with real tire tangential velocity and aerodynamic wake turbulence
