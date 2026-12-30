@@ -789,10 +789,11 @@ export function evaluatePitEntryGate(
   speed: number
 ): PitEntryGateEvaluation {
   const isSingapore = circuitId === 'singapore_marina';
-  const entryLineFwd = isSingapore ? -65.0 : -32.0;
-  const minLatL = isSingapore ? -9.0 : -11.8;
+  const isBarcelona = circuitId === 'barcelona_catalunya';
+  const entryLineFwd = isSingapore ? -65.0 : isBarcelona ? -84.0 : -32.0;
+  const minLatL = isSingapore ? -9.0 : isBarcelona ? -9.2 : -11.8;
   const maxLatL = isSingapore ? 12.0 : 5.5;
-  const maxExitFwd = isSingapore ? 95.0 : 75.0;
+  const maxExitFwd = isSingapore ? 95.0 : isBarcelona ? 362.0 : 75.0;
 
   const dx = currPos.x - frame.origin.x;
   const dz = currPos.z - frame.origin.z;

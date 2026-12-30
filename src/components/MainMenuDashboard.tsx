@@ -68,9 +68,41 @@ import { MultiplayerRoomState } from '../game/multiplayer/MultiplayerClient';
 import { RaceDifficulty, RaceLapOption, CustomLiverySettings, CareerSeasonState, saveLivery } from '../game/career/CareerTypes';
 import { TireCompoundType } from '../game/physics/TireCompound';
 import { playUiClick, playUiHover, playModeSelectChime } from '../utils/uiAudio';
-import { CircuitId } from '../game/circuits/ICircuit';
+import type { CircuitId, ICircuitDefinition } from '../game/circuits/ICircuit';
 import { AVAILABLE_CIRCUITS } from '../game/circuits/CircuitRegistry';
 import { SoundtrackModal } from './SoundtrackModal';
+
+const circuitCards: Record<CircuitId, { image: string; location: string; flag: string }> = {
+  square_apex: {
+    image: '/images/circuit_preview_1.webp',
+    location: 'Mónaco',
+    flag: 'linear-gradient(#dc2626 50%, white 50%)',
+  },
+  speedway_gp: {
+    image: '/images/circuit_preview_2.webp',
+    location: 'Italia',
+    flag: 'linear-gradient(90deg, #009246 33%, white 33% 67%, #ce2b37 67%)',
+  },
+  singapore_marina: {
+    image: '/images/circuit_preview_3.webp',
+    location: 'Singapur',
+    flag: 'linear-gradient(#ed2939 50%, white 50%)',
+  },
+  barcelona_catalunya: {
+    image: '/images/circuit_preview_4.webp',
+    location: 'Montmeló · España',
+    flag: 'linear-gradient(#aa151b 25%, #f1bf00 25% 75%, #aa151b 75%)',
+  },
+};
+
+function circuitTitle(circuit: ICircuitDefinition) {
+  return circuit.id === 'barcelona_catalunya' ? 'Barcelona-Catalunya' : circuit.name;
+}
+
+function circuitStats(circuit: ICircuitDefinition) {
+  const km = (circuit.totalLength / 1000).toFixed(3).replace('.', ',');
+  return `${km} km · ${circuit.cornersCount} curvas`;
+}
 
 export interface MainMenuDashboardProps {
   onStartSolo: (
@@ -228,8 +260,9 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
   // Navigation State: 'root' (Screen 2 Mode Selection) or dedicated mode screen (Screen 3)
   const [activeScreen, setActiveScreen] = useState<MenuDedicatedScreen>('root');
 
-  // Selected Circuit
-  const [selectedCircuit, setSelectedCircuit] = useState<CircuitId>(initialCircuit || 'square_apex');
+  // Follow the room's circuit when the host changes the selection.
+  const [localCircuit, setLocalCircuit] = useState<CircuitId>(initialCircuit || 'square_apex');
+  const selectedCircuit = initialCircuit && onSelectCircuit ? initialCircuit : localCircuit;
 
   // Racing Parameters
   const [laps, setLaps] = useState<RaceLapOption>(9);
@@ -352,7 +385,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
   const handleSelectCircuitLocal = (id: CircuitId) => {
     playUiClick(650);
-    setSelectedCircuit(id);
+    setLocalCircuit(id);
     onSelectCircuit?.(id);
   };
 
@@ -495,10 +528,10 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
     {
       id: 'circuit',
       category: 'CIRCUITO FIA',
-      title: currentCircuit.name,
-      subtitle: `${(currentCircuit.totalLength / 1000).toFixed(2)} KM · ${currentCircuit.cornersCount} Curvas`,
+      title: circuitTitle(currentCircuit),
+      subtitle: circuitStats(currentCircuit),
       tag: currentCircuit.flagEmoji || '🏁',
-      bg: '/images/cards/btn_circuit.webp',
+      bg: circuitCards[currentCircuit.id].image,
       action: () => {
         playUiClick(750);
         setActiveOverlay('circuit');
@@ -844,10 +877,10 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                       CIRCUITO
                     </span>
                     <span className="text-[11px] sm:text-xs md:text-[13px] font-bold text-white font-sans truncate leading-tight mt-0.5">
-                      {currentCircuit.name}
+                      {circuitTitle(currentCircuit)}
                     </span>
                     <span className="text-[9px] sm:text-[10px] text-neutral-400 font-sans truncate leading-none mt-0.5">
-                      {(currentCircuit.totalLength / 1000).toFixed(1)} km · {currentCircuit.cornersCount} Curvas
+                      {circuitStats(currentCircuit)}
                     </span>
                   </div>
                 </div>
@@ -1000,7 +1033,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
                   {/* ONLY BIG LETTERS / TITLE */}
                   <div className="relative z-10 flex items-center justify-between gap-1 w-full">
-                    <span className="text-[10px] sm:text-[11px] md:text-xs font-black uppercase tracking-wide text-white drop-shadow truncate font-sans">
+                    <span className="text-[10px] sm:text-[11px] md:text-xs font-black uppercase tracking-wide text-white drop-shadow leading-tight font-sans">
                       {btn.title}
                     </span>
                     <ChevronRight className="w-3.5 h-3.5 text-neutral-400 group-hover:text-red-400 transition-colors shrink-0" />
@@ -1074,8 +1107,8 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                   onClick={() => { playUiClick(700); setActiveOverlay('circuit'); }}
                   className="px-1 py-0.5 rounded bg-white/[0.04] border border-white/10 text-center truncate cursor-pointer"
                 >
-                  <span className="text-neutral-400">🏁 </span>
-                  <span className="text-white font-bold truncate">{currentCircuit.name}</span>
+                  <span className="text-neutral-400">{currentCircuit.flagEmoji} </span>
+                  <span className="text-white font-bold">{currentCircuit.id === 'barcelona_catalunya' ? 'Barcelona' : currentCircuit.name}</span>
                 </div>
                 <div
                   onClick={() => { playUiClick(700); setActiveOverlay('tires'); }}
@@ -1140,7 +1173,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
                   {/* ONLY BIG LETTERS / TITLE */}
                   <div className="relative z-10 flex items-center justify-between gap-1 w-full mt-auto">
-                    <span className="text-[9px] xs:text-[10px] sm:text-xs font-black uppercase tracking-wide text-white drop-shadow truncate font-sans">
+                    <span className="text-[9px] xs:text-[10px] sm:text-xs font-black uppercase tracking-wide text-white drop-shadow leading-tight font-sans">
                       {btn.title}
                     </span>
                     <ChevronRight className="w-3 h-3 text-neutral-400 group-hover:text-red-400 transition-colors shrink-0" />
@@ -1486,10 +1519,12 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
         </div>
       )}
 
-      {/* OVERLAY 2: CIRCUIT SELECTION MODAL - REDESIGNED IDENTICAL TO REFERENCE DESIGN */}
+      {/* OVERLAY 2: CIRCUIT SELECTION MODAL */}
       {activeOverlay === 'circuit' && (
         <div
-          className="fixed inset-0 z-50 max-h-[100dvh] overflow-hidden flex items-center justify-center p-2 sm:p-4 select-none animate-in fade-in duration-200"
+          role="dialog"
+          aria-label="Selección de circuito"
+          className="fixed inset-0 z-50 max-h-[100dvh] overflow-y-auto flex justify-center p-2 sm:p-4 select-none animate-in fade-in duration-200"
           style={{
             backgroundImage: "url('/images/circuit_clean_bg.webp')",
             backgroundSize: 'cover',
@@ -1502,7 +1537,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
           {/* MAIN MODAL CONTAINER WITH CHAMFERED CORNERS */}
           <div
-            className="relative z-10 w-full max-w-2xl md:max-w-3xl max-h-[98dvh] my-auto p-[1px] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95),0_0_40px_rgba(0,0,0,0.85)] animate-in zoom-in-95 duration-200"
+            className="relative z-10 w-full max-w-5xl my-auto p-[1px] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95),0_0_40px_rgba(0,0,0,0.85)] animate-in zoom-in-95 duration-200"
             style={{
               clipPath:
                 'polygon(16px 0%, calc(100% - 16px) 0%, 100% 16px, 100% calc(100% - 16px), calc(100% - 16px) 100%, 16px 100%, 0% calc(100% - 16px), 0% 16px)',
@@ -1542,145 +1577,99 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                 </button>
               </div>
 
-              {/* THREE CIRCUIT CARDS GRID */}
-              <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5 md:gap-3 landscape:gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 landscape:grid-cols-4 gap-1.5 sm:gap-2.5 md:gap-3">
                 {AVAILABLE_CIRCUITS.map((c) => {
                   const isSelected = selectedCircuit === c.id;
-
-                  // Circuit visuals matching the reference design precisely
-                  const isC1 = c.id === 'square_apex';
-                  const isC2 = c.id === 'speedway_gp';
-                  const isC3 = c.id === 'singapore_marina';
-
-                  const previewImage = isC1
-                    ? '/images/circuit_preview_1.webp'
-                    : isC2
-                    ? '/images/circuit_preview_2.webp'
-                    : '/images/circuit_preview_3.webp';
-
-                  const displayName = isC1 ? 'CIRCUIT 1' : isC2 ? 'CIRCUIT 2' : 'MARINA BAY';
-                  const kmText = isC1 ? '0.97 KM' : isC2 ? '2.17 KM' : '4.93 KM';
-                  const curvesText = isC1 ? '4 Curvas' : isC2 ? '8 Curvas' : '19 Curvas';
-                  const topSpeedVal = isC1 ? 345 : isC2 ? 358 : 355;
+                  const card = circuitCards[c.id];
 
                   return (
-                    <div
+                    <button
                       key={c.id}
+                      type="button"
+                      aria-pressed={isSelected}
                       onClick={() => handleSelectCircuitLocal(c.id)}
                       onMouseEnter={playUiHover}
-                      className={`relative cursor-pointer transition-all duration-200 group text-left ${
-                        isSelected ? 'scale-[1.01]' : 'hover:scale-[1.005]'
-                      }`}
+                      className="min-w-0 cursor-pointer transition-transform duration-200 group text-left hover:scale-[1.01] focus-visible:outline-2 focus-visible:outline-white"
                     >
-                      {/* Outer Card Chamfered Frame */}
-                      <div
-                        className={`w-full p-[1.5px] transition-all duration-200 ${
-                          isSelected
-                            ? 'shadow-[0_0_25px_rgba(239,68,68,0.45)]'
-                            : 'hover:shadow-[0_0_15px_rgba(255,255,255,0.08)]'
-                        }`}
+                      <span
+                        className="block h-full p-[1.5px] transition-colors duration-200"
                         style={{
                           clipPath:
                             'polygon(12px 0%, calc(100% - 12px) 0%, 100% 12px, 100% calc(100% - 12px), calc(100% - 12px) 100%, 12px 100%, 0% calc(100% - 12px), 0% 12px)',
                           background: isSelected
                             ? 'linear-gradient(180deg, #ef4444 0%, #dc2626 50%, #b91c1c 100%)'
-                            : 'linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(55,60,70,0.35) 100%)',
+                            : 'linear-gradient(180deg, rgba(255,255,255,0.2) 0%, rgba(55,60,70,0.4) 100%)',
                         }}
                       >
-                        <div
-                          className={`w-full h-full flex flex-col justify-between p-1.5 sm:p-2 landscape:p-1.5 transition-colors ${
-                            isSelected ? 'bg-[#121015]' : 'bg-[#10121a] group-hover:bg-[#131620]'
+                        <span
+                          className={`@container h-full flex flex-col p-1.5 sm:p-2 transition-colors ${
+                            isSelected ? 'bg-[#1b1017]' : 'bg-[#10121a] group-hover:bg-[#161a26]'
                           }`}
                           style={{
                             clipPath:
                               'polygon(11px 0%, calc(100% - 11px) 0%, 100% 11px, 100% calc(100% - 11px), calc(100% - 11px) 100%, 11px 100%, 0% calc(100% - 11px), 0% 11px)',
                           }}
                         >
-                          {/* Track Preview Image with chamfered top */}
-                          <div
-                            className="relative w-full aspect-16/9 rounded-t-lg overflow-hidden bg-black/60 shrink-0 max-h-16 sm:max-h-20 md:max-h-24 landscape:max-h-14 sm:landscape:max-h-16"
-                            style={{
-                              clipPath:
-                                'polygon(8px 0%, calc(100% - 8px) 0%, 100% 8px, 100% 100%, 0% 100%, 0% 8px)',
-                            }}
-                          >
+                          <span className="relative w-full aspect-video rounded-t-lg overflow-hidden bg-black/60 shrink-0 max-h-[17dvh]">
                             <img
-                              src={previewImage}
-                              alt={displayName}
+                              src={card.image}
+                              alt=""
                               className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                              loading="eager"
                             />
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent pointer-events-none" />
-
-                            {/* Red Checkmark Badge on Selected */}
+                            <span className="absolute inset-0 bg-gradient-to-tr from-black/70 via-transparent to-transparent" />
+                            <svg
+                              aria-hidden="true"
+                              viewBox={c.id === 'barcelona_catalunya' ? '6 32 88 36' : c.minimapConfig.viewBox}
+                              className={`absolute bottom-1 left-1 max-h-[70%] drop-shadow-[0_1px_2px_black] ${c.id === 'barcelona_catalunya' ? 'w-[40%]' : 'w-[26%]'}`}
+                            >
+                              <path d={c.minimapConfig.svgTrackPath} fill="none" stroke="white" strokeWidth={c.id === 'barcelona_catalunya' ? 2.4 : 4} strokeLinejoin="round" />
+                            </svg>
                             {isSelected && (
-                              <div className="absolute top-1 right-1 sm:top-1.5 sm:right-1.5 w-5 h-5 sm:w-6 sm:h-6 rounded-full border-2 border-red-500 bg-red-950/70 flex items-center justify-center shadow-[0_0_12px_rgba(239,68,68,0.9)] animate-in zoom-in-75 duration-150">
-                                <Check className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-red-500 stroke-[3]" />
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Info area below preview */}
-                          <div className="pt-1 sm:pt-1.5 landscape:pt-0.5 px-0.5 flex flex-col justify-between grow">
-                            <div>
-                              {/* National Flag */}
-                              <div className="mb-0.5 sm:mb-1 landscape:mb-0.5">
-                                {isC1 && (
-                                  <div className="w-5 h-3.5 rounded-xs overflow-hidden border border-white/20 flex flex-col shrink-0 shadow-xs">
-                                    <div className="w-full h-1/2 bg-red-600" />
-                                    <div className="w-full h-1/2 bg-white" />
-                                  </div>
-                                )}
-                                {isC2 && (
-                                  <div className="w-5 h-3.5 rounded-xs overflow-hidden border border-white/20 flex shrink-0 shadow-xs">
-                                    <div className="w-1/3 h-full bg-[#009246]" />
-                                    <div className="w-1/3 h-full bg-white" />
-                                    <div className="w-1/3 h-full bg-[#ce2b37]" />
-                                  </div>
-                                )}
-                                {isC3 && (
-                                  <div className="w-5 h-3.5 rounded-xs overflow-hidden border border-white/20 flex flex-col shrink-0 shadow-xs relative">
-                                    <div className="w-full h-1/2 bg-[#ED2939] flex items-center pl-0.5">
-                                      <span className="text-[5px] text-white leading-none font-bold">★</span>
-                                    </div>
-                                    <div className="w-full h-1/2 bg-white" />
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Circuit Name */}
-                              <div className="text-white font-extrabold uppercase tracking-wider text-[9px] sm:text-xs md:text-sm font-mono truncate">
-                                {displayName}
-                              </div>
-
-                              {/* Distance & Curves */}
-                              <div className="text-neutral-400 font-mono text-[7px] sm:text-[9px] md:text-[11px] mt-0.5 truncate">
-                                {kmText} &nbsp;•&nbsp; {curvesText}
-                              </div>
-                            </div>
-
-                            {/* Max Speed */}
-                            <div className="mt-1 sm:mt-1.5 landscape:mt-0.5 pt-0.5 sm:pt-1 border-t border-white/5 flex items-center gap-1 font-mono text-[7px] sm:text-[9px] md:text-[11px]">
-                              <Gauge
-                                className={`w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0 ${
-                                  isSelected ? 'text-red-500' : 'text-amber-400'
-                                }`}
-                              />
-                              <span
-                                className={`truncate ${
-                                  isSelected ? 'text-red-500 font-bold' : 'text-amber-400 font-bold'
-                                }`}
-                              >
-                                {topSpeedVal} km/h
+                              <span className="absolute top-1 right-1 sm:top-1.5 sm:right-1.5 w-5 h-5 sm:w-6 sm:h-6 rounded-full border border-red-400 bg-red-600 flex items-center justify-center shadow-[0_0_12px_rgba(239,68,68,0.9)]">
+                                <Check className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white stroke-[3]" />
                               </span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                            )}
+                          </span>
+
+                          <span className="flex items-center gap-1.5 mt-1.5 mb-0.5 text-[clamp(8px,6.6cqw,11px)] text-neutral-300">
+                            <span
+                              aria-hidden="true"
+                              className="w-5 h-3.5 rounded-xs border border-white/20 flex shrink-0 pl-0.5 text-[5px] leading-none text-white"
+                              style={{ background: card.flag }}
+                            >
+                              {c.id === 'singapore_marina' && '★'}
+                            </span>
+                            {card.location}
+                          </span>
+                          <span className="text-white font-extrabold uppercase text-[clamp(8px,8cqw,16px)] font-mono">
+                            {circuitTitle(c)}
+                          </span>
+                          <span className="text-neutral-300 font-mono text-[clamp(8px,7cqw,12px)]">
+                            {circuitStats(c)}
+                          </span>
+                          <span className="mt-1 pt-1 border-t border-white/10 flex items-center gap-1 font-mono font-bold text-[clamp(8px,6.8cqw,12px)]">
+                            <Gauge className={`w-3 h-3 shrink-0 ${isSelected ? 'text-red-400' : 'text-amber-400'}`} />
+                            <span className={isSelected ? 'text-red-400' : 'text-amber-400'}>{c.topSpeedKmh} km/h</span>
+                            {c.drsZonesCount > 0 && (
+                              <span className="ml-auto text-emerald-400">{c.drsZonesCount} DRS</span>
+                            )}
+                          </span>
+                        </span>
+                      </span>
+                    </button>
                   );
                 })}
               </div>
+
+              {selectedCircuit === 'barcelona_catalunya' && (
+                <div className="mt-1 text-center text-[10px] leading-tight text-neutral-400">
+                  <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>
+                  {' · '}
+                  <a className="underline" href="https://www.icgc.cat/" target="_blank" rel="noreferrer">ICGC</a>
+                  {' · '}
+                  <a className="underline" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+                </div>
+              )}
 
               {/* BOTTOM CONFIRM BUTTON - CHAMFERED WITH RED NEON OUTLINE */}
               <div className="mt-1.5 sm:mt-2.5 landscape:mt-1 w-full flex justify-center">

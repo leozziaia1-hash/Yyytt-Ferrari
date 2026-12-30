@@ -1,6 +1,8 @@
 # Apex GT Circuito
 
-Proyecto web del circuito Apex GT, actualizado en octubre de 2026.
+Juego de carreras con cuatro circuitos. En **Conducción libre** o en carrera, abre el selector de pista y elige **Barcelona-Catalunya** para recorrer la configuración de Fórmula 1 de 2025.
+
+El [informe del circuito](docs/Fuentes-Barcelona.md) recoge los datos geográficos, las licencias y las aproximaciones del modelo de Montmeló.
 
 ## Contenido
 

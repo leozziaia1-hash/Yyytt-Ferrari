@@ -31,6 +31,8 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
+      // Keep archived HTML demos in docs/sources out of the game's dependency scan.
+      entries: ['index.html'],
       include: [
         'react',
         'react-dom',

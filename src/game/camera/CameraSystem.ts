@@ -87,7 +87,8 @@ export class CameraSystem {
     yaw: number,
     speed: number,
     isDrifting: boolean,
-    pitStop: PitStopManager
+    pitStop: PitStopManager,
+    grade = 0
   ): void {
     const speedKmh = Math.abs(speed) * 3.6;
     const forwardX = Math.sin(yaw);
@@ -316,44 +317,44 @@ export class CameraSystem {
 
       this.camera.position.set(
         carPos.x - camForwardX * effectiveDist,
-        carPos.y + effectiveHeight,
+        carPos.y + effectiveHeight - grade * effectiveDist,
         carPos.z - camForwardZ * effectiveDist
       );
 
       this.camera.lookAt(
         carPos.x + camForwardX * distConfig.lookAhead,
-        carPos.y + effectiveTargetY,
+        carPos.y + effectiveTargetY + grade * distConfig.lookAhead,
         carPos.z + camForwardZ * distConfig.lookAhead
       );
 
       this.cameraPos.copy(this.camera.position);
       this.cameraTarget.set(
         carPos.x + camForwardX * distConfig.lookAhead,
-        carPos.y + effectiveTargetY,
+        carPos.y + effectiveTargetY + grade * distConfig.lookAhead,
         carPos.z + camForwardZ * distConfig.lookAhead
       );
 
     } else if (this.cameraMode === 'hood') {
       this.camera.position.set(
         carPos.x + forwardX * 1.35,
-        carPos.y + 0.68,
+        carPos.y + 0.68 + grade * 1.35,
         carPos.z + forwardZ * 1.35
       );
       this.camera.lookAt(
         carPos.x + forwardX * 40.0,
-        carPos.y + 0.50,
+        carPos.y + 0.50 + grade * 40,
         carPos.z + forwardZ * 40.0
       );
 
     } else if (this.cameraMode === 'bumper') {
       this.camera.position.set(
         carPos.x + forwardX * 3.02,
-        carPos.y + 0.40,
+        carPos.y + 0.40 + grade * 3.02,
         carPos.z + forwardZ * 3.02
       );
       this.camera.lookAt(
         carPos.x + forwardX * 45.0,
-        carPos.y + 0.38,
+        carPos.y + 0.38 + grade * 45,
         carPos.z + forwardZ * 45.0
       );
 

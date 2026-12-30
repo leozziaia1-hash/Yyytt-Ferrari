@@ -195,7 +195,7 @@ export class DebrisRigidBodySystem {
     collisionSubsystem: CollisionSubsystem,
     particles?: ParticleSystem,
     audio?: EngineSound,
-    groundY: number = 0.0
+    floor: number | ((x: number, z: number) => number) = 0.0
   ): void {
     const count = this.active.length;
     if (count === 0) return;
@@ -206,6 +206,7 @@ export class DebrisRigidBodySystem {
       const entry = this.active[i];
       const b = entry.body;
       if (b.isSleeping) continue;
+      const groundY = typeof floor === 'function' ? floor(b.x, b.z) : floor;
 
       // Apply angular spin cleanly in quaternion space (zero gimbal-lock drift)
       this._scratchEuler.set(b.angVx * dt, b.angVy * dt, b.angVz * dt, 'XYZ');

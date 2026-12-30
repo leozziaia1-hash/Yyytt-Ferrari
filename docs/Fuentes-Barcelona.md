@@ -1,0 +1,22 @@
+# Circuit de Barcelona-Catalunya
+
+La cuarta pista usa la configuración del Gran Premio de España de Fórmula 1 de 2025, en sentido horario, con 14 curvas, una longitud nominal de 4.657 m, dos zonas de DRS y las dos últimas curvas rápidas. El trazado no pasa por la antigua chicane. Se eligió esta edición porque el juego simula un monoplaza con DRS.
+
+## Cómo probarlo
+
+Desde la carpeta del proyecto, instala las dependencias con `npm install` y ejecuta `npm run dev`. En el selector de circuitos elige **Barcelona-Catalunya**. El modo libre permite recorrer el trazado y entrar a boxes por el carril interior de la última curva. En carrera, el rival utiliza los mismos puntos de referencia.
+
+Para verificar la geometría y los controles de DRS se pueden ejecutar las pruebas con `npx tsx --test src/game/circuits/barcelona/BarcelonaLayout.test.ts src/game/race/DrsLogic.test.ts`.
+
+## Fuentes y transformaciones
+
+- La [ficha oficial de Fórmula 1](https://www.formula1.com/en/racing/2025/spain/circuit) proporciona la longitud y la configuración del Gran Premio. El [plano de la FIA para el GP de 2025](https://www.fia.com/news/f1-2025-spanish-grand-prix-preview) sirve de referencia para las zonas de DRS, los puntos de cronometraje y la numeración de curvas. Las distancias de activación en el juego se miden sobre la línea central. Los finales de zona corresponden al comienzo estimado de la frenada.
+- La planta se deriva de la [relación 284540 de OpenStreetMap](https://www.openstreetmap.org/relation/284540). © [Colaboradores de OpenStreetMap](https://www.openstreetmap.org/copyright). Los datos y la base derivada de coordenadas se ofrecen bajo [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). La tabla completa de coordenadas se incluye en [BarcelonaSurvey.ts](../src/game/circuits/barcelona/BarcelonaSurvey.ts). La licencia de la base de datos se refiere a los datos geográficos.
+- La proyección local usa como origen de cronometraje 41,570986° N, 2,2620254° E. La recta apunta hacia el eje X positivo y la meta se sitúa en (0, 0, −130) del mundo del juego. Se interpoló el recorrido con una curva cúbica periódica, se suavizó y se remuestreó en 932 posiciones de igual distancia. La parrilla está desplazada 126 metros respecto a la meta. El carril de boxes, las tribunas y la posición del edificio principal se han ajustado al sistema local.
+- Cartografía del [Institut Cartogràfic i Geològic de Catalunya](https://www.icgc.cat/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). La [ortofoto territorial en color de 2025](https://geoserveis.icgc.cat/servei/catalunya/orto-territorial/wms?SERVICE=WMS&REQUEST=GetCapabilities) se usó como referencia para las superficies, la vegetación y el emplazamiento de edificios. El [modelo de elevaciones MET2m](https://geoserveis.icgc.cat/servei/catalunya/elevacions/wms?SERVICE=WMS&REQUEST=GetCapabilities) se muestreó cada 40 metros sobre el eje. Se restaron 120,51 metros y se interpolaron los valores. Se niveló la plataforma de boxes para mantener el contacto de los gatos y las ruedas con el suelo.
+- El horizonte usa [Mapzen Terrain Tiles, Skadi N41E001 y N41E002, AWS Open Data](https://registry.opendata.aws/terrain-tiles/), con datos SRTM de NASA. Se calcularon perfiles aproximados en tres planos con compresión de distancia y realce vertical.
+- La [vista aérea de las instalaciones](https://www.circuitcat.com/wp-content/uploads/2024/12/Aeria_Circuit-Barcelona-Catalunya_0924-2048x1152.jpg) y la [vista de la tribuna](https://upload.wikimedia.org/wikipedia/commons/3/3c/F1_Circuit_de_Catalunya_-_Tribuna.jpg) se usaron como referencias visuales. Los edificios, rótulos, espectadores y elementos de pista se generan con código. Las fotos y la ortofoto no se distribuyen como texturas. Se reutilizan el cielo HDR y los mapas de asfalto ya incluidos en el juego.
+
+## Alcance
+
+Es una recreación interactiva. Las anchuras, los límites de las escapatorias, el perfil transversal, la señalización y las fachadas se han estimado a partir de las referencias. La torre se desplazó para conservar los dos garajes activos. El público y los paneles de clasificación son decorativos. El terreno entre pistas, las sombras de vegetación y las instalaciones auxiliares son aproximaciones procedurales. Las velocidades objetivo de la IA y la resistencia de la grava se ajustaron para la física del juego. No se dispone de un levantamiento láser de la pista ni de una homologación de las dimensiones.

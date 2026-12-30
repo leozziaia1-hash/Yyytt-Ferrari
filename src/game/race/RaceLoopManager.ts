@@ -121,6 +121,7 @@ export class RaceLoopManager {
   ): void {
     const drsZones = this.activeCircuit?.drsZones;
     const evaluation = evaluatePlayerDrsState({
+      circuitId: this.activeCircuit.id,
       drsZones,
       brake: inputs.brake,
       inputDrs: Boolean(inputs.drs),

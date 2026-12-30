@@ -197,6 +197,7 @@ export class CollisionSubsystem {
       localToWorldXZ(carX, carZ, sinY, cosY, zone.localFwd, zone.localRight, this._zoneWorldA[z]);
     }
 
+    const surfaceY = physics.position.y - 0.35;
     let maxScrapeIntensity = 0;
     let scrapeMaterial: BarrierMaterialType = 'concrete_armco';
     const candidates = this.getObstaclesNear(carX, carZ);
@@ -288,7 +289,7 @@ export class CollisionSubsystem {
             scrapeMaterial = material;
           }
 
-          const scrapePos = MathPool.V1.set(bestClosestX, zone.height, bestClosestZ);
+          const scrapePos = MathPool.V1.set(bestClosestX, zone.height + surfaceY, bestClosestZ);
           const scrapeNorm = MathPool.V2.set(bestNormalX, 0.08, bestNormalZ);
 
           if (scrapeIntensity > 0.06 && props.sparkScale > 0.2) {
@@ -302,7 +303,7 @@ export class CollisionSubsystem {
             if (wallScuffs && scrapeIntensity > 0.14) {
               wallScuffs.addScuff(
                 bestClosestX,
-                zone.height,
+                zone.height + surfaceY,
                 bestClosestZ,
                 bestNormalX,
                 bestNormalZ,
@@ -330,7 +331,7 @@ export class CollisionSubsystem {
               if (wallScuffs) {
                 wallScuffs.addScuff(
                   bestClosestX,
-                  zone.height,
+                  zone.height + surfaceY,
                   bestClosestZ,
                   bestNormalX,
                   bestNormalZ,
@@ -400,7 +401,7 @@ export class CollisionSubsystem {
               onAddTrauma(Math.min(0.62, ((effectiveImpactKmh + 10) / 92) * props.traumaScale));
               const obsPos = MathPool.V1.set(
                 obs.x + bestNormalX * obs.radius,
-                zone.height,
+                zone.height + surfaceY,
                 obs.z + bestNormalZ * obs.radius
               );
               const obsNorm = MathPool.V2.set(bestNormalX, 0.2, bestNormalZ);
@@ -752,7 +753,7 @@ export class CollisionSubsystem {
                 this.lastCollisionSparkTime = now;
                 const contactPos = MathPool.V3.set(
                   (pA.x + pB.x) * 0.5,
-                  (zoneA.height + zoneB.height) * 0.5,
+                  (zoneA.height + zoneB.height) * 0.5 + carA.physics.position.y - 0.35,
                   (pA.z + pB.z) * 0.5
                 );
                 const contactNorm = MathPool.V4.set(normalX, 0.2, normalZ).normalize();
@@ -867,7 +868,7 @@ export class CollisionSubsystem {
             const isNearCam = !cameraPos || Math.hypot(carX - cameraPos.x, carZ - cameraPos.z) < 95;
             if (isNearCam && impactKmh > 14 && now - this.lastCollisionSparkTime > 95) {
               this.lastCollisionSparkTime = now;
-              const hitPos = MathPool.V1.set(closestX, 0.34, closestZ);
+              const hitPos = MathPool.V1.set(closestX, ai.physics.position.y - 0.01, closestZ);
               const hitNorm = MathPool.V2.set(normalX, 0.14, normalZ);
               const aiVel = MathPool.V0.set(aiVx, 0, aiVz);
               const tangDot = aiVx * normalX + aiVz * normalZ;
@@ -878,7 +879,7 @@ export class CollisionSubsystem {
               if (wallScuffs) {
                 wallScuffs.addScuff(
                   closestX,
-                  0.36,
+                  ai.physics.position.y + 0.01,
                   closestZ,
                   normalX,
                   normalZ,

@@ -5,6 +5,7 @@
  * before the race begins, without loading scenery owned by unrelated circuits.
  */
 
+import { asphaltMaps } from '../circuits/barcelona/BarcelonaMaterials';
 import { DistantMountainBackdropBuilder } from '../world/DistantMountainBackdropBuilder';
 import { GrandstandCrowdSystem } from '../crowd/GrandstandCrowdSystem';
 import { TrackBuilder } from '../world/TrackBuilder';
@@ -17,13 +18,29 @@ export class AssetPreloader {
   private static readonly preloadedKinds = new Set<string>();
 
   public static async preloadAll(onProgress?: PreloadProgressCallback, circuitId?: string): Promise<void> {
-    const preloadKind = circuitId === 'singapore_marina' ? 'singapore_marina' : 'other';
+    const preloadKind = circuitId === 'singapore_marina' || circuitId === 'barcelona_catalunya' ? circuitId : 'other';
     if (this.preloadedKinds.has(preloadKind)) {
       onProgress?.(100, 'Activos 3D en caché listos...');
       return;
     }
 
     try {
+      if (circuitId === 'barcelona_catalunya') {
+        // Montmeló generates its own crowd and scenery. Only the asphalt maps are external.
+        onProgress?.(20, 'Cargando el asfalto de Montmeló...');
+        const maps = asphaltMaps;
+        let loaded = 0;
+        await Promise.all(maps.map(async (url) => {
+          const image = new Image();
+          image.crossOrigin = 'anonymous';
+          image.src = url;
+          await image.decode();
+          onProgress?.(20 + Math.round(80 * ++loaded / maps.length), 'Preparando el trazado de Montmeló...');
+        }));
+        this.preloadedKinds.add(preloadKind);
+        return;
+      }
+
       if (circuitId === 'singapore_marina') {
         onProgress?.(20, 'Omitiendo recursos de paisaje de otros circuitos para Marina Bay...');
       } else {

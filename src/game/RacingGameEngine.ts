@@ -1,3 +1,4 @@
+import { projectTrack, roadAttitude, gravelAt, runOffWidth } from './circuits/barcelona/BarcelonaLayout';
 /**
  * RacingGameEngine.ts - Master 3D Game Coordinator (Refactored Architecture)
  * High-performance orchestrator delegating to specialized subsystems:
@@ -744,7 +745,9 @@ export class RacingGameEngine {
         this.carModel.group.rotation.y,
         this.physics.speed,
         this.physics.isDrifting,
-        this.pitStop
+        this.pitStop,
+        this.activeCircuit.id === 'barcelona_catalunya'
+          ? Math.tan(this.physics.pitch - this.carModel.group.rotation.x) : 0
       );
     }
 
@@ -882,6 +885,24 @@ export class RacingGameEngine {
       this.physics.position.z = gridSlot.z;
       this.physics.yaw = gridSlot.yaw;
       this.physics.gear = 1;
+    }
+
+    if (this.activeCircuit.id === 'barcelona_catalunya') {
+      const ph = this.physics;
+      const road = projectTrack(ph.position.x, ph.position.z);
+      ph.position.y = road.y + 0.35;
+      if (!isPitAutomated && !this.isControlsLocked && Math.abs(ph.speed) > 0.5) {
+        const grade = road.slope * (Math.sin(ph.yaw) * road.dx + Math.cos(ph.yaw) * road.dz);
+        ph.speed -= fixedDt * 9.81 * grade;
+        const side = Math.sign(road.lateral);
+        const offRoad = road.distance - road.halfWidth;
+        const onPitApron = side > 0 && (road.s > 4230 || road.s < 555);
+        if (!onPitApron && offRoad > runOffWidth(road.s, side)) {
+          const gravel = gravelAt(road.s, side);
+          ph.speed *= Math.exp(-fixedDt * (gravel ? 0.49 : 0.15));
+          ph.lateralSpeed *= Math.exp(-fixedDt * (gravel ? 1.8 : 0.6));
+        }
+      }
     }
 
     if (!isPitAutomated) {
@@ -1050,19 +1071,21 @@ export class RacingGameEngine {
     const interpYaw = this.physics.prevYaw + yawDiff * alpha;
 
     const lift = this.pitStop.carElevatedY;
+    const road = this.activeCircuit.id === 'barcelona_catalunya'
+      ? roadAttitude(interpX, interpZ, interpYaw) : undefined;
     const vehicleWorldY = interpY + lift + getCircuitVehicleVisualOffset(this.activeCircuit.id);
     this.carModel.group.position.set(interpX, vehicleWorldY, interpZ);
     this.carModel.group.rotation.set(
-      this.physics.pitch,
+      this.physics.pitch + (road?.pitch ?? 0),
       interpYaw,
-      this.physics.roll,
+      this.physics.roll + (road?.roll ?? 0),
       'YXZ'
     );
 
     if (this.carModel.contactShadowMesh) {
       this.carModel.contactShadowMesh.rotation.x = -this.physics.pitch;
       this.carModel.contactShadowMesh.rotation.z = -this.physics.roll;
-      this.carModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(this.activeCircuit.id, vehicleWorldY);
+      this.carModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(this.activeCircuit.id, vehicleWorldY - (road?.y ?? 0));
       if (this.pitStop.carElevatedY > 0.001) {
         (this.carModel.contactShadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
           0.30,
@@ -1097,8 +1120,8 @@ export class RacingGameEngine {
     if (shadowDistSq > 1.44 && this.activeCircuit.id !== 'singapore_marina') {
       this.lastShadowCarX = interpX;
       this.lastShadowCarZ = interpZ;
-      this.dirLight.position.set(interpX - 64, 36.0, interpZ - 60);
-      this.dirLight.target.position.set(interpX + 4, 0.2, interpZ + 4);
+      this.dirLight.position.set(interpX - 64, road ? road.y + 74 : 36.0, interpZ - 60);
+      this.dirLight.target.position.set(interpX + 4, (road?.y ?? 0) + 0.2, interpZ + 4);
       this.dirLight.target.updateMatrixWorld();
       this.dirLight.updateMatrixWorld();
     }
@@ -1111,6 +1134,7 @@ export class RacingGameEngine {
 
   private updateParticles(dt: number): void {
     const carPos = this.carModel.group.position;
+    const groundY = this.activeCircuit.id === 'barcelona_catalunya' ? carPos.y - 0.35 - this.pitStop.carElevatedY : 0;
     const yaw = this.physics.yaw;
     const speedKmh = Math.abs(this.physics.speed) * 3.6;
 
@@ -1229,7 +1253,7 @@ export class RacingGameEngine {
     if ((dragL > 0.04 || dragR > 0.04) && speedKmh > 6) {
       const leftTip = MathPool.V4;
       const rightTip = MathPool.V5;
-      this.carModel.getFrontWingScrapeWorldPositions(leftTip, rightTip);
+      this.carModel.getFrontWingScrapeWorldPositions(leftTip, rightTip, this.particles.elevationAt);
 
       if (dragL > 0.04 && leftTip.y > -100) {
         const sparkIntensity = Math.max(0.45, dragL);
@@ -1270,7 +1294,7 @@ export class RacingGameEngine {
     if ((rwDragL > 0.04 || rwDragR > 0.04) && speedKmh > 6) {
       const rwLeft = MathPool.V4;
       const rwRight = MathPool.V5;
-      this.carModel.getRearWingScrapeWorldPositions(rwLeft, rwRight);
+      this.carModel.getRearWingScrapeWorldPositions(rwLeft, rwRight, this.particles.elevationAt);
       if (rwDragL > 0.04 && rwLeft.y > -100) {
         this.particles.emitGroundDragSparks(rwLeft, rearDirVec, carVel, dt, Math.max(0.45, rwDragL));
         if (Math.random() < rwDragL * 0.10) {
@@ -1297,7 +1321,7 @@ export class RacingGameEngine {
       for (let w = 0; w < 4; w++) {
         if (isWheelTetherTriggered(cambers[w])) {
           const cornerScrape = MathPool.V2.copy(this._fourWheelsArray[w]);
-          cornerScrape.y = 0.04;
+          cornerScrape.y = groundY + 0.04;
           const cornerDrag = Math.min(1.0, Math.max(0.45, speedKmh / 100.0));
           this.particles.emitGroundDragSparks(cornerScrape, rearDirVec, carVel, dt, cornerDrag);
           maxAnyGroundDrag = Math.max(maxAnyGroundDrag, cornerDrag);
@@ -1307,13 +1331,13 @@ export class RacingGameEngine {
       if (speedKmh > 12 && (this.physics.damage.frontCrumple > 0.45 || this.physics.damage.rearCrumple > 0.45)) {
         const floorSpeedFactor = Math.min(1.0, Math.max(0.35, speedKmh / 110.0));
         if (this.physics.damage.frontCrumple > 0.45) {
-          const frontFloorPos = MathPool.V2.set(carPos.x + sinY * 1.45, 0.03, carPos.z + cosY * 1.45);
+          const frontFloorPos = MathPool.V2.set(carPos.x + sinY * 1.45, groundY + 0.03, carPos.z + cosY * 1.45);
           const fDrag = Math.min(1.0, (this.physics.damage.frontCrumple - 0.3) * floorSpeedFactor);
           this.particles.emitGroundDragSparks(frontFloorPos, rearDirVec, carVel, dt, fDrag);
           maxAnyGroundDrag = Math.max(maxAnyGroundDrag, fDrag);
         }
         if (this.physics.damage.rearCrumple > 0.45) {
-          const rearFloorPos = MathPool.V3.set(carPos.x - sinY * 1.45, 0.03, carPos.z - cosY * 1.45);
+          const rearFloorPos = MathPool.V3.set(carPos.x - sinY * 1.45, groundY + 0.03, carPos.z - cosY * 1.45);
           const rDrag = Math.min(1.0, (this.physics.damage.rearCrumple - 0.3) * floorSpeedFactor);
           this.particles.emitGroundDragSparks(rearFloorPos, rearDirVec, carVel, dt, rDrag);
           maxAnyGroundDrag = Math.max(maxAnyGroundDrag, rDrag);
@@ -1326,8 +1350,8 @@ export class RacingGameEngine {
     }
 
     // Update persistent rigid-body detached car parts & tire puncture hazards calibrated to circuit tarmac Y
-    const debrisGroundY = this.activeCircuit.id === 'singapore_marina' ? SINGAPORE_TRACK_SURFACE_Y : 0.0;
-    this.debrisSystem.update(dt, this.collisionSubsystem, this.particles, this.audio, debrisGroundY);
+    const debrisGroundY = this.activeCircuit.id === 'singapore_marina' ? SINGAPORE_TRACK_SURFACE_Y : groundY;
+    this.debrisSystem.update(dt, this.collisionSubsystem, this.particles, this.audio, this.particles.elevationAt ?? debrisGroundY);
     this.debrisSystem.checkVehicleTireHazards(this.physics, this._fourWheelsArray, this.particles, this.audio);
 
     this.particles.update(dt, carPos, carForward, carVel);
@@ -1773,10 +1797,14 @@ export class RacingGameEngine {
 
   public applyCircuitAtmosphere(circuitId: CircuitId): void {
     const isSingapore = circuitId === 'singapore_marina';
+    const isBarcelona = circuitId === 'barcelona_catalunya';
+    this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y : undefined;
+    this.camera.far = isBarcelona ? 5500 : 1200;
+    this.camera.updateProjectionMatrix();
     const isNight = false; // Always use high-radiance, high-visibility cinematic lighting
 
     if (this.dynamicSky) {
-      if (isSingapore) {
+      if (isSingapore || isBarcelona) {
         this.dynamicSky.group.visible = false;
         this.scene.background = this.c3HdrSkyTexture ?? null;
         this.scene.backgroundIntensity = 1.0;
@@ -1786,14 +1814,14 @@ export class RacingGameEngine {
         this.scene.background = null;
         this.scene.backgroundIntensity = 1.0;
       }
-      if (isSingapore) {
+      if (isSingapore || isBarcelona) {
         const fallbackEnvMap = this.envMapTexture ?? this.dynamicSky.generateEnvironmentMap(this.renderer, false);
         this.envMapTexture = fallbackEnvMap;
         const c3Environment = this.c3HdrEnvironmentTarget?.texture;
         this.scene.environment = c3Environment ?? fallbackEnvMap;
-        this.scene.environmentIntensity = 0.68;
+        this.scene.environmentIntensity = isBarcelona ? 0.73 : 0.68;
         void this.loadC3HdrEnvironment().then((target) => {
-          if (this.isDisposed || this.activeCircuit.id !== 'singapore_marina') return;
+          if (this.isDisposed || this.activeCircuit.id !== circuitId) return;
           if (!target) {
             this.dynamicSky.group.visible = true;
             return;
@@ -1801,7 +1829,7 @@ export class RacingGameEngine {
           this.scene.background = this.c3HdrSkyTexture ?? null;
           this.scene.backgroundIntensity = 1.0;
           this.scene.environment = target.texture;
-          this.scene.environmentIntensity = 0.68;
+          this.scene.environmentIntensity = isBarcelona ? 0.73 : 0.68;
         });
       } else {
         const daySunDir = MathPool.V0.set(-68, 35.8, -64).normalize();
@@ -1817,7 +1845,21 @@ export class RacingGameEngine {
       this.cinematicOptics.setNightMode(false);
     }
 
-    if (isSingapore) {
+    if (isBarcelona) {
+      this.scene.fog = new THREE.Fog(0xb9cbd5, 245, 2500);
+      this.hemiLight.color.setHex(0xcbe4ff);
+      this.hemiLight.groundColor.setHex(0x958877);
+      this.hemiLight.intensity = 0.51;
+      this.dirLight.color.setHex(0xfff3dd);
+      this.dirLight.intensity = 2.45;
+      this.dirLight.position.set(58, 74, -193);
+      this.dirLight.target.position.set(126, 0.2, -129);
+      const sun = MathPool.V0.set(-68, 73.8, -64).normalize();
+      this.particles.setSunDirection(sun);
+      this.cinematicOptics.setSunDirection(sun);
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 0.98;
+    } else if (isSingapore) {
       // Use a neutral daylight balance derived from C3's partly-cloudy HDR.
       this.scene.fog = new THREE.Fog(0x93abb5, 2500, 9500);
       if (this.hemiLight) {
@@ -2058,9 +2100,11 @@ export class RacingGameEngine {
 
     const rivalWorldY = interp.y + getCircuitVehicleVisualOffset(this.activeCircuit.id);
     this.rivalCarModel.group.position.set(interp.x, rivalWorldY, interp.z);
-    this.rivalCarModel.group.rotation.set(0, interp.yaw, interp.roll);
+    const road = this.activeCircuit.id === 'barcelona_catalunya'
+      ? roadAttitude(interp.x, interp.z, interp.yaw) : undefined;
+    this.rivalCarModel.group.rotation.set(road?.pitch ?? 0, interp.yaw, interp.roll + (road?.roll ?? 0), road ? 'YXZ' : 'XYZ');
     if (this.rivalCarModel.contactShadowMesh) {
-      this.rivalCarModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(this.activeCircuit.id, rivalWorldY);
+      this.rivalCarModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(this.activeCircuit.id, rivalWorldY - (road?.y ?? 0));
     }
 
     if (interp.damage) {

@@ -75,6 +75,12 @@ interface ScorchMark {
 }
 
 export class ParticleSystem {
+  public elevationAt?: (x: number, z: number) => number;
+
+  private floorAt(p: THREE.Vector3): number {
+    return this.elevationAt?.(p.x, p.z) ?? 0;
+  }
+
   public group: THREE.Group;
 
   // --- 1. Camera-Facing Velocity-Aligned Ribbon Sparks (Instanced Custom Shader) ---
@@ -649,6 +655,7 @@ export class ParticleSystem {
         uTexture: { value: this.smokeTexture },
         uSunDir: { value: this.sunDirection },
         uTime: { value: 0.0 },
+        uFloor: { value: 0.0 },
       },
       vertexShader: `
         attribute vec3 aInstancePos;
@@ -718,6 +725,7 @@ export class ParticleSystem {
         uniform sampler2D uTexture;
         uniform vec3 uSunDir;
         uniform float uTime;
+        uniform float uFloor;
 
         varying vec2 vUv;
         varying vec4 vColor;
@@ -759,7 +767,7 @@ export class ParticleSystem {
           vec3 litColor = vColor.rgb * (ambientEnv * 0.50 + sunShading) + vec3(1.0, 0.98, 0.94) * forwardScatter;
 
           // 8. Ground Soft Contact Fade
-          float groundFade = clamp((vWorldPos.y - 0.010) / 0.16, 0.0, 1.0);
+          float groundFade = clamp((vWorldPos.y - uFloor - 0.010) / 0.16, 0.0, 1.0);
 
           // 9. Combined Final Alpha with near-camera soft clipping
           float finalAlpha = tex.a * vColor.a * vNearFade * (0.38 + 0.62 * coreDensity) * alphaErosion * groundFade;
@@ -949,7 +957,7 @@ export class ParticleSystem {
       const spread = 0.25;
       spark.position.set(
         contactPos.x + (Math.random() - 0.5) * 0.14,
-        (isFloorContact ? Math.max(0.025, contactPos.y) : contactPos.y) + Math.random() * 0.18,
+        (isFloorContact ? Math.max(this.floorAt(contactPos) + 0.025, contactPos.y) : contactPos.y) + Math.random() * 0.18,
         contactPos.z + (Math.random() - 0.5) * 0.14
       );
       if (isFloorContact) {
@@ -1025,7 +1033,7 @@ export class ParticleSystem {
       // Spawn precisely at the titanium skid block keel plane
       spark.position.set(
         floorPos.x + (Math.random() - 0.5) * 0.22,
-        Math.max(0.008, floorPos.y + (Math.random() - 0.5) * 0.02),
+        Math.max(this.floorAt(floorPos) + 0.008, floorPos.y + (Math.random() - 0.5) * 0.02),
         floorPos.z + (Math.random() - 0.5) * 0.22
       );
 
@@ -1088,7 +1096,7 @@ export class ParticleSystem {
 
       spark.position.set(
         contactPos.x + (Math.random() - 0.5) * 0.12,
-        Math.max(0.025, contactPos.y) + Math.random() * 0.04,
+        Math.max(this.floorAt(contactPos) + 0.025, contactPos.y) + Math.random() * 0.04,
         contactPos.z + (Math.random() - 0.5) * 0.12
       );
       spark.velocity.set(
@@ -1202,7 +1210,7 @@ export class ParticleSystem {
 
       puff.position.set(
         pos.x + (Math.random() - 0.5) * 0.28,
-        Math.max(0.08, pos.y + (Math.random() - 0.5) * 0.18),
+        Math.max(this.floorAt(pos) + 0.08, pos.y + (Math.random() - 0.5) * 0.18),
         pos.z + (Math.random() - 0.5) * 0.28
       );
       puff.velocity.set(
@@ -1346,7 +1354,7 @@ export class ParticleSystem {
 
       shard.position.set(
         pos.x + (Math.random() - 0.5) * 0.28,
-        Math.max(0.06, pos.y + (Math.random() - 0.3) * 0.16),
+        Math.max(this.floorAt(pos) + 0.06, pos.y + (Math.random() - 0.3) * 0.16),
         pos.z + (Math.random() - 0.5) * 0.28
       );
       shard.velocity.set(
@@ -1404,7 +1412,7 @@ export class ParticleSystem {
 
       chunk.position.set(
         pos.x + (Math.random() - 0.5) * 0.24,
-        Math.max(0.08, pos.y + (Math.random() - 0.3) * 0.14),
+        Math.max(this.floorAt(pos) + 0.08, pos.y + (Math.random() - 0.3) * 0.14),
         pos.z + (Math.random() - 0.5) * 0.24
       );
       chunk.velocity.set(
@@ -2119,7 +2127,7 @@ export class ParticleSystem {
 
     puff.position.set(
       pos.x + (Math.random() - 0.5) * 0.18,
-      Math.max(0.18, pos.y + (Math.random() - 0.5) * 0.12),
+      Math.max(this.floorAt(pos) + 0.18, pos.y + (Math.random() - 0.5) * 0.12),
       pos.z + (Math.random() - 0.5) * 0.18
     );
     const vx = carVel ? carVel.x * 0.18 : 0;
@@ -2181,7 +2189,7 @@ export class ParticleSystem {
 
     puff.position.set(
       pos.x + (Math.random() - 0.5) * 0.25,
-      Math.max(0.16, pos.y + (Math.random() - 0.5) * 0.14),
+      Math.max(this.floorAt(pos) + 0.16, pos.y + (Math.random() - 0.5) * 0.14),
       pos.z + (Math.random() - 0.5) * 0.25
     );
     const vx = carVel ? carVel.x * 0.28 : 0;
@@ -2220,7 +2228,6 @@ export class ParticleSystem {
     slips: number[],
     forwardDir: THREE.Vector3
   ): void {
-    const roadY = 0.024;
     let minModifiedIndex = Infinity;
     let maxModifiedIndex = -1;
 
@@ -2300,6 +2307,8 @@ export class ParticleSystem {
         startRightZ = lastPos.z + hz;
       }
 
+      const roadY = this.floorAt(wheelPos) + 0.024;
+      const startY = this.floorAt(lastPos) + 0.024;
       this.lastLeftPoints[w].set(currLeftX, roadY, currLeftZ);
       this.lastRightPoints[w].set(currRightX, roadY, currRightZ);
       this.lastSegmentValid[w] = true;
@@ -2320,15 +2329,15 @@ export class ParticleSystem {
       // Escritura sin asignación de memoria para los 6 vértices del quad (2 triángulos)
       // Triángulo 1: startLeft, startRight, currRight
       const v0 = (baseVert + 0) * 3;
-      this.skidPositions[v0] = startLeftX; this.skidPositions[v0 + 1] = roadY; this.skidPositions[v0 + 2] = startLeftZ;
+      this.skidPositions[v0] = startLeftX; this.skidPositions[v0 + 1] = startY; this.skidPositions[v0 + 2] = startLeftZ;
       const v1 = (baseVert + 1) * 3;
-      this.skidPositions[v1] = startRightX; this.skidPositions[v1 + 1] = roadY; this.skidPositions[v1 + 2] = startRightZ;
+      this.skidPositions[v1] = startRightX; this.skidPositions[v1 + 1] = startY; this.skidPositions[v1 + 2] = startRightZ;
       const v2 = (baseVert + 2) * 3;
       this.skidPositions[v2] = currRightX; this.skidPositions[v2 + 1] = roadY; this.skidPositions[v2 + 2] = currRightZ;
 
       // Triángulo 2: startLeft, currRight, currLeft
       const v3 = (baseVert + 3) * 3;
-      this.skidPositions[v3] = startLeftX; this.skidPositions[v3 + 1] = roadY; this.skidPositions[v3 + 2] = startLeftZ;
+      this.skidPositions[v3] = startLeftX; this.skidPositions[v3 + 1] = startY; this.skidPositions[v3 + 2] = startLeftZ;
       const v4 = (baseVert + 4) * 3;
       this.skidPositions[v4] = currRightX; this.skidPositions[v4 + 1] = roadY; this.skidPositions[v4 + 2] = currRightZ;
       const v5 = (baseVert + 5) * 3;
@@ -2541,8 +2550,9 @@ export class ParticleSystem {
       s.position.addScaledVector(s.velocity, dt);
 
       // Bounce on tarmac with realistic friction and restitution
-      if (s.position.y < 0.03) {
-        s.position.y = 0.03;
+      const floorY = this.floorAt(s.position) + 0.03;
+      if (s.position.y < floorY) {
+        s.position.y = floorY;
         s.velocity.y *= -0.42;
         s.velocity.x *= 0.74;
         s.velocity.z *= 0.74;
@@ -2637,8 +2647,9 @@ export class ParticleSystem {
       d.rotation.y += d.angVel.y * dt;
       d.rotation.z += d.angVel.z * dt;
 
-      if (d.position.y <= 0.014) {
-        d.position.y = 0.014;
+      const floorY = this.floorAt(d.position) + 0.014;
+      if (d.position.y <= floorY) {
+        d.position.y = floorY;
         if (d.velocity.y < -1.2) {
           d.velocity.y *= -0.22;
         } else {
@@ -2736,8 +2747,9 @@ export class ParticleSystem {
       c.rotation.x += c.angVel.x * dt;
       c.rotation.y += c.angVel.y * dt;
       c.rotation.z += c.angVel.z * dt;
-      if (c.position.y <= 0.016) {
-        c.position.y = 0.016;
+      const floorY = this.floorAt(c.position) + 0.016;
+      if (c.position.y <= floorY) {
+        c.position.y = floorY;
         if (c.velocity.y < -1.2) {
           c.velocity.y *= -0.22;
         } else {
@@ -2785,7 +2797,7 @@ export class ParticleSystem {
     if (this.groundGlowIntensity > 0.01) {
       this.groundGlowIntensity = Math.max(0, this.groundGlowIntensity - dt * 2.8);
       this.groundGlowMesh.visible = true;
-      this.groundGlowMesh.position.set(this.groundGlowPos.x, 0.012, this.groundGlowPos.z);
+      this.groundGlowMesh.position.set(this.groundGlowPos.x, this.floorAt(this.groundGlowPos) + 0.012, this.groundGlowPos.z);
       this.groundGlowMaterial.opacity = Math.min(0.85, this.groundGlowIntensity * 0.85);
     } else {
       this.groundGlowMesh.visible = false;
@@ -2869,8 +2881,9 @@ export class ParticleSystem {
       p.position.addScaledVector(p.velocity, dt);
 
       // Floor boundary with gentle deceleration
-      if (p.position.y < 0.02) {
-        p.position.y = 0.02;
+      const floorY = this.floorAt(p.position) + 0.02;
+      if (p.position.y < floorY) {
+        p.position.y = floorY;
         p.velocity.y = Math.max(0, p.velocity.y * 0.5);
       }
 
@@ -2881,6 +2894,7 @@ export class ParticleSystem {
     this.smokeTime += dt;
     if (this.smokeMaterial && this.smokeMaterial.uniforms.uTime) {
       this.smokeMaterial.uniforms.uTime.value = this.smokeTime;
+      this.smokeMaterial.uniforms.uFloor.value = carPos ? this.floorAt(carPos) : 0;
     }
     if (activeSmoke > 0 || this.prevActiveSmoke > 0) {
       const updateLimit = Math.max(activeSmoke, this.prevActiveSmoke);

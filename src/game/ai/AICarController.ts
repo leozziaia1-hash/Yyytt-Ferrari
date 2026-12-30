@@ -21,6 +21,8 @@ import {
   formatF1TimeGap,
 } from '../career/CircuitWaypoints';
 import { ICircuitDefinition } from '../circuits/ICircuit';
+import { projectTrack, racingOffset, roadAttitude, sampleTrack } from '../circuits/barcelona/BarcelonaLayout';
+import { isInsideDrsZone } from '../race/DrsLogic';
 import { getCircuitContactShadowLocalY, getCircuitVehicleVisualOffset } from '../circuits/singapore/SingaporeTrackSurface';
 
 export type { SplinePoint };
@@ -105,6 +107,8 @@ export class AICarController {
   public isInPitLane: boolean = false;
   public isStationaryInBox: boolean = false;
   public hasServicedInBox: boolean = false;
+  private pitEntryDistance = 0;
+  private pitEntryOffset = 0;
   public pitProgress: number = 0;
   public pitTimer: number = 0;
   public readonly pitDuration: number = 4.0; // Calibrated 4.0s pit service duration
@@ -295,6 +299,19 @@ export class AICarController {
 
     const startProgressX = gridX - (-92.0);
     this.distanceAlongTrack = Math.max(0, startProgressX);
+    if (this.activeCircuit?.id === 'barcelona_catalunya') {
+      const grid = projectTrack(gridX, gridZ);
+      this.distanceAlongTrack = grid.s;
+      this.initialLaneOffset = grid.lateral;
+      this.targetLateralOffset = this.lateralOffset = this.initialLaneOffset;
+      this.lastClosestIdx = Math.round(this.distanceAlongTrack * this.waypoints.length / this.totalTrackLength);
+      this.currentLap = 1;
+      this.currentSector = this.currentLapTime = this.totalRaceTime = 0;
+      this.lastLapTime = this.bestLapTime = null;
+      this.isFinished = false;
+      this.pitStopsCount = this.pitTimer = this.pitProgress = 0;
+      this.strategyTimer = this.controlTimer = this.perceptionTimer = 0;
+    }
     this.trackProgressNormalized = this.distanceAlongTrack / this.totalTrackLength;
 
     // F1 Starting Reaction Times (Hard mode: 0.08s - 0.12s)
@@ -308,6 +325,7 @@ export class AICarController {
     this.stuckTimer = 0;
     this.recoveryPhase = 'none';
     this.isInEmergencyPitLap = false;
+    this.isEnteringPitTransition = false;
     this.isInPitLane = false;
     this.isStationaryInBox = false;
     this.hasServicedInBox = false;
@@ -406,6 +424,9 @@ export class AICarController {
       }
     }
 
+    const barcelona = this.activeCircuit?.id === 'barcelona_catalunya';
+    if (barcelona) this.currentInputs.handbrake = false;
+
     // 2. Autonomous Collision Recovery State Machine (Reversing & Turn-in)
     if (this.recoveryPhase !== 'none') {
       const numPts = this.waypoints.length;
@@ -445,11 +466,16 @@ export class AICarController {
         }
       }
 
+      if (barcelona) this.physics.position.y = projectTrack(this.physics.position.x, this.physics.position.z).y + 0.35;
       this.position.set(this.physics.position.x, this.physics.position.y, this.physics.position.z);
       return;
     }
 
     // 3. Pit Lane Trajectory & Timed Stop
+    if (barcelona && (this.isEnteringPitTransition || this.isInPitLane)) {
+      this.updateBarcelonaPit(dt);
+      return;
+    }
     if (this.isInPitLane) {
       this.updatePitLane(dt, particles);
       return;
@@ -487,7 +513,19 @@ export class AICarController {
     // Dynamic Pit Lane Entry Navigation using active circuit topology
     const pz = this.activeCircuit?.pitZone || { minX: -65.0, maxX: 45.0, minZ: -120.0, maxZ: -106.0 };
 
-    if (needsPit && !this.isInPitLane) {
+    if (needsPit && barcelona) {
+      // Commit on the short straight after T13, before the entry line on the right.
+      const { s, lateral } = projectTrack(myX, myZ);
+      if (s >= 4160 && s < 4210 && Math.abs(lateral) <= 9) {
+        this.isEnteringPitTransition = true;
+        this.pitEntryDistance = this.distanceAlongTrack = s;
+        this.pitEntryOffset = lateral;
+        this.plannedPitLaps = this.plannedPitLaps.filter((lap) => lap !== this.currentLap);
+        this.pitTimer = this.pitProgress = 0;
+        this.updateBarcelonaPit(dt);
+        return;
+      }
+    } else if (needsPit && !this.isInPitLane) {
       // In final sector or approaching main straight, proactively move to the pit entry side
       const isFinalSector = this.currentSector === 4 || this.currentSector === 3;
       if ((isFinalSector || (myZ < -85.0 && myX < 15.0)) && myX < 5.0) {
@@ -569,7 +607,8 @@ export class AICarController {
     // Tight corners (high curvature): 7.0m to 10.0m for crisp apex clipping
     // High-speed straights: 14.0m to 22.0m for straight-line tracking stability
     const curvatureFactor = THREE.MathUtils.clamp(localCurvature * 45.0, 0, 1);
-    const lookaheadDist = THREE.MathUtils.lerp(
+    // Keep a constant time horizon through Montmeló's long, fast bends.
+    const lookaheadDist = barcelona ? Math.max(9, mySpeed * 0.30) : THREE.MathUtils.lerp(
       THREE.MathUtils.clamp(14.0 + mySpeed * 0.12, 14.0, 22.0),
       THREE.MathUtils.clamp(7.0 + mySpeed * 0.04, 7.0, 10.0),
       curvatureFactor
@@ -606,8 +645,11 @@ export class AICarController {
     if (this.perceptionTimer <= 0) {
       this.perceptionTimer = 0.040;
 
-      const isStartingStraight = this.currentLap === 1 && myX < 65 && myZ < -115;
-      const baseOffset = isStartingStraight ? this.initialLaneOffset : 0;
+      const isStartingStraight = this.currentLap === 1 && (barcelona
+        ? myX > 0 && myX < 250 && myZ < -115
+        : myX < 65 && myZ < -115);
+      const racingLine = barcelona ? racingOffset(targetPt.accumulatedDistance ?? 0) * 0.70 : 0;
+      const baseOffset = isStartingStraight ? this.initialLaneOffset : racingLine;
 
       // Static obstacles pool reuse with zero GC allocation & spatial culling (< 55m)
       const activeObstacles = AICarController._activeObstacles;
@@ -669,7 +711,8 @@ export class AICarController {
       this.currentManeuver = overtakeDecision.maneuver;
 
       // Tactical Maneuver State Execution
-      if (this.isInEmergencyPitLap || (needsPit && (this.currentSector === 4 || myZ < -85.0))) {
+      const preparePit = barcelona ? this.currentSector === 3 : this.currentSector === 4 || myZ < -85.0;
+      if (this.isInEmergencyPitLap || (needsPit && preparePit)) {
         this.raceState = 'IN_LAP_EMERGENCY';
         this.targetLateralOffset = 2.0;
       } else if (overtakeDecision.isSideBySide) {
@@ -703,8 +746,10 @@ export class AICarController {
 
       // Apply continuous Artificial Potential Field (APF) elastic lateral repulsion only when not holding stable side-by-side lane
       if (!overtakeDecision.isSideBySide) {
+        // Repulsion clamps an absolute offset, so use the full half-width at the target.
+        const halfWidth = barcelona ? sampleTrack(targetPt.accumulatedDistance ?? 0).halfWidth : null;
         this.targetLateralOffset = THREE.MathUtils.clamp(
-          this.radar.computeRepulsionOffset(this.targetLateralOffset, availLeft, availRight),
+          this.radar.computeRepulsionOffset(this.targetLateralOffset, halfWidth ?? availLeft, halfWidth ?? availRight),
           -maxSafeLateral,
           maxSafeLateral
         );
@@ -734,11 +779,14 @@ export class AICarController {
     if (this.strategyTimer <= 0) {
       this.strategyTimer = 0.080; // 12.5 Hz strategic horizon scanning
 
-      const diffSpeedScale = {
-        easy: 0.94,
-        medium: 1.0,
-        hard: 1.02,
-      }[this.difficulty];
+      const diffSpeedScale = barcelona
+        ? { easy: 0.80, medium: 0.87, hard: 0.94 }[this.difficulty]
+        : { easy: 0.94, medium: 1.0, hard: 1.02 }[this.difficulty];
+
+      // Restore top speed on the straights without taking T1 or T10 at qualifying pace.
+      const speedScale = (kmh: number) => barcelona
+        ? THREE.MathUtils.lerp(diffSpeedScale, 0.99, THREE.MathUtils.smoothstep(kmh, 285, 342))
+        : diffSpeedScale;
 
       const compoundConfig = TIRE_COMPOUNDS[this.currentCompound] || TIRE_COMPOUNDS.soft;
       const wearP = Math.min(0.30, (this.physics.tireWear[0] / 100) * 0.30);
@@ -753,7 +801,7 @@ export class AICarController {
       const isStraightaway = baseWaypointLimit >= 250 && localCurvature < 0.012;
       const lateralGripScale = isStraightaway ? 1.0 : gripFactor;
 
-      let minAllowedSpeedMs = (baseWaypointLimit / 3.6) * diffSpeedScale * lateralGripScale * engineHealthFactor * slipstreamBonus * emergencyHealthFactor;
+      let minAllowedSpeedMs = (baseWaypointLimit / 3.6) * speedScale(baseWaypointLimit) * lateralGripScale * engineHealthFactor * slipstreamBonus * emergencyHealthFactor;
 
       // Realistic F1 Deceleration Model:
       // F1 carbon discs + ground-effect aerodynamic downforce produce 38 m/s² up to 48 m/s² deceleration!
@@ -769,14 +817,16 @@ export class AICarController {
         medium: 0.96,
         hard: 1.02,
       }[this.difficulty];
-      brakeDecel *= safetyMarginFactor;
+      brakeDecel = barcelona ? 29 * safetyMarginFactor : brakeDecel * safetyMarginFactor;
 
       // Dynamic braking horizon: Look ahead ONLY as far as required stopping distance
       // (At 330 km/h: ~115m; at 200 km/h: ~60m; at 120 km/h: ~25m).
       // Eliminates premature phantom braking on straights!
       let scanDist = 0;
       let scanIdx = closestIdx;
-      const maxScanDist = Math.min(130.0, (mySpeed * mySpeed) / (2.0 * 28.0) + 15.0);
+      const maxScanDist = barcelona
+        ? Math.min(170, mySpeed * mySpeed / 50 + 20)
+        : Math.min(130.0, (mySpeed * mySpeed) / (2.0 * 28.0) + 15.0);
 
       for (let s = 1; s <= 35; s++) {
         const nextScanIdx = (scanIdx + 1) % numPts;
@@ -790,7 +840,7 @@ export class AICarController {
 
         const sp2IsStraight = sp2.speedLimitKmh >= 250;
         const sp2Grip = sp2IsStraight ? 1.0 : gripFactor;
-        const futureTargetMs = (sp2.speedLimitKmh / 3.6) * diffSpeedScale * sp2Grip * engineHealthFactor * emergencyHealthFactor;
+        const futureTargetMs = (sp2.speedLimitKmh / 3.6) * speedScale(sp2.speedLimitKmh) * sp2Grip * engineHealthFactor * emergencyHealthFactor;
         const allowedSpeedMs = Math.sqrt(futureTargetMs * futureTargetMs + 2.0 * brakeDecel * scanDist);
         if (allowedSpeedMs < minAllowedSpeedMs) {
           minAllowedSpeedMs = allowedSpeedMs;
@@ -799,30 +849,14 @@ export class AICarController {
 
       this.cachedTargetSpeedMs = minAllowedSpeedMs;
 
-      // Official F1 DRS Zone & Detection Point Evaluation
-      let inAnyDrsZone = false;
-      const trackDist = (closestIdx / numPts) * this.totalTrackLength;
-
-      if (this.activeCircuit?.drsZones && this.activeCircuit.drsZones.length > 0 && isRaceActive && !isControlsLocked) {
-        for (let z = 0; z < this.activeCircuit.drsZones.length; z++) {
-          const zone = this.activeCircuit.drsZones[z];
-          let inZone = false;
-          if (zone.startDistance <= zone.endDistance) {
-            inZone = trackDist >= zone.startDistance && trackDist <= zone.endDistance;
-          } else {
-            inZone = trackDist >= zone.startDistance || trackDist <= zone.endDistance;
-          }
-
-          if (inZone) {
-            inAnyDrsZone = true;
-            this.isDrsZoneActive = true;
-            break;
-          }
-        }
-      }
+      const zones = this.activeCircuit?.drsZones;
+      const point = barcelona ? projectTrack(myX, myZ) : null;
+      const trackDist = point?.s ?? (closestIdx / numPts) * this.totalTrackLength;
+      const inAnyDrsZone = !!zones?.length && isRaceActive && !isControlsLocked &&
+        (!point || Math.abs(point.lateral) <= 9) && isInsideDrsZone(trackDist, zones);
+      this.isDrsZoneActive = inAnyDrsZone;
 
       if (!inAnyDrsZone) {
-        this.isDrsZoneActive = false;
         this.physics.isDrsOpen = false;
       } else if (
         !this.isInPitLane &&
@@ -857,7 +891,12 @@ export class AICarController {
       while (headingError > Math.PI) headingError -= Math.PI * 2;
       while (headingError < -Math.PI) headingError += Math.PI * 2;
 
-      const ppSteerAngle = Math.atan2(2.0 * this.physics.wheelbase * Math.sin(headingError), distToTarget);
+      // VehiclePhysics uses yaw rate proportional to steer angle (about 3.1/s at speed).
+      // Match that response so the car can hold a radius through Campsa and T14.
+      const curvature = 2 * Math.sin(headingError) / distToTarget;
+      const ppSteerAngle = barcelona
+        ? Math.max(mySpeed, 16) * curvature / 3.1
+        : Math.atan2(2.0 * this.physics.wheelbase * Math.sin(headingError), distToTarget);
       const speedNorm = Math.min(1.0, mySpeedKmh / 280);
       // F1 dynamic steering rack: 0.52 rad (~30 deg) at low speed, 0.38 rad (~21.8 deg) in corners, 0.22 at 280+ km/h
       const maxLock = THREE.MathUtils.lerp(0.52, 0.22, Math.pow(speedNorm, 0.85));
@@ -942,10 +981,38 @@ export class AICarController {
 
     this.physics.update(dt, this.currentInputs);
 
-    // Synchronize world coordinates
+    // Use the same projection as the player for height, timing and leaderboard order.
+    if (barcelona) {
+      const pos = this.physics.position;
+      const road = projectTrack(pos.x, pos.z);
+      pos.y = road.y + 0.35;
+      this.position.set(pos.x, pos.y, pos.z);
+      this.updateLapTiming(dt, pos.x, pos.z);
+      this.distanceAlongTrack = road.s;
+      this.trackProgressNormalized = road.s / this.totalTrackLength;
+      return;
+    }
     this.position.set(this.physics.position.x, this.physics.position.y, this.physics.position.z);
 
     // 12. Distance Along Track & Lap Timing
+    this.updateLapTiming(dt, myX, myZ);
+
+    const p1 = this.waypoints[closestIdx];
+    const p2 = this.waypoints[(closestIdx + 1) % numPts];
+    const segDx = p2.x - p1.x;
+    const segDz = p2.z - p1.z;
+    const segLenSq = segDx * segDx + segDz * segDz;
+    let segT = 0;
+    if (segLenSq > 0.0001) {
+      segT = THREE.MathUtils.clamp(((myX - p1.x) * segDx + (myZ - p1.z) * segDz) / segLenSq, 0, 1);
+    }
+    const baseDist = p1.accumulatedDistance ?? ((closestIdx / numPts) * this.totalTrackLength);
+    const segLen = p1.segmentLength ?? (Math.hypot(segDx, segDz) || (this.totalTrackLength / numPts));
+    this.distanceAlongTrack = (baseDist + segT * segLen) % this.totalTrackLength;
+    this.trackProgressNormalized = this.distanceAlongTrack / this.totalTrackLength;
+  }
+
+  private updateLapTiming(dt: number, myX: number, myZ: number): void {
     if (this.activeCircuit?.checkSectorProgress) {
       const res = this.activeCircuit.checkSectorProgress(myX, myZ, this.currentSector);
       if (res.lapCompleted) {
@@ -977,20 +1044,85 @@ export class AICarController {
 
     this.currentLapTime += dt;
     this.totalRaceTime += dt;
+  }
 
-    const p1 = this.waypoints[closestIdx];
-    const p2 = this.waypoints[(closestIdx + 1) % numPts];
-    const segDx = p2.x - p1.x;
-    const segDz = p2.z - p1.z;
-    const segLenSq = segDx * segDx + segDz * segDz;
-    let segT = 0;
-    if (segLenSq > 0.0001) {
-      segT = THREE.MathUtils.clamp(((myX - p1.x) * segDx + (myZ - p1.z) * segDz) / segLenSq, 0, 1);
+  /** Run down the inside of T14, stop at the team's stall, then merge after the pit wall. */
+  private updateBarcelonaPit(dt: number): void {
+    const car = this.physics;
+    const pos = car.position;
+    const laneZ = -115.5;
+    const boxZ = -110.5;
+    const stallX = this.team.pitStallX;
+    const limit = 60 / 3.6;
+    Object.assign(car.prevPosition, pos);
+    car.prevYaw = car.yaw;
+    car.prevRoll = car.roll;
+    car.prevPitch = car.pitch;
+    car.pitch = 0;
+    car.isDrsOpen = this.currentInputs.drs = this.isDrsZoneActive = false;
+    car.angularVelocity = car.lateralSpeed = car.roll = 0;
+    const prevSpeed = car.speed;
+
+    if (this.isEnteringPitTransition) {
+      const remaining = this.totalTrackLength - 217 - this.distanceAlongTrack;
+      // Brake progressively to reach the limiter before the pit wall.
+      const target = Math.sqrt(limit ** 2 + 2 * 11 * Math.max(0, remaining - 20));
+      car.speed = THREE.MathUtils.clamp(target, car.speed - 18 * dt, car.speed + 3 * dt);
+      this.distanceAlongTrack += car.speed * dt;
+      const p = sampleTrack(this.distanceAlongTrack);
+      const blend = THREE.MathUtils.smoothstep(p.s, this.pitEntryDistance, 4320);
+      const offset = THREE.MathUtils.lerp(this.pitEntryOffset, 9.6, blend)
+        + 4.9 * THREE.MathUtils.smoothstep(p.s, 4320, 4440);
+      pos.x = p.x - p.dz * offset;
+      pos.z = p.z + p.dx * offset;
+      if (pos.x >= -217) {
+        this.isEnteringPitTransition = false;
+        this.isInPitLane = true;
+      }
+    } else if (this.isStationaryInBox) {
+      this.servicePitBox(dt);
+    } else if (!this.hasServicedInBox) {
+      const remaining = Math.max(0, stallX - pos.x);
+      car.speed = Math.min(limit, Math.sqrt(2 * 8 * remaining));
+      pos.x = Math.min(stallX, pos.x + car.speed * dt);
+      pos.z = THREE.MathUtils.lerp(laneZ, boxZ, THREE.MathUtils.smoothstep(pos.x, stallX - 18, stallX));
+      if (pos.x >= stallX) {
+        this.isStationaryInBox = true;
+        car.speed = 0;
+      }
+    } else {
+      const exiting = pos.x >= 355;
+      car.speed = Math.min(exiting ? 60 : limit, car.speed + (exiting ? 10 : 7) * dt);
+      pos.x += car.speed * dt;
+      const fastLane = THREE.MathUtils.lerp(boxZ, laneZ, THREE.MathUtils.smoothstep(pos.x, stallX, stallX + 18));
+      const merge = THREE.MathUtils.smoothstep(pos.x, 355, 560);
+      pos.z = THREE.MathUtils.lerp(fastLane, -127, merge);
+      if (merge >= 1) {
+        this.isInPitLane = this.hasServicedInBox = false;
+        this.lateralOffset = this.targetLateralOffset = 3;
+        this.lastClosestIdx = Math.round(pos.x * this.waypoints.length / this.totalTrackLength);
+        this.strategyTimer = this.controlTimer = this.perceptionTimer = 0;
+      }
     }
-    const baseDist = p1.accumulatedDistance ?? ((closestIdx / numPts) * this.totalTrackLength);
-    const segLen = p1.segmentLength ?? (Math.hypot(segDx, segDz) || (this.totalTrackLength / numPts));
-    this.distanceAlongTrack = (baseDist + segT * segLen) % this.totalTrackLength;
+
+    const dx = pos.x - car.prevPosition.x;
+    const dz = pos.z - car.prevPosition.z;
+    const travelled = Math.hypot(dx, dz);
+    if (travelled > 1e-6) car.yaw = getNearestAngle(car.yaw, Math.atan2(dx, dz));
+    car.visualSteerAngle = car.steerAngle = travelled > 1e-6
+      ? THREE.MathUtils.clamp((car.yaw - car.prevYaw) * car.wheelbase / travelled, -0.5, 0.5)
+      : 0;
+    for (let i = 0; i < 4; i++) car.wheelRotations[i] += travelled / 0.326;
+    this.currentInputs.brake = car.speed < prevSpeed || this.isStationaryInBox ? 0.65 : 0;
+    this.currentInputs.throttle = car.speed > prevSpeed ? 0.7 : 0;
+    car.gear = Math.max(1, Math.min(6, Math.floor(car.speed / 16)));
+    car.rpm = 1700 + 130 * car.speed / car.gear;
+    const track = projectTrack(pos.x, pos.z);
+    pos.y = track.y + 0.35;
+    this.position.set(pos.x, pos.y, pos.z);
+    if (!this.isEnteringPitTransition) this.distanceAlongTrack = track.s;
     this.trackProgressNormalized = this.distanceAlongTrack / this.totalTrackLength;
+    this.updateLapTiming(dt, pos.x, pos.z);
   }
 
   /**
@@ -1114,35 +1246,39 @@ export class AICarController {
       this.physics.position.x = stallX;
       this.physics.position.z = pitBoxZ;
       this.physics.yaw = Math.PI / 2;
-      this.pitTimer += dt;
-      this.pitProgress = Math.min(1.0, this.pitTimer / this.pitDuration);
-
-      // Midway through stop: Full vehicle repair (bodywork, wings, engine, suspension, tires)
-      if (this.pitTimer >= this.pitDuration * 0.5 && !this.hasServicedInBox) {
-        if (this.currentCompound !== this.nextPitCompound) {
-          this.currentCompound = this.nextPitCompound;
-        } else {
-          this.currentCompound = this.currentCompound === 'soft' ? 'medium' : 'soft';
-        }
-        this.compoundsUsed.add(this.currentCompound);
-        this.carModel.setTireCompoundVisuals(this.currentCompound);
-        this.physics.setTireCompound(this.currentCompound);
-        this.physics.repairFull();
-        this.carModel.repairWingVisuals();
-        this.isInEmergencyPitLap = false;
-      }
-
-      if (this.pitTimer >= this.pitDuration) {
-        this.isStationaryInBox = false;
-        this.hasServicedInBox = true;
-        this.pitStopsCount++;
-      }
+      this.servicePitBox(dt);
     }
 
     this.position.set(this.physics.position.x, this.physics.position.y, this.physics.position.z);
     this.currentInputs.brake = this.isStationaryInBox ? 0 : 0.45;
     this.currentInputs.throttle = 0;
     this.currentInputs.steering = 0;
+  }
+
+  private servicePitBox(dt: number): void {
+    this.pitTimer += dt;
+    this.pitProgress = Math.min(1.0, this.pitTimer / this.pitDuration);
+
+    // Midway through stop: Full vehicle repair (bodywork, wings, engine, suspension, tires)
+    if (this.pitTimer >= this.pitDuration * 0.5 && !this.hasServicedInBox) {
+      if (this.currentCompound !== this.nextPitCompound) {
+        this.currentCompound = this.nextPitCompound;
+      } else {
+        this.currentCompound = this.currentCompound === 'soft' ? 'medium' : 'soft';
+      }
+      this.compoundsUsed.add(this.currentCompound);
+      this.carModel.setTireCompoundVisuals(this.currentCompound);
+      this.physics.setTireCompound(this.currentCompound);
+      this.physics.repairFull();
+      this.carModel.repairWingVisuals();
+      this.isInEmergencyPitLap = false;
+      this.hasServicedInBox = true;
+    }
+
+    if (this.pitTimer >= this.pitDuration) {
+      this.isStationaryInBox = false;
+      this.pitStopsCount++;
+    }
   }
 
   /**
@@ -1205,13 +1341,20 @@ export class AICarController {
 
     const roll = THREE.MathUtils.lerp(this.physics.prevRoll, this.physics.roll, clampedAlpha);
 
-    this.position.set(x, y, z);
-    const vehicleWorldY = y + getCircuitVehicleVisualOffset(this.activeCircuit?.id);
+    const surface = this.activeCircuit?.id === 'barcelona_catalunya' ? roadAttitude(x, z, yaw) : null;
+    const vehicleWorldY = surface ? surface.y + 0.35 : y + getCircuitVehicleVisualOffset(this.activeCircuit?.id);
+    this.position.set(x, surface ? vehicleWorldY : y, z);
     this.carModel.group.position.set(x, vehicleWorldY, z);
-    this.carModel.group.rotation.set(0, yaw, roll);
+    const pitch = surface ? THREE.MathUtils.lerp(this.physics.prevPitch, this.physics.pitch, clampedAlpha) : 0;
+    this.carModel.group.rotation.set(
+      (surface?.pitch ?? 0) + pitch, yaw, (surface?.roll ?? 0) + roll, surface ? 'YXZ' : 'XYZ'
+    );
     if (this.carModel.contactShadowMesh) {
+      this.carModel.contactShadowMesh.rotation.x = -pitch;
       this.carModel.contactShadowMesh.rotation.z = -roll;
-      this.carModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(this.activeCircuit?.id, vehicleWorldY);
+      this.carModel.contactShadowMesh.position.y = getCircuitContactShadowLocalY(
+        this.activeCircuit?.id, vehicleWorldY - (surface?.y ?? 0)
+      );
     }
 
     const camDist = cameraPos ? Math.hypot(x - cameraPos.x, z - cameraPos.z) : 0;

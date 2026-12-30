@@ -1,6 +1,8 @@
-import { DrsZoneConfig } from '../circuits/ICircuit';
+import type { CircuitId, DrsZoneConfig } from '../circuits/ICircuit';
+import { projectTrack } from '../circuits/barcelona/BarcelonaLayout';
 
 export interface DrsEvaluationInput {
+  circuitId?: CircuitId;
   drsZones: readonly DrsZoneConfig[] | undefined;
   brake: number;
   inputDrs: boolean;
@@ -54,6 +56,15 @@ export function hasDrsBlockingDamageOrState(input: Pick<
   );
 }
 
+/** The main straight crosses the timing line, so its interval wraps through zero. */
+export function isInsideDrsZone(s: number, zones: readonly DrsZoneConfig[]): boolean {
+  return zones.some(({ startDistance, endDistance }) =>
+    startDistance <= endDistance
+      ? s >= startDistance && s < endDistance
+      : s >= startDistance || s < endDistance
+  );
+}
+
 /**
  * Evaluates whether DRS is available and open for the player vehicle.
  * When a circuit defines no automatic DRS zones (drsZones.length === 0),
@@ -70,12 +81,18 @@ export function evaluatePlayerDrsState(input: DrsEvaluationInput): DrsEvaluation
     };
   }
 
-  // Manual DRS mode when no track-specific DRS zones are configured
-  const hasZones = Boolean(input.drsZones && input.drsZones.length > 0);
-  const inDrsZone = hasZones ? true : true;
+  let inDrsZone = true;
+  if (input.circuitId === 'barcelona_catalunya' && input.drsZones?.length) {
+    const { carX, carZ } = input;
+    inDrsZone = false;
+    if (carX !== undefined && carZ !== undefined && Number.isFinite(carX) && Number.isFinite(carZ)) {
+      const { s, lateral } = projectTrack(carX, carZ);
+      inDrsZone = Math.abs(lateral) <= 9 && isInsideDrsZone(s, input.drsZones);
+    }
+  }
   const isDrsAvailable = inDrsZone;
 
-  if (input.brake > 0.05) {
+  if (!inDrsZone || input.brake > 0.05) {
     return {
       isDrsAvailable,
       isDrsOpen: false,

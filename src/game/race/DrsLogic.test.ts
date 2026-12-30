@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluatePlayerDrsState, toggleManualDrsInput } from './DrsLogic';
+import { sampleTrack } from '../circuits/barcelona/BarcelonaLayout';
+import { evaluatePlayerDrsState, isInsideDrsZone, toggleManualDrsInput } from './DrsLogic';
 
 const baseInput = {
   drsZones: [],
@@ -62,4 +63,43 @@ test('toggleManualDrsInput toggles open/closed when available and not braking', 
 test('toggleManualDrsInput refuses activation when unavailable or braking', () => {
   assert.deepEqual(toggleManualDrsInput(false, false, 0), { nextInputDrs: false, isDrsOpen: false });
   assert.deepEqual(toggleManualDrsInput(false, true, 0.5), { nextInputDrs: false, isDrsOpen: false });
+});
+
+const zones = [
+  { id: '1', name: 'Recta trasera', detectionDistance: 2900, startDistance: 3000, endDistance: 3350 },
+  { id: '2', name: 'Recta de meta', detectionDistance: 4200, startDistance: 4420, endDistance: 700 },
+];
+
+function barcelonaDrs(s: number, lateral = 0, brake = 0) {
+  const p = sampleTrack(s);
+  return evaluatePlayerDrsState({
+    ...baseInput, circuitId: 'barcelona_catalunya', drsZones: zones, inputDrs: true, brake,
+    carX: p.x - p.dz * lateral, carZ: p.z + p.dx * lateral,
+  });
+}
+
+test('Barcelona DRS opens only inside the designated zones and remains open across the line', () => {
+  for (const s of [3100, 4450, 4656, 0, 250, 699]) {
+    assert.equal(barcelonaDrs(s).isDrsOpen, true, 'distance ' + s);
+  }
+  for (const s of [701, 900, 2999, 3351, 4419]) {
+    const result = barcelonaDrs(s);
+    assert.equal(result.isDrsAvailable, false);
+    assert.equal(result.isDrsOpen, false);
+    assert.equal(result.shouldClearInputDrs, true);
+  }
+  assert.equal(isInsideDrsZone(3000, zones), true);
+  assert.equal(isInsideDrsZone(3350, zones), false);
+  assert.equal(isInsideDrsZone(4420, zones), true);
+  assert.equal(isInsideDrsZone(700, zones), false);
+});
+
+test('Barcelona DRS closes in the pit lane, off track and on braking', () => {
+  assert.equal(barcelonaDrs(25, 14.5).isDrsOpen, false);
+  assert.equal(barcelonaDrs(25, -9.1).isDrsOpen, false);
+  assert.equal(barcelonaDrs(25, 9).isDrsOpen, true);
+  assert.equal(barcelonaDrs(25, 0, 0.5).isDrsOpen, false);
+  const input = { ...baseInput, inputDrs: true, drsZones: zones };
+  assert.equal(evaluatePlayerDrsState({ ...input, circuitId: 'barcelona_catalunya' }).isDrsAvailable, false);
+  assert.equal(evaluatePlayerDrsState({ ...input, circuitId: 'square_apex' }).isDrsOpen, true);
 });

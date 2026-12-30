@@ -515,7 +515,7 @@ export default function App() {
     if (inputs.steering !== undefined) engineRef.current.inputs.steering = inputs.steering;
     if (inputs.handbrake !== undefined) engineRef.current.inputs.handbrake = inputs.handbrake;
     if (inputs.drs !== undefined) {
-      if (inputs.drs) {
+      if (inputs.drs && engineRef.current.physics.isDrsAvailable && engineRef.current.inputs.brake <= 0.05) {
         engineRef.current.inputs.drs = true;
         engineRef.current.physics.isDrsOpen = true;
       } else {
@@ -552,9 +552,10 @@ export default function App() {
 
       try {
         setLoadingProgress(15);
-        setLoadingStageText('Pre-cargando activos 3D, montañas alpinas y gradas...');
+        setLoadingStageText('Cargando los recursos del circuito...');
         await AssetPreloader.preloadAll((pct, stage) => {
-          setLoadingProgress(pct);
+          // Leave room for building the circuit, cars and shaders after preloading.
+          setLoadingProgress(15 + Math.round(pct * 0.35));
           setLoadingStageText(stage);
         }, config.circuitId);
 

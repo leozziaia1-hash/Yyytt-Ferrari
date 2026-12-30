@@ -13,6 +13,7 @@ import { Camera, Flame, Pause, Trophy, Wrench, AlertTriangle, Disc, Maximize, Mi
 import { GameTelemetry, RacingGameEngine } from '../game/RacingGameEngine';
 import { TIRE_COMPOUNDS, TireCompoundType } from '../game/physics/TireCompound';
 import { getCircuit } from '../game/circuits/CircuitRegistry';
+import { sampleTrack } from '../game/circuits/barcelona/BarcelonaLayout';
 import { computeMinimapPoint } from '../game/circuits/square/squareCircuitHelpers';
 
 interface HUDProps {
@@ -186,6 +187,24 @@ export const HUD = React.memo<HUDProps>(({
 
   // Active circuit metrics and Mini-map coordinates translation
   const activeCircuit = getCircuit(telemetryData.circuitId);
+  // Use the survey projection for both the course markings and the live position.
+  const barcelonaMap = React.useMemo(() => {
+    if (activeCircuit.id !== 'barcelona_catalunya') return null;
+    const project = (s: number) => {
+      const { x, z } = sampleTrack(s);
+      return computeMinimapPoint(x, z, activeCircuit.minimapConfig.bounds);
+    };
+    const drsPaths = activeCircuit.drsZones.map(({ startDistance, endDistance }) => {
+      const end = endDistance < startDistance ? endDistance + activeCircuit.totalLength : endDistance;
+      const segments = Math.ceil((end - startDistance) / 20) || 1;
+      return Array.from({ length: segments + 1 }, (_, i) => {
+        const p = project(startDistance + (end - startDistance) * i / segments);
+        return (i ? 'L' : 'M') + p.x.toFixed(2) + ' ' + p.y.toFixed(2);
+      }).join('');
+    });
+    return { finish: project(0), drsPaths };
+  }, [activeCircuit]);
+
   const posX = carPosition ? carPosition.x : telemetryData.carX;
   const posZ = carPosition ? carPosition.z : telemetryData.carZ;
   const yaw = carPosition ? carPosition.yaw : telemetryData.carYaw;
@@ -293,48 +312,72 @@ export const HUD = React.memo<HUDProps>(({
           {/* Left: Compact Circuit Mini-Map & Lap Chrono */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {/* Radar Mini-map */}
-            <div className="relative w-8 h-8 sm:w-10 sm:h-10 bg-neutral-900/90 rounded-xl border border-white/10 overflow-hidden shrink-0 flex items-center justify-center shadow-inner">
-              <svg viewBox={activeCircuit.minimapConfig.viewBox} className="w-full h-full p-0.5 opacity-80 overflow-visible">
-                <path
-                  d={activeCircuit.minimapConfig.svgTrackPath}
-                  fill="none"
-                  stroke="#52525b"
-                  strokeWidth={activeCircuit.id === 'square_apex' ? '7' : '10'}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d={activeCircuit.minimapConfig.svgTrackPath}
-                  fill="none"
-                  stroke={activeCircuit.id === 'singapore_marina' ? '#0ea5e9' : '#18181b'}
-                  strokeWidth={activeCircuit.id === 'square_apex' ? '4' : '5'}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {activeCircuit.id === 'square_apex' && activeCircuit.minimapConfig.pitLaneSvgPath && (
+            <div
+              className={`relative ${barcelonaMap ? 'w-12 h-8 sm:w-20 sm:h-10 md:w-24' : 'w-8 h-8 sm:w-10 sm:h-10'} bg-neutral-900/90 rounded-xl border border-white/10 overflow-hidden shrink-0 flex items-center justify-center shadow-inner`}
+              title={activeCircuit.name}
+            >
+              {/* Keep the map and live dot in the same square even in the wide Barcelona viewport. */}
+              <div className="relative w-full aspect-square shrink-0">
+                <svg
+                  viewBox={activeCircuit.minimapConfig.viewBox}
+                  className={`w-full h-full overflow-visible ${barcelonaMap ? '' : 'p-0.5 opacity-80'}`}
+                >
                   <path
-                    d={activeCircuit.minimapConfig.pitLaneSvgPath}
+                    d={activeCircuit.minimapConfig.svgTrackPath}
                     fill="none"
-                    stroke="#10b981"
-                    strokeWidth="2.5"
-                    strokeDasharray="2.5,2"
+                    stroke="#52525b"
+                    strokeWidth={barcelonaMap ? '5.5' : activeCircuit.id === 'square_apex' ? '7' : '10'}
                     strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
-                )}
-                {activeCircuit.id === 'square_apex' && (
-                  <line x1="47.1" y1="9.4" x2="47.1" y2="16.4" stroke="#ef4444" strokeWidth="3" />
-                )}
-              </svg>
-              <div
-                ref={radarDotRef}
-                className="absolute w-2 h-2 bg-red-500 rounded-full border border-white shadow-sm"
-                style={{
-                  left: `${Math.min(92, Math.max(8, mapX))}%`,
-                  top: `${Math.min(92, Math.max(8, mapY))}%`,
-                  transform: `translate(-50%, -50%) rotate(${carHeadingDeg}deg)`,
-                }}
-              >
-                <div className="w-0.5 h-1 bg-white mx-auto -mt-0.5 rounded-full" />
+                  <path
+                    d={activeCircuit.minimapConfig.svgTrackPath}
+                    fill="none"
+                    stroke={barcelonaMap ? '#e2e8f0' : activeCircuit.id === 'singapore_marina' ? '#0ea5e9' : '#18181b'}
+                    strokeWidth={barcelonaMap ? '2.6' : activeCircuit.id === 'square_apex' ? '4' : '5'}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {barcelonaMap && (
+                    <g>
+                      {barcelonaMap.drsPaths.map((d, i) => (
+                        <path key={i} d={d} fill="none" stroke="#34d399" strokeWidth="3.5" />
+                      ))}
+                      {activeCircuit.minimapConfig.pitLaneSvgPath && (
+                        <path d={activeCircuit.minimapConfig.pitLaneSvgPath} fill="none" stroke="#38bdf8" strokeWidth="1.5" />
+                      )}
+                      <line
+                        x1={barcelonaMap.finish.x} x2={barcelonaMap.finish.x}
+                        y1={barcelonaMap.finish.y - 4} y2={barcelonaMap.finish.y + 4}
+                        stroke="#fbbf24" strokeWidth="2.5"
+                      />
+                    </g>
+                  )}
+                  {activeCircuit.id === 'square_apex' && activeCircuit.minimapConfig.pitLaneSvgPath && (
+                    <path
+                      d={activeCircuit.minimapConfig.pitLaneSvgPath}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="2.5"
+                      strokeDasharray="2.5,2"
+                      strokeLinecap="round"
+                    />
+                  )}
+                  {activeCircuit.id === 'square_apex' && (
+                    <line x1="47.1" y1="9.4" x2="47.1" y2="16.4" stroke="#ef4444" strokeWidth="3" />
+                  )}
+                </svg>
+                <div
+                  ref={radarDotRef}
+                  className="absolute w-2 h-2 bg-red-500 rounded-full border border-white shadow-sm"
+                  style={{
+                    left: `${Math.min(92, Math.max(8, mapX))}%`,
+                    top: `${Math.min(92, Math.max(8, mapY))}%`,
+                    transform: `translate(-50%, -50%) rotate(${carHeadingDeg}deg)`,
+                  }}
+                >
+                  <div className="w-0.5 h-1 bg-white mx-auto -mt-0.5 rounded-full" />
+                </div>
               </div>
             </div>
 
@@ -430,7 +473,9 @@ export const HUD = React.memo<HUDProps>(({
               onClick={handleDrsTrigger}
               title={
                 !telemetryData.isDrsAvailable
-                  ? 'DRS bloqueado (en boxes, salida o alerón/neumáticos dañados)'
+                  ? barcelonaMap
+                    ? 'DRS no disponible. Las zonas de activación aparecen en verde en el mapa.'
+                    : 'DRS bloqueado (en boxes, salida o alerón/neumáticos dañados)'
                   : telemetryData.isDrsOpen
                     ? 'Cerrar DRS (Freno automático o Tocar botón)'
                     : 'Activar DRS Manual (Boost de velocidad y aceleración)'

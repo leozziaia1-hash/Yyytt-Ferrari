@@ -25,6 +25,7 @@ import {
 } from './CircuitWaypoints';
 import { ICircuitDefinition } from '../circuits/ICircuit';
 import { getCircuit } from '../circuits/CircuitRegistry';
+import { projectTrack } from '../circuits/barcelona/BarcelonaLayout';
 import { VehiclePhysics } from '../physics/VehiclePhysics';
 import { ParticleSystem } from '../particles/ParticleSystem';
 import { EngineSound } from '../audio/EngineSound';
@@ -309,16 +310,22 @@ export class CareerRaceManager {
     const trackLen = this.activeCircuit.totalLength;
     const paceSpeed = this.activeCircuit.racePaceSpeed;
 
-    const playerProj = getPreciseTrackDistanceAtPosition(
-      playerPhysics.position.x,
-      playerPhysics.position.z,
-      this.lastPlayerClosestIdx,
-      pts,
-      trackLen,
-      this._playerProjScratch
-    );
-    this.lastPlayerClosestIdx = playerProj.closestIdx;
-    const playerDistOnLap = playerProj.distanceAlongTrack;
+    let playerDistOnLap: number;
+    if (this.activeCircuit.id === 'barcelona_catalunya') {
+      // Project onto segments, including the final metres just before the timing line.
+      playerDistOnLap = projectTrack(playerPhysics.position.x, playerPhysics.position.z).s;
+    } else {
+      const playerProj = getPreciseTrackDistanceAtPosition(
+        playerPhysics.position.x,
+        playerPhysics.position.z,
+        this.lastPlayerClosestIdx,
+        pts,
+        trackLen,
+        this._playerProjScratch
+      );
+      this.lastPlayerClosestIdx = playerProj.closestIdx;
+      playerDistOnLap = playerProj.distanceAlongTrack;
+    }
     const playerProgressScore = (playerLapCount - 1) * trackLen + playerDistOnLap;
 
     let compCount = 0;

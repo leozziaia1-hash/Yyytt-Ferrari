@@ -3740,7 +3740,8 @@ export class CarModel {
    */
   public getFrontWingScrapeWorldPositions(
     leftOut: THREE.Vector3,
-    rightOut: THREE.Vector3
+    rightOut: THREE.Vector3,
+    elevationAt?: (x: number, z: number) => number
   ): { leftScraping: boolean; rightScraping: boolean } {
     let leftScraping = false;
     let rightScraping = false;
@@ -3749,9 +3750,10 @@ export class CarModel {
       this._scratchWingL.set(-0.95, this.ferrari ? .108 : .04, this.ferrari ? 2.65 : 2.24);
       this.frontWingLeftGroup.localToWorld(this._scratchWingL);
       leftOut.copy(this._scratchWingL);
-      if (leftOut.y <= 0.06 || this.frontWingDragIntensity.left > 0.04) {
+      const leftOutY = elevationAt?.(leftOut.x, leftOut.z) ?? 0;
+      if (leftOut.y <= leftOutY + 0.06 || this.frontWingDragIntensity.left > 0.04) {
         leftScraping = true;
-        leftOut.y = Math.min(0.055, Math.max(0.02, leftOut.y));
+        leftOut.y = THREE.MathUtils.clamp(leftOut.y, leftOutY + 0.02, leftOutY + 0.055);
       }
     } else {
       leftOut.set(0, -999, 0);
@@ -3761,9 +3763,10 @@ export class CarModel {
       this._scratchWingR.set(0.95, this.ferrari ? .108 : .04, this.ferrari ? 2.65 : 2.24);
       this.frontWingRightGroup.localToWorld(this._scratchWingR);
       rightOut.copy(this._scratchWingR);
-      if (rightOut.y <= 0.06 || this.frontWingDragIntensity.right > 0.04) {
+      const rightOutY = elevationAt?.(rightOut.x, rightOut.z) ?? 0;
+      if (rightOut.y <= rightOutY + 0.06 || this.frontWingDragIntensity.right > 0.04) {
         rightScraping = true;
-        rightOut.y = Math.min(0.055, Math.max(0.02, rightOut.y));
+        rightOut.y = THREE.MathUtils.clamp(rightOut.y, rightOutY + 0.02, rightOutY + 0.055);
       }
     } else {
       rightOut.set(0, -999, 0);
@@ -3777,18 +3780,21 @@ export class CarModel {
    */
   public getRearWingScrapeWorldPositions(
     leftOut: THREE.Vector3,
-    rightOut: THREE.Vector3
+    rightOut: THREE.Vector3,
+    elevationAt?: (x: number, z: number) => number
   ): void {
     if (this.wingGroup && this.wingGroup.visible) {
       this._scratchWingL.set(-0.46, 0.04, -1.90);
       this.wingGroup.localToWorld(this._scratchWingL);
       leftOut.copy(this._scratchWingL);
-      leftOut.y = Math.min(0.06, Math.max(0.02, leftOut.y));
+      const leftOutY = elevationAt?.(leftOut.x, leftOut.z) ?? 0;
+      leftOut.y = THREE.MathUtils.clamp(leftOut.y, leftOutY + 0.02, leftOutY + 0.06);
 
       this._scratchWingR.set(0.46, 0.04, -1.90);
       this.wingGroup.localToWorld(this._scratchWingR);
       rightOut.copy(this._scratchWingR);
-      rightOut.y = Math.min(0.06, Math.max(0.02, rightOut.y));
+      const rightOutY = elevationAt?.(rightOut.x, rightOut.z) ?? 0;
+      rightOut.y = THREE.MathUtils.clamp(rightOut.y, rightOutY + 0.02, rightOutY + 0.06);
     } else {
       leftOut.set(0, -999, 0);
       rightOut.set(0, -999, 0);
