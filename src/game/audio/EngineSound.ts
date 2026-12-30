@@ -1,3 +1,6 @@
+import { RivalVoice, rivalGain } from './RivalVoice';
+import type { AICarController } from '../ai/AICarController';
+import type { VehiclePhysics } from '../physics/VehiclePhysics';
 import { V12Audio } from './V12Audio';
 import { acousticRpm } from './V12Synth';
 import { loadAuthenticSkidBuffer } from './skidAudioData';
@@ -29,12 +32,8 @@ export class EngineSound {
   private engineBusGain: GainNode | null = null;
 
   private player?: V12Audio;
-  private rival?: V12Audio;
-  private rivalBusGain: GainNode | null = null;
-  private rivalPanner: StereoPannerNode | null = null;
+  private voices: RivalVoice[] = [];
   private rivalSeen = 0;
-  private rivalDistance = 0;
-  private radialVelocity = 0;
 
   private windBuffer: AudioBuffer | null = null;
   private windSource: AudioBufferSourceNode | null = null;
@@ -121,15 +120,7 @@ export class EngineSound {
       this.engineBusGain.connect(this.masterGain);
 
       this.player = new V12Audio(this.ctx, this.engineBusGain, 42012);
-      this.rivalBusGain = this.ctx.createGain();
-      this.rivalBusGain.gain.value = 0;
-      if (this.ctx.createStereoPanner) {
-        this.rivalPanner = this.ctx.createStereoPanner();
-        this.rivalBusGain.connect(this.rivalPanner).connect(this.engineBusGain);
-      } else {
-        this.rivalBusGain.connect(this.engineBusGain);
-      }
-      this.rival = new V12Audio(this.ctx, this.rivalBusGain, 6123);
+      this.voices.push(new RivalVoice(this.ctx, this.engineBusGain, 6123));
       this.applyMix();
       this.setupWindNodes();
 
@@ -404,59 +395,106 @@ export class EngineSound {
     rivalSpeedMs: number = 0,
     dt = 1 / 120
   ): void {
-    if (!this.isInitialized || !this.ctx || !this.rivalBusGain || !this.isEngineSoundEnabled || this.isMuted) return;
+    if (!this.isInitialized || !this.isEngineSoundEnabled || this.isMuted) return;
+    this.voices[1]?.silence();
+    const dx = rivalPos.x - playerPos.x,
+      dz = rivalPos.z - playerPos.z;
+    this.voices[0]?.update(
+      'online',
+      dx,
+      dz,
+      playerYaw,
+      rivalRpm,
+      rivalGear,
+      rivalSpeedMs,
+      dt,
+      rivalGain(Math.hypot(dx, dz))
+    );
+    this.rivalSeen = performance.now();
+  }
 
-    const dx = rivalPos.x - playerPos.x;
-    const dz = rivalPos.z - playerPos.z;
-    const dist = Math.sqrt(dx * dx + dz * dz);
-
-    const maxAudibleDist = 95.0; // Audible range in meters
-    const currentTime = this.ctx.currentTime;
-    const schedTime = currentTime;
-
-    if (dist > maxAudibleDist) {
+  // Two spatial voices at most, with hysteresis and a shared gain budget.
+  public updateGrid(cars: readonly AICarController[], player: VehiclePhysics, dt: number, level: number) {
+    if (!this.isInitialized || !this.ctx || !this.engineBusGain || !this.isEngineSoundEnabled || this.isMuted)
+      return;
+    if (level <= 0 || !cars.length) {
       this.silenceRival();
       return;
     }
-
-    // Quadratic distance attenuation for natural acoustic falloff
-    const normDist = dist / maxAudibleDist;
-    const distAtten = (1.0 - normDist) * (1.0 - normDist);
-    const masterRivalVol = distAtten * 0.35;
-    this.rivalBusGain.gain.setTargetAtTime(masterRivalVol, schedTime, 0.035);
-
-    // 3D Stereo Panning relative to player vehicle's yaw orientation
-    if (this.rivalPanner) {
-      const rightX = Math.cos(playerYaw);
-      const rightZ = -Math.sin(playerYaw);
-      const dotRight = (dx * rightX + dz * rightZ) / Math.max(1.0, dist);
-      const pan = Math.max(-1.0, Math.min(1.0, dotRight * 1.45));
-      this.rivalPanner.pan.setTargetAtTime(pan, schedTime, 0.035);
+    const a = this.voices[0];
+    if (cars.length > 1 && !this.voices[1]) {
+      const b = new RivalVoice(this.ctx, this.engineBusGain, 9173);
+      b.synth.frame.mix = a.synth.frame.mix;
+      this.voices.push(b);
     }
-
-    if (!this.rival) return;
-    // The AI passes fixed simulation time, even when several steps share a video frame.
-    const radial = (dist - this.rivalDistance) / Math.max(dt, 0.001);
-    this.radialVelocity = this.rivalSeen
-      ? this.radialVelocity + (Math.max(-92, Math.min(92, radial)) - this.radialVelocity) * (1 - Math.exp(-dt * 16))
+    const b = this.voices[1];
+    let first: AICarController | undefined, second: AICarController | undefined;
+    let near = Infinity,
+      next = Infinity;
+    for (const car of cars) {
+      const p = car.physics.position;
+      const d = Math.hypot(p.x - player.position.x, p.z - player.position.z);
+      if (car.retired || d >= 90 || !car.physics.rpm) continue;
+      const rank = d - (car.team.id === a.id || car.team.id === b?.id ? 3 : 0);
+      if (rank < near) {
+        second = first;
+        next = near;
+        first = car;
+        near = rank;
+      } else if (rank < next) {
+        second = car;
+        next = rank;
+      }
+    }
+    if (b && (first?.team.id === b.id || second?.team.id === a.id)) {
+      const swap = first;
+      first = second;
+      second = swap;
+    }
+    const left = first
+      ? rivalGain(
+          Math.hypot(
+            first.physics.position.x - player.position.x,
+            first.physics.position.z - player.position.z
+          )
+        )
       : 0;
-    this.rivalDistance = dist;
+    const right = second
+      ? rivalGain(
+          Math.hypot(
+            second.physics.position.x - player.position.x,
+            second.physics.position.z - player.position.z
+          )
+        )
+      : 0;
+    const scale = Math.min(1, level) * Math.min(1, 0.18 / Math.max(0.001, left + right));
+    for (let i = 0; i < this.voices.length; i++) {
+      const car = i ? second : first;
+      if (!car) {
+        this.voices[i].silence();
+        continue;
+      }
+      const p = car.physics;
+      this.voices[i].update(
+        car.team.id,
+        p.position.x - player.position.x,
+        p.position.z - player.position.z,
+        player.yaw,
+        p.rpm,
+        p.gear,
+        p.speed,
+        dt,
+        (i ? right : left) * scale,
+        car.currentInputs.throttle,
+        car.currentInputs.brake
+      );
+    }
     this.rivalSeen = performance.now();
-    const f = this.rival.frame;
-    f.rpm = acousticRpm(rivalRpm) * 343 / (343 + this.radialVelocity);
-    f.braking = f.speed - rivalSpeedMs > dt * 3;
-    f.throttle = f.braking ? 0 : Math.min(1, Math.abs(rivalSpeedMs) / 30);
-    f.speed = rivalSpeedMs;
-    f.gear = rivalGear;
-    this.rival.send();
   }
 
   private silenceRival(): void {
-    if (!this.rivalSeen || !this.rival || !this.ctx) return;
     this.rivalSeen = 0;
-    this.rivalBusGain?.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
-    this.rival.frame.rpm = 0;
-    this.rival.send();
+    for (const v of this.voices) v.silence();
   }
 
   public triggerBackfire(_isHighRpm = false): void {
@@ -914,7 +952,7 @@ export class EngineSound {
   private applyMix(): void {
     const s = this.layersState;
     const mix = +s.base | (+s.v12 << 1) | (+s.intake << 2) | (+s.whistle << 3) | (+s.engineFilter << 4);
-    for (const voice of [this.player, this.rival]) {
+    for (const voice of [this.player, ...this.voices.map((v) => v.synth)]) {
       if (!voice) continue;
       voice.frame.mix = mix;
       voice.send();
@@ -958,9 +996,9 @@ export class EngineSound {
       this.runoffSound?.tone.disconnect();
       this.runoffSound = undefined;
       this.player?.dispose();
-      this.rival?.dispose();
+      for (const v of this.voices) v.dispose();
+      this.voices = [];
       this.rivalSeen = 0;
-      this.rivalPanner?.disconnect();
       this.windSource?.stop(); this.windSource?.disconnect();
       this.sourceSkid?.stop(); this.sourceSkid?.disconnect();
       this.skidGain?.disconnect();
@@ -971,7 +1009,6 @@ export class EngineSound {
       this.scrapeBandpass?.disconnect();
       this.scrapeGain?.disconnect();
       this.scrapeMetallicGain?.disconnect();
-      this.rivalBusGain?.disconnect();
       this.engineBusGain?.disconnect();
       this.masterGain?.disconnect();
       this.masterDcBlocker?.disconnect();

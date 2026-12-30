@@ -12,7 +12,7 @@ import { TitleScreen } from './TitleScreen';
 import { MainMenuDashboard } from './MainMenuDashboard';
 import { CameraDistanceMode, CameraViewMode } from '../game/RacingGameEngine';
 import { MultiplayerRoomState } from '../game/multiplayer/MultiplayerClient';
-import { RaceDifficulty, RaceLapOption, CustomLiverySettings, CareerSeasonState } from '../game/career/CareerTypes';
+import { type GridSize, RaceDifficulty, RaceLapOption, CustomLiverySettings, CareerSeasonState } from '../game/career/CareerTypes';
 import { TireCompoundType } from '../game/physics/TireCompound';
 import { CircuitId } from '../game/circuits/ICircuit';
 import { menuMusic } from '../utils/menuMusicManager';
@@ -24,7 +24,9 @@ export interface StartScreenProps {
     laps: RaceLapOption,
     difficulty: RaceDifficulty,
     startingCompound: TireCompoundType,
-    circuitId?: CircuitId
+    circuitId?: CircuitId,
+    gridSize?: GridSize,
+    rivalLevel?: number
   ) => void;
   onStartCareerMode?: (
     cameraDistance: CameraDistanceMode,
@@ -32,7 +34,9 @@ export interface StartScreenProps {
     laps: RaceLapOption,
     difficulty: RaceDifficulty,
     startingCompound: TireCompoundType,
-    circuitId?: CircuitId
+    circuitId?: CircuitId,
+    gridSize?: GridSize,
+    rivalLevel?: number
   ) => void;
   onOpenLiveryStudio?: () => void;
   customLivery?: CustomLiverySettings;

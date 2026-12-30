@@ -28,7 +28,7 @@ import {
   saveLivery,
   loadCareerSeason,
   saveCareerSeason,
-  getFiaPointsForPosition,
+  scoreRound, type GridSize,
 } from './game/career/CareerTypes';
 import { CircuitId } from './game/circuits/ICircuit';
 import { getCircuit } from './game/circuits/CircuitRegistry';
@@ -58,6 +58,7 @@ export default function App() {
 
   // Custom Livery & Career Season State
   const [customLivery, setCustomLivery] = useState<CustomLiverySettings>(() => loadSavedLivery());
+  const scoringSeason = useRef(false);
   const [careerSeason, setCareerSeason] = useState<CareerSeasonState>(() => loadCareerSeason());
   const [showLiveryStudio, setShowLiveryStudio] = useState(false);
   const [isCinematicActive, setIsCinematicActive] = useState(false);
@@ -87,6 +88,8 @@ export default function App() {
     difficulty: RaceDifficulty;
     startingCompound: TireCompoundType;
     isCareerCinematic?: boolean;
+    gridSize?: GridSize;
+    rivalLevel?: number;
   } | null>(null);
 
   const customFilesRef = useRef<{ car1?: File; car2?: File; crew?: File }>({});
@@ -197,6 +200,8 @@ export default function App() {
       difficulty: RaceDifficulty;
       startingCompound: TireCompoundType;
       isCareerCinematic?: boolean;
+      gridSize?: GridSize;
+      rivalLevel?: number;
     }) => Promise<void>
   >(null!);
 
@@ -536,6 +541,8 @@ export default function App() {
       difficulty: RaceDifficulty;
       startingCompound: TireCompoundType;
       isCareerCinematic?: boolean;
+      gridSize?: GridSize;
+      rivalLevel?: number;
     }) => {
       // Smooth, gradual fade-out of menu music as loading screen appears
       menuMusic.pause(1600);
@@ -567,7 +574,19 @@ export default function App() {
           eng = new RacingGameEngine(containerRef.current, config.circuitId, ferrari);
           engineRef.current = eng;
           eng.cinematicDirector.onShotChange = (info) => setCinematicShotInfo(info);
-          eng.subscribeTelemetry((t) => setTelemetry(t));
+          scoringSeason.current = false;
+          eng.subscribeTelemetry((t) => {
+            setTelemetry(t);
+            // The engine reuses its telemetry object. Detect the finish here once per season start.
+            const entries = t.careerLeaderboard;
+            if (!scoringSeason.current || !entries?.some(e => e.isPlayer && e.isFinished)) return;
+            scoringSeason.current = false;
+            setCareerSeason(prev => {
+              const next = scoreRound(prev, entries);
+              saveCareerSeason(next);
+              return next;
+            });
+          });
         } else if (eng && eng.activeCircuit.id !== config.circuitId) {
           eng.setCircuit(config.circuitId);
           eng.cinematicDirector.onShotChange = (info) => setCinematicShotInfo(info);
@@ -613,7 +632,8 @@ export default function App() {
           if (config.mode === 'career') {
             setIsMultiplayer(false);
             setTotalRaceLaps(config.laps as number);
-            eng.initCareerRace(config.laps as RaceLapOption, config.difficulty, config.startingCompound, customLivery);
+            eng.initCareerRace(config.laps as RaceLapOption, config.difficulty, config.startingCompound, customLivery, config.gridSize, config.rivalLevel);
+            scoringSeason.current = !!config.isCareerCinematic;
           } else if (config.mode === 'practice') {
             setIsMultiplayer(false);
             setTotalRaceLaps(999);
@@ -691,7 +711,9 @@ export default function App() {
     laps: RaceLapOption = 9,
     difficulty: RaceDifficulty = 'medium',
     startingCompound: TireCompoundType = 'soft',
-    circuitId?: CircuitId
+    circuitId?: CircuitId,
+    gridSize: GridSize = 6,
+    rivalLevel = 100
   ) => {
     startRaceWithLoadingScreen({
       circuitId: circuitId || selectedCircuit,
@@ -702,6 +724,8 @@ export default function App() {
       difficulty,
       startingCompound,
       isCareerCinematic: true,
+      gridSize,
+      rivalLevel,
     });
   };
 
@@ -712,7 +736,9 @@ export default function App() {
     laps: RaceLapOption = 20,
     difficulty: RaceDifficulty = 'medium',
     startingCompound: TireCompoundType = 'soft',
-    circuitId?: CircuitId
+    circuitId?: CircuitId,
+    gridSize: GridSize = 6,
+    rivalLevel = 100
   ) => {
     startRaceWithLoadingScreen({
       circuitId: circuitId || selectedCircuit,
@@ -723,6 +749,8 @@ export default function App() {
       difficulty,
       startingCompound,
       isCareerCinematic: false,
+      gridSize,
+      rivalLevel,
     });
   };
 
@@ -798,55 +826,6 @@ export default function App() {
     const fresh = loadCareerSeason();
     setCareerSeason(fresh);
   }, []);
-
-  // Career Championship Points Calculation upon Race Finish
-  useEffect(() => {
-    if (!telemetry.careerLeaderboard || telemetry.careerLeaderboard.length === 0) return;
-    const playerEntry = telemetry.careerLeaderboard.find((e) => e.isPlayer);
-    if (!playerEntry || !playerEntry.isFinished || playerEntry.position === undefined) return;
-
-    setCareerSeason((prev) => {
-      // Prevent duplicate awarding for the current round
-      if (prev.lastRaceResult && prev.lastRaceResult.position === playerEntry.position) return prev;
-      const pts = getFiaPointsForPosition(playerEntry.position);
-      const objectiveMet = playerEntry.position <= prev.teamObjective.targetPosition;
-
-      const updatedStandings = prev.standings.map((driver) => {
-        if (driver.isPlayer) {
-          return {
-            ...driver,
-            points: driver.points + pts,
-            wins: playerEntry.position === 1 ? driver.wins + 1 : driver.wins,
-            podiums: playerEntry.position <= 3 ? driver.podiums + 1 : driver.podiums,
-          };
-        } else {
-          const rivalEntry = telemetry.careerLeaderboard?.find((e) => !e.isPlayer);
-          const rivalPos = rivalEntry?.position || (playerEntry.position === 1 ? 2 : 1);
-          const rivalPts = getFiaPointsForPosition(rivalPos);
-          return {
-            ...driver,
-            points: driver.points + rivalPts,
-            wins: rivalPos === 1 ? driver.wins + 1 : driver.wins,
-            podiums: rivalPos <= 3 ? driver.podiums + 1 : driver.podiums,
-          };
-        }
-      });
-
-      const nextRound = Math.min(prev.currentRound + 1, prev.totalRounds);
-      const newSeasonState: CareerSeasonState = {
-        ...prev,
-        currentRound: nextRound,
-        standings: updatedStandings,
-        lastRaceResult: {
-          position: playerEntry.position,
-          pointsAwarded: pts,
-          objectiveMet,
-        },
-      };
-      saveCareerSeason(newSeasonState);
-      return newSeasonState;
-    });
-  }, [telemetry.careerLeaderboard]);
 
   // Start Free Practice / Time Trial Solo Mode (Modo 1 Solo Jugador - Vueltas Libres)
   const handleStartFreePractice = (

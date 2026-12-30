@@ -4,7 +4,16 @@
 
 import { TireCompoundType } from '../physics/TireCompound';
 
-export type RaceDifficulty = 'easy' | 'medium' | 'hard';
+export type RaceDifficulty = 'easy' | 'amateur' | 'medium' | 'expert' | 'hard';
+export const gridSizes = [2, 6, 10, 20] as const;
+export type GridSize = (typeof gridSizes)[number];
+export const levels: { id: RaceDifficulty; name: string; description: string }[] = [
+  { id: 'easy', name: 'Novato', description: 'Frena pronto y deja más espacio.' },
+  { id: 'amateur', name: 'Amateur', description: 'Busca huecos amplios en las rectas.' },
+  { id: 'medium', name: 'Profesional', description: 'Ritmo constante y ataques calculados.' },
+  { id: 'expert', name: 'Experto', description: 'Apura las frenadas y defiende el interior.' },
+  { id: 'hard', name: 'Leyenda', description: 'Máxima precisión y presión sostenida.' },
+];
 export type RaceLapOption = 9 | 20 | 50;
 
 export interface TeamLiveryConfig {
@@ -13,15 +22,15 @@ export interface TeamLiveryConfig {
   driverName: string;
   driverCode: string;
   teamName: string;
-  primaryColor: string;       // Hex string e.g. '#1d4ed8'
-  secondaryColor: string;     // Accent / Pods e.g. '#ef4444'
-  accentColor: string;        // Stripes / Endplates
+  primaryColor: string; // Hex string e.g. '#1d4ed8'
+  secondaryColor: string; // Accent / Pods e.g. '#ef4444'
+  accentColor: string; // Stripes / Endplates
   haloColor: string;
   sponsorName: string;
   teamColorHex: number;
   teamColorCss: string;
-  pitStallX: number;          // Pit lane X dock position (-24, -12, 0, 12, 24)
-  pitStallZ: number;          // Pit lane Z dock position (-116.0)
+  pitStallX: number; // Pit lane X dock position (-24, -12, 0, 12, 24)
+  pitStallZ: number; // Pit lane Z dock position (-116.0)
 }
 
 export const RACE_TEAMS: TeamLiveryConfig[] = [
@@ -31,9 +40,9 @@ export const RACE_TEAMS: TeamLiveryConfig[] = [
     driverName: 'M. Verstappen',
     driverCode: 'VER',
     teamName: 'Oracle Red Bull Racing',
-    primaryColor: '#040814',     // Authentic Red Bull Matte Midnight Navy Blue
-    secondaryColor: '#cc0022',   // Charging Bull Crimson Red
-    accentColor: '#fec008',      // Sunburst Solar Yellow
+    primaryColor: '#040814', // Authentic Red Bull Matte Midnight Navy Blue
+    secondaryColor: '#cc0022', // Charging Bull Crimson Red
+    accentColor: '#fec008', // Sunburst Solar Yellow
     haloColor: '#0c0f16',
     sponsorName: 'ORACLE RED BULL',
     teamColorHex: 0x050a16,
@@ -47,8 +56,8 @@ export const RACE_TEAMS: TeamLiveryConfig[] = [
     driverName: 'C. Leclerc',
     driverCode: 'LEC',
     teamName: 'Scuderia Corsa',
-    primaryColor: '#dc2626',     // Rosso Corsa
-    secondaryColor: '#facc15',   // Modena Yellow
+    primaryColor: '#dc2626', // Rosso Corsa
+    secondaryColor: '#facc15', // Modena Yellow
     accentColor: '#ffffff',
     haloColor: '#0f172a',
     sponsorName: 'SANTANDER',
@@ -58,6 +67,41 @@ export const RACE_TEAMS: TeamLiveryConfig[] = [
     pitStallZ: -116.0,
   },
 ];
+
+const teams = [
+  ['Aurora', '#008478', '#54f1cd', 'A. Ríos', 'RIO', 'M. Vidal', 'VID'],
+  ['Tempest', '#2046bd', '#f9d136', 'C. Park', 'PAR', 'S. Weber', 'WEB'],
+  ['Cobalto', '#ee7317', '#182341', 'I. Ferri', 'FER', 'R. Reyes', 'REY'],
+  ['Sylvan', '#177044', '#b6f14c', 'J. Soto', 'SOT', 'K. Ito', 'ITO'],
+  ['Delta', '#ececed', '#ba1844', 'L. Dubois', 'DUB', 'F. Costa', 'COS'],
+  ['Boreal', '#783cc7', '#f597da', 'T. Alves', 'ALV', 'V. Lind', 'LIN'],
+  ['Zenit', '#37a0d4', '#fafafa', 'E. Costa', 'ECO', 'H. Silva', 'SIL'],
+  ['Solana', '#efbe16', '#202231', 'N. Santos', 'SAN', 'J. Luna', 'LUN'],
+  ['Nox', '#353740', '#f54980', 'P. Vega', 'VEG', 'B. Hayes', 'HAY'],
+];
+teams.forEach(([teamName, primaryColor, accentColor, a, ac, b, bc], i) => {
+  for (const [j, driverName, driverCode] of [
+    [0, a, ac],
+    [1, b, bc],
+  ] as const) {
+    RACE_TEAMS.push({
+      id: driverCode.toLowerCase(),
+      driverName,
+      driverCode,
+      teamName,
+      driverNumber: String(21 + i * 2 + j),
+      primaryColor,
+      accentColor,
+      secondaryColor: '#141b27',
+      haloColor: '#161b20',
+      sponsorName: teamName.toUpperCase(),
+      teamColorCss: primaryColor,
+      teamColorHex: parseInt(primaryColor.slice(1), 16),
+      pitStallX: [-48, -41, -34, -15, -8, -1, 6, 13, 30][i],
+      pitStallZ: -116,
+    });
+  }
+});
 
 export interface DriverLeaderboardEntry {
   id: string;
@@ -83,12 +127,14 @@ export interface DriverLeaderboardEntry {
   totalRaceTime: number;
   isPlayer: boolean;
   isFinished: boolean;
+  retired?: boolean;
   finishPosition?: number;
   hasPenalty: boolean;
   penaltySeconds: number;
 }
 
 export interface CareerRaceConfig {
+  gridSize?: GridSize;
   totalLaps: RaceLapOption;
   difficulty: RaceDifficulty;
   startingCompound: TireCompoundType;
@@ -264,4 +310,42 @@ export function saveCareerSeason(season: CareerSeasonState): void {
   } catch (e) {
     console.error('Error saving career season:', e);
   }
+}
+
+// Score by stable driver ID. Drivers sitting out a round retain their points.
+export function scoreRound(prev: CareerSeasonState, entries: DriverLeaderboardEntry[]): CareerSeasonState {
+  const player = entries.find((e) => e.isPlayer);
+  if (!player?.isFinished) return prev;
+  const standings = new Map(prev.standings.map((d) => [d.id, d]));
+  for (const entry of entries) {
+    const { id, driverName, driverCode, driverNumber, teamName, teamColorCss, isPlayer, position } = entry;
+    const old = standings.get(id);
+    const classified = !entry.retired;
+    standings.set(id, {
+      id,
+      driverName,
+      driverCode,
+      driverNumber,
+      teamName,
+      teamColorCss,
+      isPlayer,
+      points: (old?.points ?? 0) + (classified ? getFiaPointsForPosition(position) : 0),
+      wins: (old?.wins ?? 0) + Number(classified && position === 1),
+      podiums: (old?.podiums ?? 0) + Number(classified && position <= 3),
+    });
+  }
+  const objectiveMet = player.position <= prev.teamObjective.targetPosition;
+  return {
+    ...prev,
+    currentRound: Math.min(prev.currentRound + 1, prev.totalRounds),
+    standings: [...standings.values()].sort(
+      (a, b) => b.points - a.points || b.wins - a.wins || b.podiums - a.podiums
+    ),
+    teamObjective: { ...prev.teamObjective, achieved: prev.teamObjective.achieved || objectiveMet },
+    lastRaceResult: {
+      position: player.position,
+      pointsAwarded: getFiaPointsForPosition(player.position),
+      objectiveMet,
+    },
+  };
 }

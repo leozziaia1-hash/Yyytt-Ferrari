@@ -31,7 +31,7 @@ import { RivalTelemetryData } from './multiplayer/MultiplayerClient';
 import { RivalCarInterpolator } from './multiplayer/RivalCarInterpolator';
 import { TireCompoundType } from './physics/TireCompound';
 import { CareerRaceManager } from './career/CareerRaceManager';
-import { CareerRaceConfig, DriverLeaderboardEntry, RaceDifficulty, RaceLapOption, CustomLiverySettings, liverySettingsToTeamConfig } from './career/CareerTypes';
+import { type GridSize, CareerRaceConfig, DriverLeaderboardEntry, RaceDifficulty, RaceLapOption, CustomLiverySettings, liverySettingsToTeamConfig } from './career/CareerTypes';
 import { AICarController } from './ai/AICarController';
 import { CircuitId, ICircuitDefinition, ITrackWorld } from './circuits/ICircuit';
 import { getCircuit } from './circuits/CircuitRegistry';
@@ -676,6 +676,7 @@ export class RacingGameEngine {
       this.syncCarModel(dt, alpha);
       if (!this.isFreePractice && !this.isMultiplayer) {
         this.careerRaceManager.updateVisuals(dt, alpha, this.camera.position);
+        this.audio.updateGrid(this.careerRaceManager.aiCars, this.physics, dt, this.careerRaceManager.rivalLevel);
       }
 
       // 4. Dynamic Props sub-frame visual interpolation & Grandstand Crowd Dynamics
@@ -1140,7 +1141,7 @@ export class RacingGameEngine {
         this.spray.emit(this.rivalPhysics, this.particles, dt);
       } else if (!this.isFreePractice) {
         for (const ai of this.careerRaceManager.aiCars) {
-          if (ai.carModel.group.position.distanceToSquared(carPos) < 160 * 160)
+          if (!ai.retired && ai.carModel.group.position.distanceToSquared(carPos) < 160 * 160)
             this.spray.emit(ai.physics, this.particles, dt);
         }
       }
@@ -1905,7 +1906,9 @@ export class RacingGameEngine {
     this.rivalPhysics.runoff?.reset();
   }
 
-  public initCareerRace(laps: RaceLapOption, difficulty: RaceDifficulty, startingCompound: TireCompoundType, livery?: CustomLiverySettings): void {
+  public initCareerRace(laps: RaceLapOption, difficulty: RaceDifficulty, startingCompound: TireCompoundType,
+    livery?: CustomLiverySettings, gridSize: GridSize = 6, rivalLevel = 100
+  ): void {
     this.resetRunoffEffects();
     this.isMultiplayer = false;
     this.isFreePractice = false;
@@ -1918,6 +1921,8 @@ export class RacingGameEngine {
       this.careerRaceManager.playerLivery = livery;
     }
 
+    this.careerRaceManager.config.gridSize = gridSize;
+    this.careerRaceManager.rivalLevel = rivalLevel / 100;
     this.careerRaceManager.config.totalLaps = laps;
     this.careerRaceManager.config.difficulty = difficulty;
     this.careerRaceManager.config.startingCompound = startingCompound;

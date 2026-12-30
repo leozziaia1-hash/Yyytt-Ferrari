@@ -241,6 +241,34 @@ export class CarModel {
     this.ensureCastShadows();
   }
 
+  /** Articulation roots and decal maps for the shared grid geometry. */
+  public gridParts() {
+    const parts = new Map<THREE.Object3D, string>();
+    this.wheelPivots.forEach((pivot, i) => parts.set(pivot, 'wheel' + i));
+    parts.set(this.drsPivotGroup, 'flap');
+    for (const id of Object.keys(this._prevPartDetached) as DetachablePartId[]) {
+      const part = this.getDetachableSourceObject(id);
+      if (part) parts.set(part, id);
+    }
+    return {
+      parts,
+      light: this.fiaRainLight,
+      stripes: this.tireStripeMaterials,
+      sidewall: (compound: TireCompoundType) =>
+        this.createTireSidewallTexture(
+          '#' + TIRE_COMPOUNDS[compound].stripeColorHex.toString(16).padStart(6, '0')
+        ).image as HTMLCanvasElement,
+      decals: [
+        this.bodyMaterial,
+        this.rearWingMaterial,
+        this.frontWingFlapMaterial,
+        this.sharkFinMaterial,
+        this.endplateDecalMaterial,
+        this.haloDecalMaterial,
+      ],
+    };
+  }
+
   private buildHelmet(carBodyGroup: THREE.Group): void {
     // Driver Helmet Assembly with G-Force Inertial Head Movement
     this.driverHelmet = new THREE.Group();

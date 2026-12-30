@@ -1,28 +1,16 @@
 /**
- * CareerRaceManager.ts - 2-Car 1v1 Grand Prix Race Coordinator (Player vs Rival)
- * Manages grid positions, authentic 5-red-lights start countdown, live 1v1 telemetry leaderboard,
+ * CareerRaceManager.ts - Multi-car Grand Prix Race Coordinator (Player vs Rival)
+ * Manages grid positions, authentic 5-red-lights start countdown, live race telemetry leaderboard,
  * FIA mandatory 2-compound rules enforcement, and podium finish.
  */
 
+import { GridTemplate, GridCar } from '../models/GridCar';
 import * as THREE from 'three';
+import { TrackPose } from '../ai/Racecraft';
 import { AICarController } from '../ai/AICarController';
 import type { DetachablePartId } from '../damage/DebrisMath';
-import {
-  RACE_TEAMS,
-  RaceDifficulty,
-  RaceLapOption,
-  CareerRaceConfig,
-  DriverLeaderboardEntry,
-  CustomLiverySettings,
-} from './CareerTypes';
-import {
-  CIRCUIT_TOTAL_LENGTH,
-  CIRCUIT_RACE_PACE_SPEED,
-  getTrackDistanceAtPosition,
-  getPreciseTrackDistanceAtPosition,
-  formatF1TimeGap,
-  formatF1LapTime,
-} from './CircuitWaypoints';
+import { RACE_TEAMS, CareerRaceConfig, DriverLeaderboardEntry, CustomLiverySettings } from './CareerTypes';
+import { formatF1TimeGap } from './CircuitWaypoints';
 import { ICircuitDefinition } from '../circuits/ICircuit';
 import { getCircuit } from '../circuits/CircuitRegistry';
 import { projectTrack } from '../circuits/barcelona/BarcelonaLayout';
@@ -34,6 +22,8 @@ import { TireCompoundType } from '../physics/TireCompound';
 export class CareerRaceManager {
   public scene: THREE.Scene;
   public config: CareerRaceConfig;
+  private template?: GridTemplate;
+  public rivalLevel = 1;
   public aiCars: AICarController[] = [];
   public onAiPartDetached?: (
     partId: DetachablePartId,
@@ -54,7 +44,7 @@ export class CareerRaceManager {
   public playerCompoundsUsed: Set<TireCompoundType> = new Set();
   public playerPitStopsCount: number = 0;
 
-  // Stored Leaderboard (Pre-allocated pool for 100% zero GC allocations in 1v1 duel)
+  // Stored Leaderboard (Pre-allocated pool for the full field)
   public leaderboard: DriverLeaderboardEntry[] = [];
   public raceWinner: DriverLeaderboardEntry | null = null;
   public playerFinishPosition: number | null = null;
@@ -64,14 +54,13 @@ export class CareerRaceManager {
   // Final Results
   public isShowingPodium: boolean = false;
   private _scratchPlayerPos: THREE.Vector3 = new THREE.Vector3();
-  private lastPlayerClosestIdx: number = 0;
-  private _playerProjScratch = { distanceAlongTrack: 0, closestIdx: 0 };
+  private playerPose = new TrackPose();
   private _competitorsPool: Array<{
     id: string;
     isPlayer: boolean;
     score: number;
     ai?: AICarController;
-  }> = Array.from({ length: 2 }, () => ({
+  }> = Array.from({ length: RACE_TEAMS.length }, () => ({
     id: '',
     isPlayer: false,
     score: 0,
@@ -82,6 +71,7 @@ export class CareerRaceManager {
   constructor(scene: THREE.Scene, config?: Partial<CareerRaceConfig>) {
     this.scene = scene;
     this.config = {
+      gridSize: config?.gridSize ?? 6,
       totalLaps: config?.totalLaps || 20,
       difficulty: config?.difficulty || 'medium',
       startingCompound: config?.startingCompound || 'soft',
@@ -95,7 +85,7 @@ export class CareerRaceManager {
    * Ensures AI rival car exists in scene only when required for Career Grand Prix mode
    */
   public ensureAiGrid(): void {
-    if (this.aiCars.length > 0) return;
+    if (this.aiCars.length === (this.config.gridSize ?? 6) - 1) return;
     this.initAiGrid();
   }
 
@@ -105,48 +95,36 @@ export class CareerRaceManager {
   public clearAiGrid(): void {
     for (const car of this.aiCars) {
       this.scene.remove(car.carModel.group);
-      if (car.carModel && typeof car.carModel.dispose === 'function') {
-        car.carModel.dispose();
-      }
+      car.carModel.dispose();
     }
     this.aiCars = [];
+    this.template?.dispose();
+    this.template = undefined;
     this.leaderboard = [];
     this.isRaceStarted = false;
   }
 
-  /**
-   * Initializes the AI Rival Car (Scuderia Leclerc #16) for 1v1 Grand Prix
-   */
   private initAiGrid(): void {
-    // Clear existing AI cars if any
-    for (const car of this.aiCars) {
-      this.scene.remove(car.carModel.group);
-      if (car.carModel && typeof car.carModel.dispose === 'function') {
-        car.carModel.dispose();
-      }
+    this.clearAiGrid();
+    this.template = new GridTemplate();
+    for (let i = 1; i < (this.config.gridSize ?? 6); i++) {
+      const ai = new AICarController(
+        RACE_TEAMS[i],
+        this.config.difficulty,
+        'medium',
+        this.config.totalLaps,
+        new GridCar(this.template, RACE_TEAMS[i])
+      );
+      ai.setCircuit(this.activeCircuit);
+      ai.setGridPosition(i + 1);
+      ai.carModel.onPartDetached = (partId, clone, worldPos, worldQuat) => {
+        if (this.onAiPartDetached) {
+          this.onAiPartDetached(partId, clone, worldPos, worldQuat, ai.physics);
+        }
+      };
+      this.scene.add(ai.carModel.group);
+      this.aiCars.push(ai);
     }
-    this.aiCars = [];
-
-    // AI Rival Team: Scuderia Corsa (#16, C. Leclerc)
-    const rivalTeam = RACE_TEAMS[1] || RACE_TEAMS[0];
-    const ai = new AICarController(
-      rivalTeam,
-      this.config.difficulty,
-      'medium',
-      this.config.totalLaps
-    );
-
-    ai.setCircuit(this.activeCircuit);
-    // Grid Slot 2 (P2, alongside Pole Player)
-    ai.setGridPosition(2);
-
-    ai.carModel.onPartDetached = (partId, clone, worldPos, worldQuat) => {
-      if (this.onAiPartDetached) {
-        this.onAiPartDetached(partId, clone, worldPos, worldQuat, ai.physics);
-      }
-    };
-    this.scene.add(ai.carModel.group);
-    this.aiCars.push(ai);
   }
 
   /**
@@ -154,9 +132,9 @@ export class CareerRaceManager {
    */
   public setCircuit(circuit: ICircuitDefinition): void {
     this.activeCircuit = circuit;
-    this.aiCars.forEach((ai) => {
+    this.aiCars.forEach((ai, index) => {
       ai.setCircuit(circuit);
-      ai.setGridPosition(2);
+      ai.setGridPosition(index + 2);
     });
   }
 
@@ -164,15 +142,19 @@ export class CareerRaceManager {
    * Resets and starts the Grand Prix on official F1 Grid
    */
   public startRace(playerPhysics: VehiclePhysics): void {
-    this.isRaceStarted = true;
     this.isRaceFinished = false;
     this.isControlsLocked = true;
     this.totalRaceTime = 0;
     this.playerTotalDistance = 0;
+    this._cachedCompoundsArray = [];
     this.playerCompoundsUsed.clear();
     this.playerCompoundsUsed.add(playerPhysics.tireCompound);
     this.playerPitStopsCount = 0;
     this.playerFinishPosition = null;
+    this.leaderboard = [];
+    this._leaderboardPool = [];
+    this.leaderboardTimer = 0;
+    this.playerPose = new TrackPose();
     this.raceWinner = null;
     this.isShowingPodium = false;
 
@@ -187,18 +169,17 @@ export class CareerRaceManager {
     playerPhysics.gear = 1;
 
     // Ensure AI rival car exists if previously disposed (e.g. after Free Practice)
-    if (this.aiCars.length === 0) {
-      this.initAiGrid();
-    }
+    this.ensureAiGrid();
 
-    // Reset AI rival on F1 grid slot 2 (P2)
-    this.aiCars.forEach((ai) => {
+    this.isRaceStarted = true;
+    this.aiCars.forEach((ai, index) => {
       ai.applyDifficultySettings(this.config.difficulty);
       ai.totalLaps = this.config.totalLaps;
-      ai.planPitStrategy(this.config.totalLaps);
+
       ai.setCircuit(this.activeCircuit);
       if (ai.physics.runoff && playerPhysics.runoff) ai.physics.runoff.bed = playerPhysics.runoff.bed;
-      ai.setGridPosition(2);
+      ai.setGridPosition(index + 2);
+      ai.planPitStrategy(this.config.totalLaps);
     });
   }
 
@@ -221,7 +202,7 @@ export class CareerRaceManager {
   }
 
   /**
-   * Main Frame Update: Simulation of 1v1 AI Rival pilot and live race standings calculation
+   * Main Frame Update: Simulation of the grid and live race standings calculation
    */
   public update(
     dt: number,
@@ -238,17 +219,16 @@ export class CareerRaceManager {
     if (!this.isRaceStarted) return;
 
     this.isControlsLocked = isControlsLocked;
-    if (!isControlsLocked) {
+    if (!isControlsLocked && !this.isRaceFinished) {
       this.totalRaceTime += dt;
     }
 
     // Dynamic player distance along track based on active circuit
-    const totalTrackLength = this.activeCircuit ? this.activeCircuit.totalLength : 974.76;
-    const playerSpeedKmh = Math.abs(playerPhysics.speed) * 3.6;
+    const playerSpeedKmh = playerPhysics.speed * 3.6;
     this._scratchPlayerPos.set(playerPhysics.position.x, playerPhysics.position.y, playerPhysics.position.z);
     const pPos = this._scratchPlayerPos;
 
-    // 1. Update 1v1 AI Rival Car
+    // Update all drivers
     for (const ai of this.aiCars) {
       ai.update(
         dt,
@@ -258,16 +238,23 @@ export class CareerRaceManager {
         particles,
         this.isRaceStarted,
         this.isControlsLocked,
-        playerPhysics.yaw
+        playerPhysics.yaw,
+        playerPhysics.lateralSpeed,
+        playerIsInPit
       );
 
-      // Tactical Pit Stop Intelligence (Reactive Undercut / Overcut):
-      // If player enters pits and AI is within 4 laps of planned stop, AI can either:
-      // Overcut (push in clean air with 100% pace) or Undercut next lap if trailing
-      if (playerPhysics.isInPitStop && !ai.isInPitLane && ai.pitStopsCount < 1 && this.config.totalLaps >= 20) {
+      // Some drivers respond to a nearby player stop by covering on the next lap.
+      if (
+        Math.abs((ai.plannedPitLaps[0] ?? 100) - ai.currentLap) <= 2 &&
+        ai.gridSlot % 4 === 0 &&
+        playerPhysics.isInPitStop &&
+        !ai.isInPitLane &&
+        ai.pitStopsCount < 1 &&
+        this.config.totalLaps >= 20
+      ) {
         if (!ai.plannedPitLaps.includes(ai.currentLap) && !ai.plannedPitLaps.includes(ai.currentLap + 1)) {
           // Trigger reactive overcut/undercut next lap
-          ai.plannedPitLaps.push(ai.currentLap + 1);
+          ai.plannedPitLaps[0] = ai.currentLap + 1;
         }
       }
 
@@ -278,31 +265,19 @@ export class CareerRaceManager {
       }
     }
 
-    // Update 3D Spatial Engine Audio for AI Rival
-    if (audio && this.aiCars.length > 0) {
-      const rival = this.aiCars[0];
-      audio.updateRival(
-        rival.physics.position,
-        playerPhysics.position,
-        playerPhysics.yaw,
-        rival.physics.rpm,
-        rival.physics.gear,
-        rival.physics.speed,
-        dt
-      );
-    }
-
+    if (this.isRaceFinished) return;
     // 2. Player Finish Check
     if (!this.isRaceFinished && playerLapCount > this.config.totalLaps) {
+      this.leaderboardTimer = 1;
       this.isRaceFinished = true;
       if (audio) {
         audio.triggerPitChime();
       }
     }
 
-    // 3. Compute Live F1 Leaderboard & Real-Time Positions (P1 vs P2 1v1 Duel) - Throttled to 10 Hz
+    // 3. Compute Live F1 Leaderboard & Real-Time Positions - Throttled to 10 Hz
     this.leaderboardTimer += dt;
-    if (this.leaderboardTimer < 0.10 && this.leaderboard.length > 0) {
+    if (this.leaderboardTimer < 0.1 && this.leaderboard.length > 0) {
       return;
     }
     this.leaderboardTimer = 0;
@@ -317,19 +292,26 @@ export class CareerRaceManager {
       // Project onto segments, including the final metres just before the timing line.
       playerDistOnLap = projectTrack(playerPhysics.position.x, playerPhysics.position.z).s;
     } else {
-      const playerProj = getPreciseTrackDistanceAtPosition(
+      playerDistOnLap = this.playerPose.locate(
+        pts,
         playerPhysics.position.x,
         playerPhysics.position.z,
-        this.lastPlayerClosestIdx,
-        pts,
-        trackLen,
-        this._playerProjScratch
-      );
-      this.lastPlayerClosestIdx = playerProj.closestIdx;
-      playerDistOnLap = playerProj.distanceAlongTrack;
+        playerPhysics.yaw,
+        playerPhysics.speed
+      ).s;
     }
-    const playerProgressScore = (playerLapCount - 1) * trackLen + playerDistOnLap;
+    const square = this.activeCircuit.id === 'square_apex';
+    // Unwrap around the timing line instead of counting the back rows as
+    // almost a lap ahead on the Barcelona grid.
+    const score = (lap: number, sector: number, s: number) => {
+      let progress = s - (square ? 82 : 0);
+      if (sector === 0 && progress > trackLen * 0.8) progress -= trackLen;
+      if (sector > 0 && progress < 0) progress += trackLen;
+      return (lap - 1) * trackLen + progress;
+    };
+    const playerProgressScore = score(playerLapCount, playerCurrentSector, playerDistOnLap);
 
+    this.playerTotalDistance = playerProgressScore;
     let compCount = 0;
 
     // Slot 0: Player
@@ -345,14 +327,18 @@ export class CareerRaceManager {
       const aiComp = this._competitorsPool[compCount++];
       aiComp.id = ai.team.id;
       aiComp.isPlayer = false;
-      aiComp.score = (ai.currentLap - 1) * trackLen + ai.distanceAlongTrack;
+      aiComp.score = score(ai.currentLap, ai.currentSector, ai.distanceAlongTrack);
       aiComp.ai = ai;
     }
 
     const competitors = this._competitorsPool.slice(0, compCount);
 
     // Sort descending by real accumulated race progress (P1 leader = furthest progress)
-    competitors.sort((a, b) => b.score - a.score);
+    competitors.sort((a, b) => {
+      const ta = a.ai?.isFinished ? a.ai.finishTime : Infinity;
+      const tb = b.ai?.isFinished ? b.ai.finishTime : Infinity;
+      return ta - tb || Number(!!a.ai?.retired) - Number(!!b.ai?.retired) || b.score - a.score;
+    });
 
     const leaderScore = competitors[0].score;
 
@@ -389,7 +375,12 @@ export class CareerRaceManager {
         }
         const compoundsArray = this._cachedCompoundsArray;
         const hasSatisfied = !this.config.requiresTwoCompounds || compoundsArray.length >= 2;
-        const avgWear = (playerPhysics.tireWear[0] + playerPhysics.tireWear[1] + playerPhysics.tireWear[2] + playerPhysics.tireWear[3]) / 4;
+        const avgWear =
+          (playerPhysics.tireWear[0] +
+            playerPhysics.tireWear[1] +
+            playerPhysics.tireWear[2] +
+            playerPhysics.tireWear[3]) /
+          4;
 
         if (this.isRaceFinished && this.playerFinishPosition === null) {
           this.playerFinishPosition = position;
@@ -423,20 +414,19 @@ export class CareerRaceManager {
         entry.currentLapTime = playerCurrentLapTime;
         entry.totalRaceTime = this.totalRaceTime;
         entry.isPlayer = true;
+        entry.retired = false;
         entry.isFinished = this.isRaceFinished;
         entry.finishPosition = this.playerFinishPosition || undefined;
-        entry.hasPenalty = this.isRaceFinished && this.config.requiresTwoCompounds && compoundsArray.length < 2;
+        entry.hasPenalty =
+          this.isRaceFinished && this.config.requiresTwoCompounds && compoundsArray.length < 2;
         entry.penaltySeconds = this.config.requiresTwoCompounds && compoundsArray.length < 2 ? 30 : 0;
       } else {
         const ai = comp.ai!;
-        const aiData = ai.getLeaderboardData(position, leaderScore);
-        aiData.gapToLeaderFormatted = gapFormatted;
-        aiData.gapToAheadFormatted = aheadFormatted;
-        outLeaderboard[idx] = aiData;
+        outLeaderboard[idx] = ai.getLeaderboardData(position, gapFormatted, aheadFormatted);
       }
     }
 
-    this.leaderboard = outLeaderboard;
+    this.leaderboard = outLeaderboard.slice();
     this.raceWinner = outLeaderboard[0] || null;
   }
 
@@ -450,12 +440,6 @@ export class CareerRaceManager {
   }
 
   public dispose(): void {
-    for (const car of this.aiCars) {
-      this.scene.remove(car.carModel.group);
-      if (car.carModel && typeof car.carModel.dispose === 'function') {
-        car.carModel.dispose();
-      }
-    }
-    this.aiCars = [];
+    this.clearAiGrid();
   }
 }

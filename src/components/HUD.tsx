@@ -816,7 +816,7 @@ export const HUD = React.memo<HUDProps>(({
         </div>
       )}
 
-      {/* Top Left Floating F1 Live Timing Tower (1v1 Duelo P1 / P2) */}
+      {/* Live timing */}
       {!telemetryData.isFreePractice && telemetryData.careerLeaderboard && telemetryData.careerLeaderboard.length > 0 && (
         <div className="pointer-events-auto absolute top-14 sm:top-16 left-2 sm:left-3 z-10 flex flex-col gap-1 w-[190px] sm:w-[230px] bg-neutral-950/90 border border-white/10 rounded-2xl p-2 shadow-2xl">
           {/* Header */}
@@ -827,9 +827,12 @@ export const HUD = React.memo<HUDProps>(({
             )}
           </div>
 
-          {/* Drivers Rows (P1 & P2) */}
+          {/* Keep the leader and cars fighting the player in view */}
           <div className="flex flex-col gap-1">
-            {telemetryData.careerLeaderboard.map((entry) => {
+            {telemetryData.careerLeaderboard.filter((entry, idx, field) => {
+              const player = field.findIndex(e=>e.isPlayer);
+              return idx===0 || Math.abs(idx-player)<=1 || (player<=1 && idx<4);
+            }).map((entry) => {
               const compCss = TIRE_COMPOUNDS[entry.currentCompound]?.colorCss || '#ef4444';
               return (
                 <div
@@ -873,7 +876,7 @@ export const HUD = React.memo<HUDProps>(({
 
                     {/* Pit count / Box indicator */}
                     <span className="text-[7px] text-neutral-400 font-bold shrink-0">
-                      {entry.isInPit ? 'BOX' : `P${entry.pitStopsCount}`}
+                      {entry.retired ? 'DNF' : entry.isFinished ? 'FIN' : entry.isInPit ? 'BOX' : `P${entry.pitStopsCount}`}
                     </span>
 
                     {/* Mandatory 2-Compound Rule Status Badge */}

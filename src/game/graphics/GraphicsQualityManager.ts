@@ -84,6 +84,8 @@ export class GraphicsQualityManager {
   private frameTimes: number[] = new Array(60).fill(16.6);
   private frameTimeIndex: number = 0;
   private currentAppliedDpr: number = 1.0;
+  private slowWindows = 0;
+  private fastWindows = 0;
   private pacerCooldownTimer: number = 0;
   private pacerThrottleScale: number = 1.0; // 0.78 to 1.0 multiplier under thermal/GPU stress
 
@@ -137,6 +139,7 @@ export class GraphicsQualityManager {
       localStorage.setItem(STORAGE_KEY, preset);
     } catch {}
 
+    this.slowWindows = this.fastWindows = this.pacerCooldownTimer = 0;
     this.pacerThrottleScale = 1.0;
     this.applyProfile(preset, true);
 
@@ -188,11 +191,10 @@ export class GraphicsQualityManager {
 
   /**
    * Adaptive Frame Pacer: Samples real-time frametime without garbage collection.
-   * If frametime exceeds 19ms (<52 FPS) on average, smoothly scales down resolution by up to 18%.
-   * When frametime recovers below 14.5ms (>68 FPS), smoothly restores native resolution.
+   * Require sustained changes in load before reallocating the drawing buffer.
    */
   public tick(rawDt: number): void {
-    const dtMs = rawDt * 1000.0;
+    const dtMs = Math.min(50, rawDt * 1000.0);
     this.frameTimes[this.frameTimeIndex] = dtMs;
     this.frameTimeIndex = (this.frameTimeIndex + 1) % this.frameTimes.length;
 
@@ -214,13 +216,16 @@ export class GraphicsQualityManager {
 
     let needsAdjustment = false;
 
-    // Detect thermal or GPU bottleneck (<56 FPS / >17.8ms)
-    if (avgFrametimeMs > 17.8) {
+    // Resizing reallocates render targets. Require sustained load or headroom
+    // and let the next 60 samples settle after each change.
+    this.slowWindows = avgFrametimeMs > 17.8 ? this.slowWindows + 1 : 0;
+    this.fastWindows = avgFrametimeMs < 15.2 ? this.fastWindows + 1 : 0;
+    if (this.slowWindows >= 2 || avgFrametimeMs > 25) {
       if (this.pacerThrottleScale > 0.78) {
         this.pacerThrottleScale = Math.max(0.78, this.pacerThrottleScale - 0.05);
         needsAdjustment = true;
       }
-    } else if (avgFrametimeMs < 15.2) {
+    } else if (this.fastWindows >= 3) {
       // GPU has generous headroom (>65 FPS) -> gradually restore full target sharpness
       if (this.pacerThrottleScale < 1.0) {
         this.pacerThrottleScale = Math.min(1.0, this.pacerThrottleScale + 0.03);
@@ -231,6 +236,8 @@ export class GraphicsQualityManager {
     if (needsAdjustment) {
       const newDpr = Math.max(0.85, baseTargetDpr * this.pacerThrottleScale);
       if (Math.abs(newDpr - this.currentAppliedDpr) > 0.03) {
+        this.slowWindows = this.fastWindows = 0;
+        this.pacerCooldownTimer = -1;
         this.currentAppliedDpr = newDpr;
         this.renderer.setPixelRatio(newDpr);
       }

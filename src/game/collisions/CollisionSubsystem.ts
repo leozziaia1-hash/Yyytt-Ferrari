@@ -27,7 +27,6 @@ export interface PhysicalCarSlot {
   id: string;
   physics: VehiclePhysics;
   isPlayer: boolean;
-  carModel: CarModel;
   aiRef?: AICarController;
   isInPit: boolean;
 }
@@ -64,7 +63,6 @@ export class CollisionSubsystem {
     id: '',
     physics: null as any,
     isPlayer: false,
-    carModel: null as any,
     aiRef: undefined,
     isInPit: false,
   }));
@@ -579,18 +577,17 @@ export class CollisionSubsystem {
     playerSlot.id = 'player';
     playerSlot.physics = playerPhysics;
     playerSlot.isPlayer = true;
-    playerSlot.carModel = playerCarModel;
     playerSlot.aiRef = undefined;
     playerSlot.isInPit = isVehicleInPit ? isVehicleInPit(playerSlot) : false;
 
     // AI Cars
     for (let c = 0; c < aiCars.length; c++) {
       const ai = aiCars[c];
+      if (ai.retired) continue;
       const aiSlot = cars[carCount++];
       aiSlot.id = ai.team.id;
       aiSlot.physics = ai.physics;
       aiSlot.isPlayer = false;
-      aiSlot.carModel = ai.carModel;
       aiSlot.aiRef = ai;
       aiSlot.isInPit = isVehicleInPit ? isVehicleInPit(aiSlot) : false;
     }
@@ -601,7 +598,6 @@ export class CollisionSubsystem {
       rivalSlot.id = 'rival';
       rivalSlot.physics = rivalPhysics;
       rivalSlot.isPlayer = false;
-      rivalSlot.carModel = rivalCarModel;
       rivalSlot.aiRef = undefined;
       rivalSlot.isInPit = isVehicleInPit ? isVehicleInPit(rivalSlot) : false;
     }
@@ -799,7 +795,7 @@ export class CollisionSubsystem {
     const now = performance.now();
     for (let a = 0; a < aiCars.length; a++) {
       const ai = aiCars[a];
-      if (ai.isInPitLane || ai.isEnteringPitTransition || ai.isStationaryInBox) continue;
+      if (ai.retired || ai.isInPitLane || ai.isEnteringPitTransition || ai.isStationaryInBox) continue;
       const carX = ai.physics.position.x;
       const carZ = ai.physics.position.z;
       const candidates = this.getObstaclesNear(carX, carZ);
