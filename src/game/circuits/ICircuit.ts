@@ -21,6 +21,7 @@ export interface ITrackWorld {
   staticObstacles: StaticObstacle[];
   dynamicProps: DynamicProp[];
   pitZone: { minX: number; maxX: number; minZ: number; maxZ: number };
+  gravel?: import('./barcelona/GravelSurface').GravelSurface;
   crowdSystem?: GrandstandCrowdSystem;
   dispose?: () => void;
   impartImpulseToProp: (prop: DynamicProp, vel: THREE.Vector3, normal: THREE.Vector3) => void;

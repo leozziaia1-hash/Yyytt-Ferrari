@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { FerrariDRS } from './FerrariDRS';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { TIRE_COMPOUNDS, type TireCompoundType } from '../physics/TireCompound';
 
 export const FERRARI_NAME = 'Ferrari · 16';
-export const DRS_HINGE = new THREE.Vector3(0, 1.01, -2.425);
+export { DRS_HINGE } from './FerrariDRS';
 
 // Each scene belongs to one player. Its geometry and materials are shared with
 // detached parts and pit spares, and released when that game is disposed.
@@ -121,6 +122,7 @@ export class FerrariRig {
   readonly front = new THREE.Group();
   readonly left = new THREE.Group();
   readonly right = new THREE.Group();
+  readonly drs: FerrariDRS;
   readonly rear = new THREE.Group();
   private readonly pristineFront: THREE.Group;
   private readonly pristineRear: THREE.Group;
@@ -187,7 +189,7 @@ export class FerrariRig {
     this.left.add(this.part('mainL'), this.part('upperL'), this.part('frontEndL'));
     this.right.add(this.part('mainR'), this.part('upperR'), this.part('frontEndR'));
     this.front.add(this.part('nose'), this.part('bridge'), this.left, this.right);
-    this.part('drs').position.copy(DRS_HINGE);
+    this.drs = new FerrariDRS(this.part('rear'), this.part('drs'));
     this.rear.add(...['rear', 'drs', 'pylonL', 'pylonR', 'rearEndL', 'rearEndR'].map((k) => this.part(k)));
     this.part('steering').position.set(0, 0.541, 0.442);
     root.add(this.part('body'), this.part('steering'), this.part('exhaust'), this.front, this.rear);

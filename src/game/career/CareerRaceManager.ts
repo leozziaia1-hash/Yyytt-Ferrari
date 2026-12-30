@@ -197,6 +197,7 @@ export class CareerRaceManager {
       ai.totalLaps = this.config.totalLaps;
       ai.planPitStrategy(this.config.totalLaps);
       ai.setCircuit(this.activeCircuit);
+      if (ai.physics.runoff && playerPhysics.runoff) ai.physics.runoff.bed = playerPhysics.runoff.bed;
       ai.setGridPosition(2);
     });
   }

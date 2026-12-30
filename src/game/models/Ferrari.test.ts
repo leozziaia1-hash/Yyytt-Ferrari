@@ -36,6 +36,73 @@ test('the shipped Ferrari separates wheels, suspension, replaceable aero and ind
     assert.deepEqual(spring.morphTargetInfluences, [.4, 1]);
   }
 
+  const flap = car.part('drs');
+  const fixed = car.part('rear');
+  const actuator = fixed.getObjectByName('Actuador DRS')!;
+  const plane = (group: THREE.Group) =>
+    (group.children as THREE.Mesh<THREE.BufferGeometry, THREE.Material>[]).find(m => m.material.name === 'Plano posterior')!;
+  const mainPlane = plane(fixed);
+  const blade = plane(flap);
+  const pin = flap.getObjectByName('Pasador DRS')!;
+  const rod = actuator.getObjectByName('Vástago DRS')!;
+  const pinWorld = new THREE.Vector3(), rodTip = new THREE.Vector3();
+  const originalPlane = mainPlane.matrixWorld.clone();
+  function cycle(fps: number) {
+    car.drs.reset();
+    const readings: number[] = [];
+    for (let frame = 1; frame <= fps / 3; frame++) {
+      const open = frame <= fps / 5;
+      const previous = flap.rotation.x;
+      const angle = car.drs.step(open, 1 / fps, 0);
+      assert.ok(open ? angle < previous : angle > previous);
+      root.updateMatrixWorld(true);
+      assert.ok(flap.position.equals(DRS_HINGE));
+      assert.ok(mainPlane.matrixWorld.equals(originalPlane));
+      pin.getWorldPosition(pinWorld);
+      rod.localToWorld(rodTip.set(0, .046, 0));
+      assert.ok(pinWorld.distanceTo(rodTip) < 1e-6);
+      if (frame % (fps / 30) === 0) readings.push(angle);
+    }
+    assert.ok(Math.abs(readings[9]) < 1e-10);
+    return readings;
+  }
+  const reference = cycle(30);
+  for (const fps of [60, 120]) {
+    const readings = cycle(fps);
+    assert.ok(reference.every((angle, i) => Math.abs(angle - readings[i]) < 1e-10));
+  }
+  // Measure separation at the main plane's trailing edge on the shipped mesh.
+  function clearance() {
+    root.updateMatrixWorld(true);
+    const main = mainPlane.geometry.attributes.position, moving = blade.geometry.attributes.position;
+    let gap = Infinity;
+    const point = new THREE.Vector3(), edge = new THREE.Vector3();
+    for (let j = 0; j < main.count; j++) {
+      edge.fromBufferAttribute(main, j);
+      if (edge.z > -2.17) continue;
+      for (let k = 0; k < moving.count; k++) {
+        if (Math.abs(moving.getX(k) - edge.x) > .012) continue;
+        point.fromBufferAttribute(moving, k).applyMatrix4(blade.matrixWorld);
+        gap = Math.min(gap, point.distanceTo(edge));
+      }
+    }
+    return gap;
+  }
+  const closed = clearance();
+  assert.ok(closed > .005 && closed < .022);
+  car.drs.step(true, .2, 0);
+  const opened = clearance();
+  assert.ok(opened > .06 && opened < .086);
+  car.drs.disconnect();
+  assert.equal(actuator.visible, false);
+  car.drs.reset();
+  assert.equal(actuator.visible, true);
+  assert.equal(flap.rotation.x, 0);
+  const partial = car.drs.step(false, .2, 0, .5);
+  assert.ok(partial < 0 && partial > reference[5]);
+  assert.ok(car.drs.step(false, .02, 0) > partial);
+  car.drs.reset();
+
   car.nose.morphTargetInfluences![0] = .71;
   car.part('mainL').visible = false;
   car.part('rearEndR').visible = false;

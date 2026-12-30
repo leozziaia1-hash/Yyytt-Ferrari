@@ -1145,6 +1145,7 @@ export class RacingGameEngine {
         }
       }
       this.spray.step(dt);
+      this.track.gravel?.update(carPos);
       for (let i = 0; i < 4; i++) this.asphaltSlip[i] = runoff.wheels[i].loose > 0.5 ? 0 : slips[i];
       slips = this.asphaltSlip;
     }
@@ -1785,11 +1786,12 @@ export class RacingGameEngine {
       this.spray.dispose();
       this.particles.clearPlumes();
     }
-    this.spray = isBarcelona ? new BarcelonaSpray() : undefined;
+    const bed = this.track.gravel?.bed;
+    this.spray = isBarcelona ? new BarcelonaSpray(bed) : undefined;
     if (this.spray) this.scene.add(this.spray.group);
     this.carModel.ferrari?.setSurfaceDust(isBarcelona);
-    this.physics.runoff = isBarcelona ? new BarcelonaRunoff() : undefined;
-    this.rivalPhysics.runoff = isBarcelona ? new BarcelonaRunoff() : undefined;
+    this.physics.runoff = isBarcelona ? new BarcelonaRunoff(bed) : undefined;
+    this.rivalPhysics.runoff = isBarcelona ? new BarcelonaRunoff(bed) : undefined;
     this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y : undefined;
     this.camera.far = isBarcelona ? 5500 : 1200;
     this.camera.updateProjectionMatrix();
@@ -1898,6 +1900,7 @@ export class RacingGameEngine {
   private resetRunoffEffects() {
     if (!this.spray) return;
     this.spray.clear();
+    this.track.gravel?.bed.clear();
     this.particles.clearPlumes();
     this.rivalPhysics.runoff?.reset();
   }

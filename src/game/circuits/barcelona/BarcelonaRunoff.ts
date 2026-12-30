@@ -1,4 +1,5 @@
 import { gravelAt, pitApron, projectTrack, runOffWidth, STEP } from './BarcelonaLayout';
+import { GravelBed } from './GravelBed';
 import type { CarInputs, VehiclePhysics } from '../../physics/VehiclePhysics';
 
 const unit = (v: number) => Math.min(1, Math.max(0, v));
@@ -25,12 +26,16 @@ export class WheelContact {
   sink = 0;
   travel = 0;
   spin = 0;
+  relief = 0;
+  compaction = 0;
   get loose() { return this.gravel + this.grass; }
 }
 
 // The car's local +X points to the right, +Z to the nose. All forces below
 // are mass-normalised (m/s²), sinkage and suspension displacement in metres.
 export class BarcelonaRunoff {
+  constructor(public bed = new GravelBed()) {}
+
   readonly wheels = Array.from({ length: 4 }, () => new WheelContact());
   loose = 0;
   gravel = 0;
@@ -49,7 +54,7 @@ export class BarcelonaRunoff {
     this.resistance = this.moment = this.dig = this.spinTime = 0;
   }
 
-  sample(car: VehiclePhysics, dt: number, drive: number, loads?: Float32Array) {
+  sample(car: VehiclePhysics, dt: number, drive: number, loads?: Float32Array, brake = 0) {
     const sin = Math.sin(car.yaw), cos = Math.cos(car.yaw);
     const speed = Math.hypot(car.speed, car.lateralSpeed);
     const slow = unit(1 - speed / 6);
@@ -63,6 +68,7 @@ export class BarcelonaRunoff {
       const axle = i < 2 ? 1.8 : -1.8;
       const arm = (i < 2 ? 0.845 : 0.804) * (i % 2 ? 1 : -1);
       const load = (loads?.[i] ?? 0.25) / loadSum;
+      const lastX = w.x, lastZ = w.z, wasGravel = w.gravel;
       w.x = car.position.x + sin * axle + cos * arm;
       w.z = car.position.z + cos * axle - sin * arm;
       const hit = contactAt(w.x, w.z, i < 2 ? 0.15 : 0.19);
@@ -79,14 +85,33 @@ export class BarcelonaRunoff {
         if (w.dirt < 0.002) w.dirt = 0;
       }
       w.grip = 1 - 0.81 * w.gravel - 0.63 * w.grass - 0.15 * w.dirt * (1 - w.loose);
-      // A fast wheel skims the bed. Load, penetration and spinning at low speed bury it.
-      const sink = w.gravel * (0.018 + 0.024 * hit.depth + 0.026 * slow + (i >= 2 ? 0.043 * this.dig : 0));
-      w.sink = approach(w.sink, sink * (0.77 + 0.92 * load), w.gravel ? 9 : 26, dt);
-      const bump = Math.sin(w.x * 5.3 + w.z * 3.2) + 0.52 * Math.sin(w.z * 8.6 - w.x * 6.4);
-      w.travel = bump * unit(speed / 10) * (0.018 * w.gravel + 0.007 * w.grass) - w.sink;
+      const lock = unit((brake - .66) / .34) * unit(speed / 5);
+      const spin = i >= 2 ? this.dig : 0;
+      const bump = Math.sin(w.x * 5.3 + w.z * 3.2) + .52 * Math.sin(w.z * 8.6 - w.x * 6.4);
+      const skim = unit((speed - 24) / 39);
+      const skip = skim * unit((bump - .25) * .85);
+      w.compaction = w.relief = 0;
+      if (w.gravel) {
+        w.compaction = this.bed.packingAt(w.x, w.z);
+        w.relief = this.bed.heightAt(w.x, w.z) * w.gravel;
+        w.y += w.relief;
+        w.grip += w.gravel * (.065 * w.compaction - .09 * skip);
+        if (wasGravel) this.bed.press(w.x, w.z, w.x - lastX, w.z - lastZ, sin, cos,
+          i < 2 ? .15 : .19, w.gravel * (.54 + 1.84 * load) * (1 - .28 * skim - .5 * skip),
+          lock, spin, dt);
+      }
+      // A packed rut carries more load. Its depth already contributes to
+      // wheel travel, so only sink into the remaining loose layer.
+      const sink = w.gravel * ((.018 + .024 * hit.depth + .026 * slow) *
+        (1 - .45 * w.compaction) * (1 - .34 * skim) + .066 * spin);
+      w.sink = approach(w.sink, sink * (.77 + .92 * load), w.gravel ? 9 : 26, dt);
+      w.travel = bump * unit(speed / 10) * (.014 * w.gravel + .007 * w.grass) +
+        .023 * skip * w.gravel + w.relief - w.sink;
       rise += w.travel;
-      const plough = w.gravel * (2.65 + 1.35 * hit.depth + 0.21 * Math.min(speed, 65)
-        + 2.2 * slide + 2.8 * this.dig) + w.grass * (0.78 + 0.105 * speed);
+      const ridge = unit(w.relief / .045);
+      const plough = w.gravel * ((2.65 + 1.35 * hit.depth + .21 * Math.min(speed, 65)
+        + 2.2 * slide + 2.8 * this.dig) * (1 - .18 * w.compaction - .26 * skip)
+        + 3.3 * ridge + 1.65 * lock) + w.grass * (.78 + .105 * speed);
       this.resistance += load * plough;
       // Only part of the lateral load transfer acts through the contact
       // patch in loose fill. This avoids a self-sustaining spin on a uniform bed.
@@ -101,7 +126,11 @@ export class BarcelonaRunoff {
     this.dig = approach(this.dig, bury, bury > 0 ? 1.65 : 3.5, dt);
     this.film = approach(this.film, 1, this.loose * speed * 0.022, dt);
     this.film *= Math.exp(-dt * speed / 1800);
-    this.heave = approach(this.heave, rise * 0.22, 18, dt);
+    // When the plank rests on the ridge between the tyres it carries
+    // part of the load. Limit chassis drop while the wheels keep digging.
+    const bottomed = unit((-rise * .22 - .055) / .04) * this.gravel;
+    this.resistance += bottomed * (1.1 + 1.8 * this.dig);
+    this.heave = approach(this.heave, Math.max(-.073, rise * .22), 18, dt);
     this.pitch = approach(this.pitch, (rl.travel + rr.travel - fl.travel - fr.travel) / 9, 15, dt);
     this.roll = approach(this.roll, (fr.travel + rr.travel - fl.travel - rl.travel) / 4.6, 14, dt);
     if (!this.loose && Math.abs(this.heave) < 0.00001) this.heave = this.pitch = this.roll = 0;

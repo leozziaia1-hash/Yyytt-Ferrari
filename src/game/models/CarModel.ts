@@ -3966,6 +3966,7 @@ export class CarModel {
     this.rearWingOscVel = { roll: 0, pitch: 0, yaw: 0, y: 0, z: 0 };
     this.drsOscAngle = { roll: 0, pitch: 0 };
     this.drsOscVel = { roll: 0, pitch: 0 };
+    this.ferrari?.drs.reset();
     this.drsTestStroke = 0;
     this.currentDrsAngle = this.ferrari ? 0 : .12;
     (Object.keys(this._prevPartDetached) as DetachablePartId[]).forEach((k) => {
@@ -4112,6 +4113,7 @@ export class CarModel {
     this.rearWingOscVel = { roll: 0, pitch: 0, yaw: 0, y: 0, z: 0 };
     this.drsOscAngle = { roll: 0, pitch: 0 };
     this.drsOscVel = { roll: 0, pitch: 0 };
+    this.ferrari?.drs.reset();
     this.drsTestStroke = 0;
     this.currentDrsAngle = this.ferrari ? 0 : .12;
     this._prevPartDetached.rw_endplate_l = false;
@@ -4573,6 +4575,7 @@ export class CarModel {
         // Broken DRS Flap High-Frequency Flutter
         if (this.drsPivotGroup) {
           if (damage.drsFlapBroken || totalSevered) {
+            this.ferrari?.drs.disconnect();
             const drsFreq = 42.0 * Math.sqrt(aeroLoadScale);
             const drsFlutter = (Math.sin(t * drsFreq) * 0.6 + Math.sin(t * drsFreq * 1.414) * 0.4) * 0.075 * aeroLoadScale;
             const drsTargetZ = 0.30 + drsFlutter + this.gustTurbulence * 0.05;
@@ -5108,8 +5111,12 @@ export class CarModel {
   public setDRS(isOpen: boolean, dt: number = 0.016, speedKmh: number = 0): void {
     if (!this.drsPivotGroup) return;
 
-    const CLOSED_ANGLE = this.ferrari ? 0 : .12;  // High Downforce closed inclination (~6.9 deg)
-    const OPEN_ANGLE = this.ferrari ? -.49 : -.72;   // Ultra-high lift streamlined open inclination (~-41.3 deg)
+    if (this.ferrari) {
+      this.currentDrsAngle = this.ferrari.drs.step(isOpen, dt, speedKmh, this.drsTestStroke);
+      return;
+    }
+    const CLOSED_ANGLE = .12;  // High Downforce closed inclination (~6.9 deg)
+    const OPEN_ANGLE = -.72;   // Ultra-high lift streamlined open inclination (~-41.3 deg)
     const targetAngle = isOpen ? OPEN_ANGLE : THREE.MathUtils.lerp(CLOSED_ANGLE, OPEN_ANGLE, this.drsTestStroke);
 
     // Realistic asymmetrical hydraulic valve rate:
@@ -5134,7 +5141,7 @@ export class CarModel {
     // out of the way to expose a huge 24cm open window through which the chase camera sees the road!
     const liftY = openFactor * 0.18;
     const shiftZ = openFactor * 0.04;
-    if (!this.ferrari) this.drsPivotGroup.position.set(0, 0.88 + liftY, -1.86 + shiftZ);
+    this.drsPivotGroup.position.set(0, 0.88 + liftY, -1.86 + shiftZ);
     this.drsPivotGroup.rotation.set(this.currentDrsAngle + flutter, 0, 0);
 
     // 1. Extend and tilt polished chrome hydraulic ram piston linked to flap clevis lug

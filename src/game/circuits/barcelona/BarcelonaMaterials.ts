@@ -87,7 +87,7 @@ export function asphalt() {
   return mat;
 }
 
-export function grainMap(kind: 'soil' | 'gravel' | 'paint') {
+export function grainMap(kind: 'soil' | 'paint') {
   const rand = seeded(109);
   return canvasMap(512, 512, (c) => {
     const img = c.createImageData(512, 512),
@@ -108,20 +108,7 @@ export function grainMap(kind: 'soil' | 'gravel' | 'paint') {
       d[i + 3] = 255;
     }
     c.putImageData(img, 0, 0);
-    if (kind === 'gravel') {
-      for (let i = 0; i < 33500; i++) {
-        const x = rand() * 512,
-          y = rand() * 512;
-        c.fillStyle = 'rgba(30,25,15,.36)';
-        c.fillRect(x, y, 1 + rand() * 2.2, 2);
-        c.fillStyle = 'rgba(255,255,255,.62)';
-        c.fillRect(x, y - 1, 2, 1.5);
-      }
-      for (let i = 0; i < 32; i++) {
-        c.fillStyle = '#59442a19';
-        c.fillRect(0, i * 16, 512, 3);
-      }
-    } else if (kind === 'soil') {
+    if (kind === 'soil') {
       for (let i = 0; i < 20000; i++) {
         c.fillStyle = rand() < 0.5 ? '#85934345' : '#fff3c54c';
         c.fillRect(rand() * 512, rand() * 512, 0.6 + rand() * 2, rand() * 5);

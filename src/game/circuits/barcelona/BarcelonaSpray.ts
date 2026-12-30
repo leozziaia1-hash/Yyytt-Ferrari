@@ -2,53 +2,13 @@ import * as THREE from 'three';
 import type { VehiclePhysics } from '../../physics/VehiclePhysics';
 import type { ParticleSystem } from '../../particles/ParticleSystem';
 import { projectTrack } from './BarcelonaLayout';
-import type { BarcelonaRunoff, WheelContact } from './BarcelonaRunoff';
+import type { GravelBed } from './GravelBed';
+import type { BarcelonaRunoff } from './BarcelonaRunoff';
 
 const random = Math.random;
-const STONES = 640, TRACKS = 1400;
-
-// Lighter upturned aggregate on the lip, two darker compressed channels,
-// and a broken edge. The decal is tiled in distance, not time.
-function rutMap() {
-  const data = new Uint8Array(64 * 128 * 4);
-  for (let y = 0; y < 128; y++) {
-    for (let x = 0; x < 64; x++) {
-      const i = 4 * (y * 64 + x);
-      const u = (x - 31.5) / 32;
-      const d = Math.abs(u) + random() * 0.18 + Math.sin(y * 0.19635) * 0.052;
-      const lip = d > 0.69;
-      const shade = random() * 0.42 + (lip && u > 0 ? 0.81 : 0.26);
-      data[i] = Math.min(255, shade * 245);
-      data[i + 1] = Math.min(255, shade * 216);
-      data[i + 2] = Math.min(255, shade * 177);
-      data[i + 3] = 255 * (1 - THREE.MathUtils.smoothstep(d, 0.77, 1)) *
-        (0.15 + 0.44 * random() + 0.09 * Math.sin(x * 1.1) + (lip ? 0.15 : 0));
-    }
-  }
-  const map = new THREE.DataTexture(data, 64, 128);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.magFilter = THREE.LinearFilter;
-  map.minFilter = THREE.LinearMipMapLinearFilter;
-  map.generateMipmaps = map.needsUpdate = true;
-  return map;
-}
-
-// An upturned ridge along each side catches low-angle views of the tyre wake.
-function rutGeometry() {
-  const geo = new THREE.PlaneGeometry(1, 1, 10, 4);
-  const a = geo.attributes.position;
-  for (let i = 0; i < a.count; i++) {
-    const u = Math.abs(a.getX(i));
-    const lip = Math.max(0, 1 - 10 * Math.abs(u - 0.34));
-    a.setZ(i, -lip * (0.012 + random() * 0.025));
-    a.setX(i, a.getX(i) + lip * (random() - 0.5) * 0.093);
-  }
-  return geo;
-}
+const STONES = 640;
 
 class Trail {
-  x = 0; y = 0; z = 0;
-  active = false;
   dust = 0;
   chips = 0;
 }
@@ -76,45 +36,22 @@ export class BarcelonaSpray {
   private readonly shade = new THREE.InstancedMesh(
     new THREE.CircleGeometry(1, 6), new THREE.MeshBasicMaterial({ color: 0x351e0c, transparent: true, opacity: 0.35, depthWrite: false }), STONES
   );
-  private readonly ruts = new THREE.InstancedMesh(rutGeometry(), new THREE.MeshBasicMaterial({
-    map: rutMap(), depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
-    transparent: true, side: THREE.DoubleSide, forceSinglePass: true
-  }), TRACKS);
+  private readonly settled = new THREE.InstancedMesh(this.stone.geometry, this.stone.material, STONES);
   private next = 0;
-  private segment = 0;
+  private resting = 0;
   private live = 0;
 
-  constructor() {
-    this.group.name = 'Montmeló · surcos y áridos';
-    for (const mesh of [this.stone, this.shade, this.ruts]) {
+  constructor(private bed?: GravelBed) {
+    this.group.name = 'Montmeló · áridos';
+    for (const mesh of [this.stone, this.shade, this.settled]) {
       mesh.frustumCulled = false;
       mesh.count = 0;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.group.add(mesh);
     }
     this.stone.receiveShadow = true;
-    this.ruts.renderOrder = 1;
+    this.settled.receiveShadow = true;
     this.shade.renderOrder = 2;
-  }
-
-  private mark(t: Trail, w: WheelContact, width: number) {
-    const dx = w.x - t.x, dz = w.z - t.z, dy = w.y - t.y;
-    const length = Math.hypot(dx, dz);
-    if (t.active && length < 0.36) return;
-    if (t.active && length < 9 && Math.abs(dy) < 0.6) {
-      const pose = this.pose;
-      pose.position.set(t.x + dx / 2, t.y + dy / 2 + 0.014, t.z + dz / 2);
-      pose.rotation.set(Math.PI / 2 - Math.atan2(dy, length), Math.atan2(dx, dz), 0, 'YXZ');
-      pose.scale.set(width, Math.hypot(length, dy) + 0.025, 1);
-      pose.updateMatrix();
-      this.ruts.setMatrixAt(this.segment, pose.matrix);
-      this.ruts.instanceMatrix.addUpdateRange(this.segment * 16, 16);
-      this.ruts.instanceMatrix.needsUpdate = true;
-      this.segment = (this.segment + 1) % TRACKS;
-      this.ruts.count = Math.min(this.ruts.count + 1, TRACKS);
-    }
-    t.active = true;
-    t.x = w.x; t.y = w.y; t.z = w.z;
   }
 
   emit(car: VehiclePhysics, particles: Pick<ParticleSystem, 'emitRunoffDust'>, dt: number, player = false) {
@@ -131,8 +68,6 @@ export class BarcelonaSpray {
     const speed = Math.hypot(vx, vz);
     for (let i = 0; i < 4; i++) {
       const t = paths[i], w = surface.wheels[i];
-      if (w.gravel > 0.5) this.mark(t, w, i < 2 ? 0.46 : 0.56);
-      else t.active = false;
       const residual = (1 - w.loose) * w.dirt ** 2;
       const energy = Math.min(1.3, (speed + 17 * w.spin + Math.abs(car.lateralSpeed)) / 36);
       const amount = w.gravel + w.grass * 0.14 + 0.24 * residual;
@@ -185,12 +120,26 @@ export class BarcelonaSpray {
       c.x += c.vx * dt; c.z += c.vz * dt;
       c.y += (c.vy - 4.905 * dt) * dt;
       c.vy -= 9.81 * dt;
-      if (c.y < c.floor + 0.42) c.floor = projectTrack(c.x, c.z).y;
+      if (c.y < c.floor + 0.42) c.floor = projectTrack(c.x, c.z).y + (this.bed?.heightAt(c.x, c.z) ?? 0);
       if (c.y < c.floor + c.radius) {
         c.y = c.floor + c.radius;
         c.vy = Math.abs(c.vy) * (0.28 + 0.18 * random());
         c.vx *= 0.56; c.vz *= 0.56;
-        if (++c.bounce > 3 || c.vy < 0.32) c.life = Math.min(c.life, c.age + 0.12);
+        if (++c.bounce > 3 || c.vy < .32) {
+          const r = c.radius;
+          pose.position.set(c.x, c.floor + r * .48, c.z);
+          pose.rotation.set(.16, c.age * 17, .18);
+          pose.scale.set(r * 1.28, r * .75, r);
+          pose.updateMatrix();
+          const mesh = this.settled;
+          mesh.setMatrixAt(this.resting, pose.matrix);
+          mesh.setColorAt(this.resting, c.color);
+          mesh.count = Math.min(STONES, mesh.count + 1);
+          mesh.instanceMatrix.needsUpdate = mesh.instanceColor!.needsUpdate = true;
+          this.resting = (this.resting + 1) % STONES;
+          c.life = 0;
+          continue;
+        }
       }
       const r = c.radius * Math.min(1, Math.max(0, c.life - c.age) * 8);
       pose.position.set(c.x, c.y, c.z);
@@ -216,16 +165,15 @@ export class BarcelonaSpray {
 
   clear() {
     this.paths = new WeakMap();
-    this.next = this.segment = this.live = 0;
-    this.stone.count = this.shade.count = this.ruts.count = 0;
-    this.ruts.instanceMatrix.clearUpdateRanges();
+    this.next = this.resting = this.live = 0;
+    this.stone.count = this.shade.count = this.settled.count = 0;
     for (const chip of this.pool) chip.life = 0;
   }
 
   dispose() {
     this.group.removeFromParent();
-    this.ruts.material.map?.dispose();
-    for (const mesh of [this.ruts, this.shade, this.stone]) {
+    this.settled.dispose();
+    for (const mesh of [this.shade, this.stone]) {
       mesh.geometry.dispose();
       mesh.material.dispose();
       mesh.dispose();

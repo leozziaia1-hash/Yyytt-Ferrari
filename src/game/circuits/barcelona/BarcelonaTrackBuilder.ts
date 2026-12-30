@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ITrackWorld } from '../ICircuit';
+import { GravelSurface } from './GravelSurface';
 import { BarcelonaBoards } from './BarcelonaBoards';
 import type { StaticObstacle } from '../../world/TrackBuilder';
 import {
@@ -109,6 +110,7 @@ export class BarcelonaTrackBuilder implements ITrackWorld {
   readonly syncDynamicPropsVisuals = this.boards.syncDynamicPropsVisuals.bind(this.boards);
   readonly resetDynamicProps = this.boards.resetDynamicProps.bind(this.boards);
   group = new THREE.Group();
+  readonly gravel = new GravelSurface(this.group);
   pitZone = PIT_ZONE;
   staticObstacles: StaticObstacle[] = [];
 
@@ -137,7 +139,6 @@ export class BarcelonaTrackBuilder implements ITrackWorld {
     const soilMap = grainMap('soil');
     ground(this.group, soilMap);
     const road = new Ribbon(asphalt(), 'Asfalto GP');
-    const gravel = new Ribbon(material(grainMap('gravel')), 'Grava');
     const paint = new Ribbon(material(grainMap('paint')), 'Marcas, pianos y escapes');
     const soil = new Ribbon(material(soilMap), 'Césped');
     const rail = new Ribbon(material(railMap()), 'Guardarraíles');
@@ -158,7 +159,8 @@ export class BarcelonaTrackBuilder implements ITrackWorld {
     const count = Math.round(LAP_LENGTH / STEP) * 2;
     const ds = LAP_LENGTH / count;
     const flush = () => {
-      for (const r of [road, gravel, paint, soil, rail, fence, wall])
+      this.gravel.flush();
+      for (const r of [road, paint, soil, rail, fence, wall])
         r.flush(this.group, r === wall || r === rail);
       posts.flush(this.group, 'Soportes de seguridad');
     };
@@ -187,9 +189,8 @@ export class BarcelonaTrackBuilder implements ITrackWorld {
         const isStraight = side < 0 && (s < 775 || s > 4530);
         const shoulder = pit ? 0x656669 : isStraight ? 0x909188 : kerb ? TURQUOISE : 0x85887e;
         paint.strip(a, b, edge, m, shoulder, 0, 0, edgeB, n);
-        const surface = pit ? paint : isGravel ? gravel : soil;
-        const color = pit ? 0x656669 : isGravel ? 0xc3ac94 : 0x788c45;
-        surface.strip(a, b, m, w, color, 0, 0, n, v, isGravel ? 4 : 9, color);
+        if (!pit && isGravel) this.gravel.strip(a, b, m, w, n, v);
+        else (pit ? paint : soil).strip(a, b, m, w, pit ? 0x656669 : 0x788c45, 0, 0, n, v, 9);
         if (kerb) {
           const curb = Math.floor(s / 2.5) % 2 ? RED : WHITE;
           const strip = (x: number, y: number, c: number, h: number, h1 = h) =>

@@ -433,7 +433,8 @@ export class VehiclePhysics {
     const runoff = this.runoff;
     if (runoff) {
       const drive = this.gear < 0 ? activeInputs.brake : activeInputs.throttle;
-      runoff.sample(this, clampedDt, activeInputs.handbrake ? 0 : drive, wheelLoads);
+      runoff.sample(this, clampedDt, activeInputs.handbrake ? 0 : drive, wheelLoads,
+        activeInputs.handbrake ? 1 : this.gear < 0 ? activeInputs.throttle : activeInputs.brake);
     }
     const cliffThreshold = compoundConfig.cliffThreshold || 80;
     let anyInCliff = false;
