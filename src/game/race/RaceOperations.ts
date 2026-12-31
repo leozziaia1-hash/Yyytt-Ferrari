@@ -1,6 +1,7 @@
 import * as T from 'three';
 import type { CareerRaceManager } from '../career/CareerRaceManager';
-import type { DebrisRigidBodySystem } from '../damage/DebrisRigidBodySystem';
+import { RecoveryTeam } from './RecoveryTeam';
+import type { MarshalLoad, DebrisRigidBodySystem } from '../damage/DebrisRigidBodySystem';
 import { projectTrack, roadAttitude } from '../circuits/barcelona/BarcelonaLayout';
 import { TrackPose } from '../ai/Racecraft';
 import { RivalService, TrackWorker } from '../pit/RivalService';
@@ -43,16 +44,19 @@ export class RaceOperations {
       this.hidden.length = 0;
     }
   }
-  private fragments = new T.InstancedMesh(
-    new T.BoxGeometry(1, 1, 1),
-    new T.MeshStandardMaterial({ roughness: 0.48, metalness: 0.18 }),
-    24
-  );
-  private fragmentPose = new T.Object3D();
+  private recovery: RecoveryTeam;
+  private primary?: MarshalLoad;
+  private currentSite?: SafetyCar['incident'];
+  private leadPiece?: T.Group;
+  private side = 1;
+  private post = new T.Vector3();
+  private postYaw = 0;
+  private lastElapsed = 0;
   private tray = new T.Vector3();
   private angle = new T.Quaternion();
   private broom = new T.Group();
   private bin = new T.Group();
+  private wheelTravel = 0;
   private clock = 0;
   intro = 0;
   private sceneRoot = new T.Group();
@@ -70,12 +74,7 @@ export class RaceOperations {
     boxes: number,
     private debris?: DebrisRigidBodySystem
   ) {
-    this.fragments.visible = false;
-    this.fragments.frustumCulled = false;
-    this.fragments.instanceMatrix.setUsage(T.DynamicDrawUsage);
-    for (let i = 0; i < 24; i++)
-      this.fragments.setColorAt(i, new T.Color(i % 7 === 0 ? 0xc92816 : i % 4 === 0 ? 0x57595c : 0x171820));
-    this.sceneRoot.add(this.fragments);
+    this.recovery = new RecoveryTeam(this.sceneRoot, this.workers, this.debris);
     this.vehicle.visible = false;
     this.sceneRoot.add(this.vehicle);
     for (const w of this.workers) {
@@ -121,10 +120,16 @@ export class RaceOperations {
     }
     scene.add(this.sceneRoot);
   }
+  private releasePrimary() {
+    if (this.primary) this.debris?.unload(this.primary);
+    this.currentSite = this.leadPiece = this.primary = undefined;
+  }
   reset() {
     this.intro = 0;
     this.broadcast = false;
-    this.fragments.visible = false;
+    this.recovery.reset();
+    this.releasePrimary();
+    this.lastElapsed = 0;
     this.vehicle.visible = false;
     for (const w of this.workers) w.root.visible = false;
     for (const b of this.services) b.group.visible = false;
@@ -177,9 +182,8 @@ export class RaceOperations {
     if (!sc.active || !sc.handover) this.broadcast = false;
     else if (sc.handover > 0 && !this.broadcast && !inPit && sc.formation.has(null)) this.broadcast = true;
     this.intro = this.broadcast ? sc.handover : 0;
-    this.fragments.visible = false;
-    const departing = !sc.active && sc.green > 1.3;
-    if (!sc.active && !departing) {
+
+    if (!sc.active && !sc.separated) {
       this.vehicle.visible = false;
       for (const w of this.workers) w.root.visible = false;
       this.intro = 0;
@@ -187,158 +191,183 @@ export class RaceOperations {
     }
     this.clock += dt;
     this.vehicle.visible = !this.trackside;
-    const departure = departing ? (3 - sc.green) * sc.speed : 0;
-    const distance = sc.s + departure;
-    const a = road(circuit, distance);
-    const offset = T.MathUtils.smoothstep(sc.leaving, 0, 1) * (a.halfWidth - 1.6);
-    this.vehicle.position.set(a.x - a.dz * offset, a.y + 0.008, a.z + a.dx * offset);
-    const yaw = Math.atan2(a.dx, a.dz);
     const barcelona = circuit.id === 'barcelona_catalunya';
-    const tilt = barcelona ? roadAttitude(this.vehicle.position.x, this.vehicle.position.z, yaw) : undefined;
-    this.vehicle.rotation.set(tilt?.pitch ?? 0, yaw, tilt?.roll ?? 0, 'YXZ');
-    const ahead = road(circuit, distance + 4);
-    const steer = Math.atan2(a.dz * ahead.dx - a.dx * ahead.dz, a.dx * ahead.dx + a.dz * ahead.dz) * 0.72;
-    this.car.update(
-      this.clock,
-      sc.travel + (FORMATION_SECONDS - sc.handover) * sc.speed + departure,
-      sc.leaving > 0,
-      departing ? T.MathUtils.smoothstep(sc.green, 1.3, 2.35) : 1,
-      steer
-    );
+    const a = road(circuit, sc.s);
+    const apron = T.MathUtils.smootherstep(sc.pitRun, barcelona ? 275 : 24, barcelona ? 315 : 47);
+    const offset = sc.pitOffset + (barcelona ? 5 : 8) * apron;
+    const x = a.x - a.dz * offset + sc.pitRun;
+    const z = a.z + a.dx * offset;
+    const y = barcelona && offset ? projectTrack(x, z).y : a.y;
+    const path = this.vehicle.position;
+    const step = Math.hypot(x - path.x, z - path.z);
+    const tangent = Math.atan2(a.dx, a.dz);
+    const yaw =
+      step > 0.0001 && step < 3
+        ? Math.atan2(x - path.x, z - path.z)
+        : step <= 0.0001
+          ? this.vehicle.rotation.y
+          : tangent;
+    const delta = yaw - this.vehicle.rotation.y;
+    const steer =
+      step > 0.0001 && step < 3
+        ? T.MathUtils.clamp((Math.atan2(Math.sin(delta), Math.cos(delta)) * 2.7) / step, -0.52, 0.52)
+        : 0;
+    if (step < 3) this.wheelTravel += step;
+    path.set(x, y + 0.008, z);
+    const tilt = barcelona ? roadAttitude(x, z, yaw) : undefined;
+    this.vehicle.rotation.set((tilt?.pitch ?? 0) + (sc.braking ? 0.012 : 0), yaw, tilt?.roll ?? 0, 'YXZ');
+    this.car.update(this.clock, this.wheelTravel, sc.leaving > 0, sc.braking, steer);
+    // Only the pit run continues after green. Never assign new breakages
+    // to an old incident while its race clock is stopped.
+    if (!sc.active) {
+      for (const w of this.workers) w.root.visible = false;
+      this.recovery.groundShadows();
+      return main;
+    }
     const site = sc.incident;
+    const elapsed = Math.max(0, sc.elapsed - (this.lastElapsed > sc.elapsed ? 0 : this.lastElapsed));
+    this.lastElapsed = sc.elapsed;
+    const traffic = (x: number, z: number) =>
+      !sc.handover &&
+      ((race.playerMoving && (player.x - x) ** 2 + (player.z - z) ** 2 < 26 ** 2) ||
+        race.aiCars.some(
+          (c) => !c.retired && c.speedMs > 4 && (c.position.x - x) ** 2 + (c.position.z - z) ** 2 < 32 ** 2
+        ));
+    if (site !== this.currentSite) {
+      this.releasePrimary();
+      this.currentSite = site;
+      this.leadPiece = site && this.debris?.focus(site.x, site.z);
+      if (site) {
+        // The flag post stays on the verge even when the part skids away.
+        const impact = this.pose.locate(circuit.waypoints, site.x, site.z, 0, 0);
+        const point = road(circuit, impact.s - 5);
+        this.side = impact.d < 0 ? -1 : 1;
+        const edge = this.side * (point.halfWidth - 0.25);
+        this.post.set(point.x - edge * point.dz, point.y, point.z + edge * point.dx);
+        if (barcelona) this.post.y = projectTrack(this.post.x, this.post.z).y;
+        this.postYaw = Math.atan2(point.dx, point.dz) + Math.PI + 0.4 * this.side;
+      }
+    }
     if (site) {
-      const p = this.pose.locate(circuit.waypoints, site.x, site.z, 0, 0);
-      const lane = road(circuit, p.s);
-      const side = p.d < 0 ? -1 : 1;
       const t = site.age;
-      const smooth = T.MathUtils.smoothstep;
-      const start = side * (lane.halfWidth - 0.4);
-      const reach = T.MathUtils.clamp(p.d, -lane.halfWidth + 0.95, lane.halfWidth - 0.95);
-      const yaw = Math.atan2(lane.dx, lane.dz);
-      const wx = lane.x - reach * lane.dz,
-        wz = lane.z + reach * lane.dx;
-      this.hazard.set(wx, barcelona ? projectTrack(wx, wz).y : 0, wz);
-      const traffic =
-        !sc.handover &&
-        (player.distanceToSquared(this.hazard) < 26 ** 2 ||
-          race.aiCars.some(
-            (c) => !c.retired && c.speedMs > 4 && c.position.distanceToSquared(this.hazard) < 32 ** 2
-          ));
-      const sweep = Math.sin(this.clock * 6.4);
-      const crouch = smooth(t, 2.1, 3.15) * (1 - smooth(t, 4.85, 5.75));
+      const smooth = T.MathUtils.smootherstep;
+      // Track the actual ballistic path, then dispatch to the landing point.
+      if (t < 1.6) this.leadPiece ??= this.debris?.focus(site.x, site.z);
+      if (t >= 1.6 && !this.primary && t < 3.25) this.primary = this.debris?.reserve(site.x, site.z);
+      const part = this.primary?.parts[0]?.root ?? this.leadPiece;
+      if (t < 3.52 || !part || !this.primary) {
+        this.hazard.set(part?.position.x ?? site.x, 0, part?.position.z ?? site.z);
+        this.hazard.y = barcelona ? projectTrack(this.hazard.x, this.hazard.z).y : 0;
+        if (this.primary) this.primary.centre.copy(this.hazard);
+      }
+      const { x: wx, z: wz } = this.hazard;
+      const p = this.pose.locate(circuit.waypoints, wx, wz, 0, 0);
+      const lane = road(circuit, p.s);
+      if (t >= 1.6 && t < 1.7 && Math.abs(p.d) > 0.5) this.side = p.d < 0 ? -1 : 1;
+      const side = this.side;
+
+      const start = side * Math.min(5.5, Math.max(0, lane.halfWidth - 0.4 - Math.abs(p.d)));
+      const busy = traffic(wx, wz);
+      const sweep = Math.sin((t - 2.95) * 7.5);
+      const crouch = smooth(t, 2.76, 3.56) * (1 - smooth(t, 4.32, 5.42));
+      const large = !!this.primary?.large;
+      this.bin.visible = !large;
       for (let i = 0; i < 3; i++) {
         const w = this.workers[i],
           flag = i === 0;
-        w.root.visible = true;
-        const inbound = smooth(t, 0.1 * i, 2.25 + 0.17 * i);
-        const outbound = smooth(t, 5.75 + 0.12 * i, 7.99);
-        const work = flag || traffic ? 0 : inbound * (1 - outbound);
-        const lateral = T.MathUtils.lerp(start, reach, work);
-        const along = flag ? -5.25 : (i === 1 ? -1 : 1) * T.MathUtils.lerp(4.4, i === 1 ? 1.14 : 0.93, work);
-        const x = lane.x + along * lane.dx - lateral * lane.dz;
-        const z = lane.z + along * lane.dz + lateral * lane.dx;
+        w.root.visible = flag || (t >= 1.6 && !busy && (i === 1 || !!this.primary));
+        if (!w.root.visible) continue;
+        const inbound = smooth(t, 1.54 + 0.06 * i, 3.21 + 0.09 * i);
+        const outbound = smooth(t, 5.45 + 0.14 * i, 7.89);
+        const run = flag ? 1 : 1 - inbound + outbound;
+        const lateral = start * run;
+        const along = flag ? -5.1 : (i === 1 ? -1 : 1) * T.MathUtils.lerp(i === 1 ? 1.13 : 0.69, 3.45, run);
+        const x = flag ? this.post.x : wx + along * lane.dx - lateral * lane.dz;
+        const z = flag ? this.post.z : wz + along * lane.dz + lateral * lane.dx;
         const y = barcelona ? projectTrack(x, z).y : 0;
-        const approach = Math.atan2(wx - x, wz - z);
-        const face = yaw + (i === 2 ? Math.PI : 0);
         const heading = flag
-          ? yaw + Math.PI + side * 0.4
-          : face +
-            Math.atan2(Math.sin(approach - face), Math.cos(approach - face)) * (1 - smooth(work, 0.5, 1)) +
-            (i === 1 ? -0.14 * sweep * crouch : 0) +
-            Math.PI * smooth(t, 5.6, 6.45);
-        const f = flag ? 0.36 : i === 1 ? 0.49 + crouch * (0.18 + 0.16 * sweep) : 0.49;
+          ? this.postYaw
+          : Math.atan2(wx - x, wz - z) +
+            Math.PI * smooth(t, 5.22, 6.18) +
+            (i === 1 ? -0.12 * sweep * crouch : 0);
+        const f = flag ? 0.36 : i === 1 ? 0.47 + crouch * (0.2 + 0.15 * sweep) : 0.51 + 0.09 * crouch;
         const h = flag
           ? 1.34 + 0.23 * sweep
           : i === 1
             ? 1.02 - crouch * (0.27 - 0.05 * sweep)
-            : 0.83 - crouch * 0.59;
-        const swing = i === 1 ? 0.25 * crouch * Math.cos(this.clock * 3.2) : 0;
+            : 0.87 - crouch * (large ? 0.75 : 0.65);
+        const swing = i === 1 ? 0.22 * crouch * Math.cos(t * 3.75) : 0;
         w.pose(
           x,
           y,
           z,
           heading,
-          dt,
-          this.clock,
+          elapsed,
+          t,
           x + f * Math.sin(heading) + swing * Math.cos(heading),
           y + h,
           z + f * Math.cos(heading) - swing * Math.sin(heading),
-          flag ? 0.28 : i === 1 ? 0.095 : 0.29
+          flag ? 0.28 : i === 1 ? 0.095 : large ? 0.33 : 0.29
         );
         if (i === 1) {
           this.broom.position.set(swing, 0.18 * (1 - crouch), f + 0.29);
           this.broom.rotation.set(-0.35, 0.3 * sweep * crouch, 0);
         } else if (i === 2) {
-          this.bin.position.set(0, h - 0.19, f);
+          this.bin.position.set(0, h - (large ? 0 : 0.19), f);
           this.bin.getWorldPosition(this.tray);
-          this.tray.y += 0.075;
+          this.tray.y += large ? 0 : 0.029;
+          if (this.primary) this.debris?.carry(this.primary, this.tray, smooth(t, 3.64, 4.57), heading);
         }
-      }
-      // A sweep brings the carbon chips into a pile. The tray then lifts
-      // with the second marshal, carrying both chips and loose car parts.
-      if (!traffic) {
-        this.fragments.visible = true;
-        for (let i = 0; i < 24; i++) {
-          const piece = this.fragmentPose;
-          const phase = i * 2.39996;
-          const spread = 0.24 + (0.8 * ((i * 17) % 24)) / 24;
-          const gather = smooth(t, 2.4 + 0.045 * i, 3.7 + 0.033 * i);
-          const pickup = smooth(t, 3.85 + 0.023 * i, 4.4 + 0.018 * i);
-          const lateral = Math.cos(phase) * spread * (1 - 0.89 * gather);
-          const along = Math.sin(phase) * spread * (1 - 0.86 * gather);
-          const x = wx + along * lane.dx - lateral * lane.dz;
-          const z = wz + along * lane.dz + lateral * lane.dx;
-          piece.position.set(x, (barcelona ? projectTrack(x, z).y : 0) + 0.025 + 0.016 * (i % 3) * gather, z);
-          piece.position.lerp(this.tray, pickup);
-          piece.position.y += 0.17 * Math.sin(Math.PI * pickup) + pickup * (i % 4) * 0.013;
-          piece.position.x += pickup * Math.sin(phase) * 0.1;
-          piece.position.z += pickup * Math.cos(phase) * 0.1;
-          piece.rotation.set(0.1 * Math.sin(phase), phase + gather, 0.06 * (i % 4));
-          piece.scale.set(0.065 + (i % 6) * 0.036, 0.016, 0.045 + 0.02 * (i % 3));
-          piece.updateMatrix();
-          this.fragments.setMatrixAt(i, piece.matrix);
-        }
-        this.fragments.instanceMatrix.needsUpdate = true;
-        if (t > 3.1 && !site.removed) this.debris?.gather(site.x, site.z, this.tray, smooth(t, 3.1, 4.75));
       }
       this.tool.rotation.set(0.22 + sweep * 0.42, 0, 0.92 * sweep);
       const pos = this.cloth.geometry.attributes.position;
       for (let j = 0; j < pos.count; j++)
-        pos.setZ(j, 0.115 * (pos.getX(j) + 0.385) * Math.sin(11 * pos.getX(j) - this.clock * 11));
+        pos.setZ(j, 0.115 * (pos.getX(j) + 0.385) * Math.sin(11 * pos.getX(j) - t * 11));
       pos.needsUpdate = true;
     } else {
       for (const w of this.workers) w.root.visible = false;
-      // The flag post remains staffed after the sweeping crew withdraws.
       if (sc.active && sc.leaving === 0 && sc.sites.length) {
-        const flag = this.workers[0].root;
-        flag.visible = true;
+        this.workers[0].root.visible = true;
         this.tool.rotation.z = 0.92 * Math.sin(this.clock * 4);
       }
     }
+    this.recovery.update(circuit, sc.sites, elapsed, this.clock, traffic);
+    sc.recoveryPending = this.recovery.busy;
+    this.recovery.groundShadows();
     if (!this.intro) return main;
     const time = FORMATION_SECONDS - this.intro;
     this.shot.aspect = main.aspect;
     const wide = Math.max(1, Math.min(2.4, 1 / main.aspect));
     const smooth = T.MathUtils.smoothstep;
     if (this.trackside && site) {
-      // Trackside dolly from the infield. Follow the workers into the
-      // pickup, then rise with the tray as they turn to clear the road.
-      const close = smooth(time, 0.35, 3.4);
-      const side = this.pose.d < 0 ? -1 : 1;
       const q = this.angle.setFromAxisAngle(T.Object3D.DEFAULT_UP, this.pose.tangent);
+      // A tracking wide shot follows the impact. Cut on the marshal's
+      // entrance, then dolly down to the actual panel and rise with the lift.
+      const close = smooth(time, 1.62, 3.72);
+      const lift = smooth(time, 4.12, 5.62);
+      const exit = smooth(time, 5.5, 6.85);
       this.target.copy(this.hazard);
-      this.target.lerp(this.workers[1].root.position, 0.66 * (1 - close));
-      this.target.lerp(this.tray, 0.58 * smooth(time, 4.6, 6.45));
-      this.target.y += 1.02 - 0.49 * close;
-      this.eye
-        .set(
-          side * (7.2 - 3.85 * close) * wide,
-          3.2 - 2.45 * close + 0.92 * smooth(time, 4.65, 6.55),
-          (3.6 - 4.2 * smooth(time, 0, 6.85)) * wide
-        )
-        .applyQuaternion(q)
-        .add(this.target);
-      this.shot.fov = 49 - 5 * close;
+      if (time < 1.6) {
+        const part = this.leadPiece;
+        if (part) this.target.y = Math.max(this.hazard.y + 0.18, part.position.y);
+        this.target.y += 0.43;
+        this.eye.set(this.side * 7.2 * wide, 3.35, -(6.7 - 2 * time) * wide);
+        this.shot.fov = 52 - 5 * smooth(time, 0, 1.6);
+      } else {
+        if (this.primary) this.target.lerp(this.tray, 0.75 * lift + 0.21 * exit);
+        else this.target.lerp(this.workers[1].root.position, 0.24 + 0.64 * exit);
+        this.target.y += 0.86 - 0.43 * close + 0.23 * exit;
+        const orbit = 0.48 - 0.81 * smooth(time, 1.6, 6.85);
+        const radius = (6.55 - 3.36 * close + 1.23 * exit) * wide;
+        this.eye.set(
+          this.side * Math.cos(orbit) * radius,
+          2.42 - 1.78 * close + 0.85 * lift,
+          Math.sin(orbit) * radius
+        );
+        this.shot.fov = 48 - 6 * close + 3 * exit;
+      }
+      this.eye.applyQuaternion(q).add(this.target);
+      if (barcelona) this.eye.y = Math.max(this.eye.y, projectTrack(this.eye.x, this.eye.z).y + 0.48);
       this.shot.position.copy(this.eye);
       this.shot.lookAt(this.target);
     } else {
@@ -360,7 +389,8 @@ export class RaceOperations {
     return this.shot;
   }
   dispose() {
-    this.fragments.dispose();
+    this.recovery.dispose();
+    this.releasePrimary();
     this.sceneRoot.removeFromParent();
     for (const b of this.services) {
       b.group.removeFromParent();

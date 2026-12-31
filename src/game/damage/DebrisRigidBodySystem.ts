@@ -37,11 +37,20 @@ interface ActiveDebrisEntry {
   punctureRisk: number;
   originX: number;
   originZ: number;
+  reserved?: MarshalLoad;
   collectedFrom?: THREE.Vector3;
+  restRotation?: THREE.Quaternion;
+  stowed?: boolean;
   lastKickTime: number;
   lastSlideFxTime: number;
   ownerTag: string;
 }
+
+export type MarshalLoad = {
+  parts: ActiveDebrisEntry[];
+  centre: THREE.Vector3;
+  large: boolean;
+};
 
 export class DebrisRigidBodySystem {
   public readonly group = new THREE.Group();
@@ -72,23 +81,102 @@ export class DebrisRigidBodySystem {
     }
   }
 
-  // Move nearby broken pieces with the marshal instead of deleting them
-  // on camera. Once collected they no longer roll or puncture tyres.
-  public gather(x: number, z: number, tray: THREE.Vector3, progress: number) {
+  // Follow the most substantial detached panel through flight. Associate by
+  // break point as well as landing point, so a long slide isn't lost.
+  public focus(x: number, z: number) {
+    let choice: ActiveDebrisEntry | undefined;
+    let best = -Infinity;
     for (const e of this.active) {
-      if (!e.collectedFrom && e.root.position.distanceToSquared(tray) > 3.5 ** 2) continue;
-      if (Math.hypot(e.body.x-x,e.body.z-z)>45) continue;
-      e.collectedFrom ??= e.root.position.clone();
-      e.root.position.lerpVectors(e.collectedFrom, tray, progress);
+      if (e.reserved || e.collectedFrom) continue;
+      const d = Math.min(Math.hypot(e.originX - x, e.originZ - z), Math.hypot(e.body.x - x, e.body.z - z));
+      if (d > 12) continue;
+      const score = e.body.mass + e.body.radius - 0.06 * d;
+      if (score > best) {
+        choice = e;
+        best = score;
+      }
+    }
+    return choice?.root;
+  }
+
+  public reserve(x: number, z: number): MarshalLoad | undefined {
+    const lead = this.focus(x, z);
+    if (!lead) return;
+    const first = this.active.find((e) => e.root === lead)!;
+    const parts = [first];
+
+    const large = Math.max(first.halfX, first.halfY, first.halfZ) > 0.35;
+    for (const e of this.active) {
+      if (large || parts.length >= 4) break;
+      if (
+        e === first ||
+        e.reserved ||
+        e.collectedFrom ||
+        e.root.position.distanceToSquared(lead.position) > 1.15 ** 2 ||
+        Math.max(e.halfX, e.halfY, e.halfZ) > 0.35
+      )
+        continue;
+
+      parts.push(e);
+    }
+    const load = { parts, centre: lead.position.clone(), large };
+    for (const e of parts) e.reserved = load;
+    return load;
+  }
+
+  public carry(load: MarshalLoad, grip: THREE.Vector3, progress: number, yaw: number) {
+    if (progress <= 0) return;
+    let height = 0;
+    for (const e of load.parts) {
+      if (e.root.parent !== this.group || e.reserved !== load) continue;
+      if (!e.collectedFrom) {
+        // A bouncing panel can escape the bundle between dispatch and pickup.
+        // Leave it available for another marshal instead of pulling it through air.
+        if (e.root.position.distanceToSquared(grip) > 1.85 ** 2) {
+          e.reserved = undefined;
+          continue;
+        }
+        e.collectedFrom = e.root.position.clone();
+        e.restRotation = e.root.quaternion.clone();
+      }
+      const thickness = Math.min(e.halfX, e.halfY, e.halfZ);
+      this._scratchPos.copy(grip);
+      this._scratchPos.y += height + thickness;
+      height += 2 * thickness + 0.008;
+      e.root.position.lerpVectors(e.collectedFrom, this._scratchPos, progress);
+      e.root.position.y += (load.large ? 0.11 : 0.055) * Math.sin(Math.PI * progress);
+      this._scratchAxis.set(0, 0, 0).setComponent(e.thinAxis, 1);
+      this._scratchAlignQuat.setFromUnitVectors(this._scratchAxis, this._scratchWorldUp);
+      this._scratchEuler.set(0, yaw + (e.halfZ > e.halfX ? Math.PI / 2 : 0), 0);
+      this._scratchAlignQuat.premultiply(this._scratchDeltaEuler.setFromEuler(this._scratchEuler));
+      e.root.quaternion.slerpQuaternions(e.restRotation!, this._scratchAlignQuat, progress);
+      e.stowed = progress >= 1;
     }
   }
 
-  public sweep(x: number, z: number, radius = 45) {
-    for (let i=this.active.length-1;i>=0;i--) {
-      const e = this.active[i];
-      if (Math.hypot(e.body.x-x,e.body.z-z)>radius && Math.hypot(e.originX-x,e.originZ-z)>radius) continue;
+  public unload(load: MarshalLoad) {
+    for (const e of load.parts) {
+      const i = this.active.indexOf(e);
+      if (i < 0 || e.reserved !== load) continue;
+      e.reserved = undefined;
+      if (!e.stowed) {
+        if (e.collectedFrom) e.root.position.copy(e.collectedFrom);
+        if (e.restRotation) e.root.quaternion.copy(e.restRotation);
+        e.collectedFrom = e.restRotation = undefined;
+        continue;
+      }
       this.removeEntry(e);
-      this.active.splice(i,1);
+      this.active.splice(i, 1);
+    }
+  }
+
+  // Never delete an uncollected part based only on its spawn coordinates.
+  public sweep(x: number, z: number, radius = 12) {
+    for (let i = this.active.length - 1; i >= 0; i--) {
+      const e = this.active[i];
+      if (!e.stowed || Math.hypot(e.originX - x, e.originZ - z) > radius) continue;
+      this.removeEntry(e);
+      this.active.splice(i, 1);
     }
   }
 

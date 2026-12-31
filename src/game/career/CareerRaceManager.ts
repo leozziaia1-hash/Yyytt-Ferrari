@@ -38,6 +38,9 @@ import { TireCompoundType } from '../physics/TireCompound';
 
 export class CareerRaceManager {
   public safety = new SafetyCar();
+  get playerMoving() {
+    return Math.hypot(this.playerPose.speed, this.playerPose.lateral) > 2;
+  }
   get playerHeading() {
     return this.playerPose.tangent;
   }
@@ -317,7 +320,10 @@ export class CareerRaceManager {
         this.cleanSite,
         (speed) => {
           playerPhysics.speed = Math.min(playerPhysics.speed, speed);
-        }
+        },
+        playerLapCount,
+        playerLapCount > this.config.totalLaps ||
+          (Number.isFinite(this.flagTime) && playerLapCount > this.results[0].lap)
       );
       if (infringement) {
         this.penalise?.(infringement);
@@ -476,11 +482,17 @@ export class CareerRaceManager {
     }
 
     const competitors = this._competitorsPool.slice(0, compCount);
+    // Don't infer passes or strategic gaps from the hidden re-grid.
+    if (this.safety.handover > 0) {
+      for (const c of competitors)
+        if (!c.result.done) c.score = this.safety.formation.score(c.ai ?? null, c.score);
+      this.playerTotalDistance = playerComp.score;
+    }
 
     competitors.sort(compareRaceResults);
     // At 10 Hz, compare real progress with the car directly ahead. An
     // undercut only makes sense near the pit window and on worn tyres.
-    for (let i = 1; i < competitors.length; i++) {
+    for (let i = 1; !this.safety.active && i < competitors.length; i++) {
       const current = competitors[i],
         ai = current.ai;
       if (

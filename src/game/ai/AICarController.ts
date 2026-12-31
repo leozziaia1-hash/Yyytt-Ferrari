@@ -1,3 +1,4 @@
+import { sectorAt } from '../race/Formation';
 import * as THREE from 'three';
 import type { CarModel } from '../models/CarModel';
 import { TeamLiveryConfig, RaceDifficulty, DriverLeaderboardEntry } from '../career/CareerTypes';
@@ -1091,7 +1092,8 @@ export class AICarController {
     this.currentInputs.throttle = this.currentInputs.brake = this.currentInputs.steering = 0;
     this.currentInputs.handbrake = this.currentInputs.drs = false;
     this.escortedLap = true;
-    this.updateLapTiming(dt, p.x, p.z);
+    this.currentLapTime += dt;
+    this.currentSector = sectorAt(this.activeCircuit, this.distanceAlongTrack);
   }
 
   private escortedLap = false;

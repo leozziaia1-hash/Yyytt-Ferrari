@@ -187,22 +187,13 @@ export function buildCourseVehicle() {
   );
   shade.position.y = 0.018;
   root.add(shade);
-  const finish = new Map<T.Material, number>();
   root.traverse((m) => {
-    if (!(m instanceof T.Mesh)) return;
-    if (m !== shade) {
-      m.castShadow = true;
-      m.material.alphaHash = true;
-    }
-    finish.set(m.material, m.material.opacity);
+    if (m instanceof T.Mesh && m !== shade) m.castShadow = true;
   });
   return {
     root,
-    update(time: number, dist: number, off: boolean, opacity = 1, steer = 0) {
-      // Dither only during the last moments of the exit. Retain depth testing.
-      for (const [m, base] of finish) {
-        m.opacity = base * opacity;
-      }
+    update(time: number, dist: number, off: boolean, braking: boolean, steer: number) {
+      tail.color.setHex(braking ? 0xff3519 : 0x9b0904);
       for (let i = 0; i < 2; i++)
         flashes[i].color.setHex(
           !off && ((time * 4) % 2 | 0) === i && (time * 12) % 1 < 0.68 ? 0xffcb32 : 0x643300

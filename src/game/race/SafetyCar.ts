@@ -39,7 +39,18 @@ export class SafetyCar {
   private passed = new Map<string, number>();
   private queue: { x: number; z: number }[] = [];
   private length = 1;
-  private penaltyWait = 0;
+  // Unwrapped distance to the timing line on the first usable pit approach.
+  restartDistance = 0;
+  pitOffset = 0;
+  pitRun = 0;
+  braking = false;
+  recoveryPending = false;
+  get remaining() {
+    return Math.max(0, this.restartDistance - this.travel);
+  }
+  get separated() {
+    return this.pitOffset > 5.2;
+  }
   private passedSC = false;
   private contact = false;
   private train: (AICarController | null)[] = [];
@@ -101,10 +112,10 @@ export class SafetyCar {
     return {
       phase: this.phase,
       handover: this.handover,
-      remaining: Math.max(0, Math.ceil(this.length - this.travel)),
+      remaining: Math.max(0, Math.ceil(this.remaining)),
       warning: this.warning,
       gap: Math.round(this.gap),
-      cleanup: !!this.incident,
+      cleanup: !!this.incident || this.recoveryPending,
     };
   }
   private deploy(
@@ -112,17 +123,28 @@ export class SafetyCar {
     pose: TrackPose,
     score: number,
     playerOut: boolean,
-    cars: AICarController[]
+    cars: AICarController[],
+    playerLap: number
   ) {
     const square = circuit.id === 'square_apex';
     this.length = circuit.totalLength;
     this.speed = this.cruise = (square ? 69 : 99) / 3.6;
-    this.s = wrap(this.formation.start(circuit, pose, score, playerOut, cars, this.cruise), this.length);
+    this.s = wrap(
+      this.formation.start(circuit, pose, score, playerOut, cars, this.cruise, playerLap),
+      this.length
+    );
+    const line = square ? 82 : 0;
+    this.restartDistance = wrap(line - this.s - FORMATION_SECONDS * this.speed, this.length);
+    // Use the pit crossing nearest to one lap from handover, never an
+    // arbitrary distance on a corner or the wrong side of the pit wall.
+    if (this.restartDistance < this.length * 0.5) this.restartDistance += this.length;
+    this.pitOffset = this.pitRun = 0;
+    this.braking = this.recoveryPending = false;
     this.active = true;
     this.targets.clear();
     this.passed.clear();
     this.sites.length = this.train.length = 0;
-    this.travel = this.elapsed = this.leaving = this.green = this.penaltyWait = this.gap = 0;
+    this.travel = this.elapsed = this.leaving = this.green = this.gap = 0;
     this.contact = this.passedSC = false;
     this.warning = '';
   }
@@ -135,13 +157,26 @@ export class SafetyCar {
     playerOut: boolean,
     cars: AICarController[],
     clean?: (x: number, z: number) => void,
-    impact?: (speed: number) => void
+    impact?: (speed: number) => void,
+    playerLap = 1,
+    finishing = false
   ) {
     this.green = Math.max(0, this.green - dt);
     this.cooldown = Math.max(0, this.cooldown - dt);
     if (!this.active && this.queue.length && this.cooldown <= 0)
-      this.deploy(circuit, pose, score, playerOut, cars);
-    if (!this.active) return;
+      this.deploy(circuit, pose, score, playerOut, cars, playerLap);
+    const square = circuit.id === 'square_apex';
+    if (!this.active) {
+      // Continue along the pit fast lane, then brake into the service apron.
+      if (this.pitOffset > 0) {
+        const stop = square ? 47 : 315;
+        const left = Math.max(0, stop - this.pitRun);
+        this.braking = this.speed * this.speed >= 9 * left;
+        this.speed = Math.min(this.speed, Math.sqrt(10 * left));
+        this.pitRun += Math.min(left, dt * this.speed);
+      }
+      return;
+    }
     for (const point of this.queue) {
       const site = this.sites.find((p) => Math.hypot(p.x - point.x, p.z - point.z) < 40 && p.age < 5);
       if (!site) this.sites.push({ ...point, age: 0, removed: false });
@@ -151,21 +186,37 @@ export class SafetyCar {
     this.elapsed += dt;
     if (Math.abs(this.elapsed - FORMATION_SECONDS) < 1e-8) this.elapsed = FORMATION_SECONDS;
     if (!assembling) this.formation.clear();
-    this.penaltyWait = Math.max(0, this.penaltyWait - dt);
     const incident = this.incident;
     if (incident) {
       incident.age += dt;
-      if (incident.age >= 5.85 && !incident.removed) {
+      if (incident.age >= FORMATION_SECONDS - 0.02 && !incident.removed) {
         clean?.(incident.x, incident.z);
         incident.removed = true;
       }
     }
     const length = this.length;
-    const remaining = length - this.travel;
-    if (!incident && remaining < 105) this.leaving = Math.min(1, this.leaving + dt / 3.3);
-    this.speed = MathUtils.damp(this.speed, this.cruise + this.leaving * 10, 1.4, dt);
-    if (!assembling) this.travel += dt * this.speed;
-    this.s = wrap(this.s + dt * this.speed, length);
+    const approach = square ? 155 : 610;
+    const busy = !!this.incident || this.recoveryPending;
+    if (busy && this.remaining <= approach && !this.leaving) this.restartDistance += length;
+    if (!assembling && this.remaining < approach) this.leaving = Math.min(1, this.leaving + dt / 3.3);
+    const pitSpeed = (square ? 46 : 78) / 3.6;
+    const brakeAt = square ? 90 : 306;
+    const target = MathUtils.lerp(
+      this.cruise,
+      pitSpeed,
+      MathUtils.smootherstep(brakeAt - this.remaining, 0, square ? 33 : 93)
+    );
+    this.braking = this.speed > target + 0.02;
+    this.speed = target;
+    const advance = assembling ? dt * this.speed : Math.min(this.remaining, dt * this.speed);
+    if (!assembling) this.travel += advance;
+    this.s = wrap(this.s + advance, length);
+    // Same approach landmarks and fast lane centres as the racing cars.
+    this.pitOffset = square
+      ? 11 * MathUtils.smootherstep(100 - this.remaining, 0, 45)
+      : 9.6 * MathUtils.smootherstep(497 - this.remaining, 0, 160) +
+        4.9 * MathUtils.smootherstep(337 - this.remaining, 0, 120);
+    const release = this.travel >= this.restartDistance && !busy && this.separated;
     const previousGap = this.gap;
     this.gap = deltaS(this.s, pose.s, length);
     this.warning = '';
@@ -179,7 +230,7 @@ export class SafetyCar {
       const ahead = wrap(this.s - s, length);
       // Catch up at normal racing pace until braking for the car ahead.
       a.neutralLimit = Number.MAX_VALUE;
-      if (this.leaving < 0.7 && ahead < 190)
+      if (ahead < 190 && !this.separated)
         a.neutralLimit = Math.min(
           a.neutralLimit,
           Math.max(
@@ -190,6 +241,8 @@ export class SafetyCar {
             )
           )
         );
+      // Keep the leader at formation pace after the course car turns off.
+      if (this.separated) a.neutralLimit = this.cruise;
       const id = a.team.id;
       const rel = deltaS(s, pose.s, length);
       if (
@@ -202,62 +255,74 @@ export class SafetyCar {
         a.damage.isTotaled ||
         a.speedMs < 3 ||
         Math.abs(a.pose.d) > 6 ||
-        Math.abs(rel) > 140
+        (Math.abs(rel) > 140 && !this.passed.has(id))
       ) {
         this.targets.delete(id);
         this.passed.delete(id);
         continue;
       }
-      if (rel > 2) {
+      if (rel > 2 || (this.passed.has(id) && rel > 0.3)) {
         this.targets.add(id);
         this.passed.delete(id);
       }
-      if (rel < -3 && this.targets.has(id)) {
-        this.warning = 'Devuelve la posición';
+      if (this.passed.has(id) || (rel < (release || finishing ? -0.3 : -3) && this.targets.has(id))) {
         const age = (this.passed.get(id) ?? 0) + dt;
         this.passed.set(id, age);
-        if (age > 2) {
+        this.warning =
+          'Devuelve la posición · ' +
+          Math.max(0, 2 - age)
+            .toFixed(1)
+            .replace('.', ',') +
+          ' s';
+        // At green or the chequered flag there is no further opportunity
+        // to give the position back. Judge the order at that instant.
+        if (age >= 2 || release || finishing) {
           infraction = 'Adelantamiento bajo SC';
           this.targets.delete(id);
           this.passed.delete(id);
+          this.warning = '';
         }
       }
     }
     if (assembling) this.train.length = 0;
     this.paceTrain(cars, pose, playerOut);
     if (!playerOut && !assembling) {
-      if (this.gap >= 0 && this.gap < 12 && this.leaving < 0.7) this.warning = 'Guarda distancia con el SC';
+      if (!this.warning && this.gap >= 0 && this.gap < 12 && !this.separated)
+        this.warning = 'Guarda distancia con el SC';
       // Contact with the rear of the pace car removes the closing speed.
       // Keep steering manual and allow an illegal pass in a different lane.
-      const touching = this.leaving === 0 && this.gap > 0 && this.gap < 5.35 && Math.abs(pose.d) < 1.86;
+      const touching =
+        this.pitOffset < 1.86 && this.gap > 0 && this.gap < 5.35 && Math.abs(pose.d - this.pitOffset) < 1.86;
       if (touching && pose.speed > this.speed) {
         impact?.(this.speed - 1);
         if (!this.contact) infraction = 'Contacto con el coche de seguridad';
         this.contact = true;
       }
-      if (this.gap > 9) this.contact = false;
+      if (this.gap > 9) {
+        this.contact = false;
+        this.passedSC = false;
+      }
       if (
         previousGap >= -3 &&
         previousGap < 10 &&
         this.gap < -3 &&
         this.gap > -10 &&
         !this.passedSC &&
-        this.leaving < 0.7
+        !this.separated
       ) {
         this.passedSC = true;
         infraction = 'Adelantar al coche de seguridad';
       }
     }
-    if (this.travel >= length && this.leaving >= 1 && !this.incident) {
+    if (release) {
       this.active = false;
       this.green = 3;
       this.cooldown = 5;
       this.warning = '';
       for (const a of cars) a.neutralLimit = Infinity;
     }
-    if (infraction && this.penaltyWait === 0) {
-      this.penaltyWait = 3;
-      return infraction;
-    }
+    // Per-rival state and contact latches already de-duplicate the event.
+    // A global cooldown could swallow another illegal pass on the next tick.
+    if (infraction) return infraction;
   }
 }

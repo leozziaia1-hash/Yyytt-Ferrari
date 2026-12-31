@@ -7,7 +7,9 @@ import { raceDistance, type TrackPose } from '../ai/Racecraft';
 
 export const FORMATION_SECONDS = 8;
 export const CLEANUP_SHOT_SECONDS = 6.85;
-const CATCH_UP_SECONDS = 6.8;
+// Mesh fracture is committed in the first visual update after contact.
+// Retain the impact pose for at least one render even with five physics ticks.
+const IMPACT_HOLD = 0.1;
 
 export function road(circuit: ICircuitDefinition, s: number) {
   if (circuit.id === 'barcelona_catalunya') return sampleTrack(s);
@@ -37,8 +39,40 @@ export function road(circuit: ICircuitDefinition, s: number) {
   };
 }
 
+// Position the timing gates from the circuit's own checkpoints. A car moved
+// behind a gate in the cutaway must pass it again, including the final sector.
+const gates = new WeakMap<ICircuitDefinition, number[]>();
+export function sectorAt(circuit: ICircuitDefinition, s: number) {
+  const offset = circuit.id === 'square_apex' ? 82 : 0;
+  let thresholds = gates.get(circuit);
+  if (!thresholds) {
+    thresholds = [];
+    for (let d = 0; d < circuit.totalLength; d += 10) {
+      const p = road(circuit, offset + d);
+      const next = circuit.checkSectorProgress(p.x, p.z, thresholds.length);
+      if (next.newSector > thresholds.length) {
+        let lo = d - 10,
+          hi = d;
+        for (let i = 0; i < 12; i++) {
+          const mid = (lo + hi) / 2;
+          const point = road(circuit, offset + mid);
+          if (circuit.checkSectorProgress(point.x, point.z, thresholds.length).newSector > thresholds.length)
+            hi = mid;
+          else lo = mid;
+        }
+        thresholds.push(hi);
+      }
+    }
+    gates.set(circuit, thresholds);
+  }
+  const along = (s - offset + circuit.totalLength) % circuit.totalLength;
+  let sector = 0;
+  while (along >= thresholds[sector]) sector++;
+  return sector;
+}
+
 type Driver = AICarController | null;
-type Slot = { driver: Driver; score: number; start: number; lateral: number; catchup: number };
+type Slot = { driver: Driver; score: number; start: number; lateral: number };
 
 // Capture the order once, before the cars converge. Compress gaps along
 // the course, never across its infield. Whole laps down stay laps down.
@@ -51,13 +85,14 @@ export class Formation {
     score: number,
     out: boolean,
     cars: AICarController[],
-    pace: number
+    pace: number,
+    playerLap = 1
   ) {
     this.slots.clear();
     this.pace = pace;
     const field: Slot[] = [];
     const length = circuit.totalLength;
-    if (!out) field.push({ driver: null, score, start: pose.s, lateral: pose.d, catchup: 0 });
+    if (!out) field.push({ driver: null, score, start: pose.s, lateral: pose.d });
     for (const c of cars) {
       if (c.retired || c.isFinished || c.isInPitLane || c.isEnteringPitTransition || c.damage.isTotaled)
         continue;
@@ -72,23 +107,38 @@ export class Formation {
         ),
         start: c.distanceAlongTrack,
         lateral: c.pose.d,
-        catchup: 0,
       });
     }
     field.sort((a, b) => b.score - a.score);
     if (!field.length) return pose.s + 80;
     const leader = field[0];
     const spacing = 9 + 0.3 * pace;
-    // Allow room to open the full queue even after a start-line pileup.
-    let leadIn = 90;
+    const line = circuit.id === 'square_apex' ? 82 : 0;
+    const lap = (slot: Slot) => slot.driver?.currentLap ?? playerLap;
+    const progress = (slot: Slot) => slot.score - (lap(slot) - 1) * length;
+    // Keep the entire queue on the correct side of the timing line. Where
+    // the field already straddles the line, keep that split between slots.
+    const split = field.findIndex((slot) => lap(slot) < lap(leader) && leader.score - slot.score < length);
+    const advance = pace * FORMATION_SECONDS;
+    const head =
+      split > 0
+        ? (split - 0.5) * spacing
+        : T.MathUtils.clamp(
+            progress(leader) + advance + 35,
+            (field.length - 1) * spacing + 2 * pace,
+            length - 2 * pace
+          );
     for (const [i, slot] of field.entries()) {
-      const deficit = (leader.score - slot.score) % length;
-      slot.catchup = deficit - i * spacing;
-      leadIn = Math.max(leadIn, -slot.catchup - pace * 3);
+      let target = head - i * spacing;
+      if (target < 0) target += length;
+      slot.start = line + target - advance;
       this.slots.set(slot.driver, slot);
     }
-    for (const slot of field) slot.catchup += leadIn;
-    return leader.start + leadIn + 17;
+    return head + line - advance + 17;
+  }
+
+  score(driver: Driver, fallback: number) {
+    return this.slots.get(driver)?.score ?? fallback;
   }
 
   has(driver: Driver) {
@@ -112,10 +162,15 @@ export class Formation {
       return false;
     }
     const t = Math.min(FORMATION_SECONDS, elapsed);
-    // Finish closing the gaps before the last camera move. Both velocity
-    // and acceleration match the escort at handover.
-    const blend = T.MathUtils.smootherstep(t, 0, CATCH_UP_SECONDS);
-    const s = slot.start + this.pace * t + slot.catchup * blend;
+    if (t <= IMPACT_HOLD) {
+      Object.assign(car.prevPosition, car.position);
+      car.prevYaw = car.yaw;
+      car.isDrsOpen = car.isDrsAvailable = false;
+      return true;
+    }
+    // One staging cut while the car is hidden. Never feed an interpolated
+    // multi-kilometre shortcut to timing, suspension or vehicle telemetry.
+    const s = slot.start + this.pace * t;
     const point = road(circuit, s);
     const d = slot.lateral * (1 - T.MathUtils.smootherstep(t, 0, 2.1));
     const pos = car.position;
@@ -127,20 +182,21 @@ export class Formation {
     pos.y = point.y + 0.35;
     pos.z = point.z + point.dx * d;
     const forward = Math.atan2(point.dx, point.dz);
+    if (t <= IMPACT_HOLD + 2.1 * dt) {
+      Object.assign(car.prevPosition, pos);
+      car.prevYaw = car.yaw = forward;
+    }
     const diff = Math.atan2(Math.sin(forward - car.yaw), Math.cos(forward - car.yaw));
     car.yaw += diff * Math.min(1, dt * 12);
     car.angularVelocity = T.MathUtils.clamp(diff * 12, -1.2, 1.2);
     car.roll = car.pitch = car.lateralSpeed = car.slipRatio = 0;
     car.isDrsOpen = car.isDrsAvailable = car.isDrifting = car.isShifting = false;
-    const u = Math.min(1, t / CATCH_UP_SECONDS);
-    // During the broadcast distant cars advance in compressed race time.
-    // Avoid feeding the time compression to the engine and tyre systems.
-    car.speed = Math.min(85, this.pace + (slot.catchup * 30 * u * u * (1 - u) * (1 - u)) / CATCH_UP_SECONDS);
+    car.speed = this.pace;
     car.gear = Math.min(6, 1 + Math.floor(car.speed / 16));
     car.rpm = 2600 + (car.speed * 240) / car.gear;
     car.steerAngle = car.visualSteerAngle = Math.atan((car.angularVelocity * car.wheelbase) / car.speed);
     for (let i = 0; i < 4; i++) car.wheelRotations[i] += (car.speed * dt) / car.rollingRadius;
-    if (t <= dt * 2.1) car.runoff?.reset();
+    if (t <= IMPACT_HOLD + dt * 2.1) car.runoff?.reset();
     return true;
   }
 }

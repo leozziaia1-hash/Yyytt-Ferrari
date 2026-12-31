@@ -1,6 +1,8 @@
 import { ICircuitDefinition, ITrackWorld } from '../circuits/ICircuit';
 import { hasBrokenSuspension } from '../damage/VehicleDamageMath';
 import { VehiclePhysics, CarInputs } from '../physics/VehiclePhysics';
+import { sectorAt } from './Formation';
+import { TrackPose } from '../ai/Racecraft';
 import { crossingTime } from './RaceControl';
 import { evaluatePlayerDrsState } from './DrsLogic';
 
@@ -9,6 +11,7 @@ import { evaluatePlayerDrsState } from './DrsLogic';
  * Handles racing logic cleanly, saving records without frame drops.
  */
 export class RaceLoopManager {
+  private escortPose = new TrackPose();
   private escortedLap = false;
   public lastLapTime: number | null = null;
   public currentLapTime: number = 0;
@@ -78,6 +81,11 @@ export class RaceLoopManager {
   ) {
     this.escortedLap ||= escorted;
     this.currentLapTime += dt;
+    if (escorted) {
+      const pose = this.escortPose.locate(this.activeCircuit.waypoints, x, z, 0, 0);
+      this.currentSector = sectorAt(this.activeCircuit, pose.s);
+      return { newSector: this.currentSector, lapCompleted: false };
+    }
     const result = this.activeCircuit.checkSectorProgress(x, z, this.currentSector);
     this.currentSector = result.newSector;
     if (result.lapCompleted) {
