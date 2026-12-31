@@ -38,6 +38,9 @@ import { TireCompoundType } from '../physics/TireCompound';
 
 export class CareerRaceManager {
   public safety = new SafetyCar();
+  get playerHeading() {
+    return this.playerPose.tangent;
+  }
   public cleanSite?: (x: number, z: number) => void;
   public penalise?: (reason: string) => void;
   public scene: THREE.Scene;
@@ -304,31 +307,11 @@ export class CareerRaceManager {
     const square = this.activeCircuit.id === 'square_apex';
     const live = !isControlsLocked && !this.isRaceFinished;
     if (live) {
-      if (!playerIsInPit && !this.playerDone)
-        this.safety.observe(
-          0,
-          playerPhysics.damage.overallHealth,
-          playerPhysics.damage.isTotaled,
-          pPos.x,
-          pPos.z
-        );
-      for (let i = 0; i < this.aiCars.length; i++) {
-        const ai = this.aiCars[i];
-        if (ai.retired || ai.isFinished || ai.isInPitLane || ai.isEnteringPitTransition) continue;
-        this.safety.observe(
-          i + 1,
-          ai.damage.overallHealth,
-          ai.damage.isTotaled || ai.immobilised > 4,
-          ai.physics.position.x,
-          ai.physics.position.z
-        );
-      }
       const infringement = this.safety.step(
         dt,
         this.activeCircuit,
         pose,
         raceDistance(playerLapCount, playerCurrentSector, pose.s, trackLen, square),
-        Math.abs(playerSpeedKmh),
         this.playerDone || playerIsInPit || playerPhysics.damage.isTotaled,
         this.aiCars,
         this.cleanSite,
@@ -349,23 +332,30 @@ export class CareerRaceManager {
     let slot = 0;
     // Update all drivers
     for (const ai of this.aiCars) {
-      ai.update(
-        dt,
-        pPos,
-        playerSpeedKmh,
-        this.aiCars,
-        particles,
-        this.isRaceStarted,
-        this.isControlsLocked,
-        playerPhysics.yaw,
-        playerPhysics.lateralSpeed,
-        playerIsInPit,
-        pose,
-        playerLapCount,
-        playerCurrentSector,
-        this.playerDone,
-        playerPhysics.isDrsOpen
-      );
+      if (
+        live &&
+        this.safety.active &&
+        this.safety.formation.drive(this.activeCircuit, ai, ai.physics, this.safety.elapsed, dt)
+      ) {
+        ai.followEscort(dt);
+      } else
+        ai.update(
+          dt,
+          pPos,
+          playerSpeedKmh,
+          this.aiCars,
+          particles,
+          this.isRaceStarted,
+          this.isControlsLocked,
+          playerPhysics.yaw,
+          playerPhysics.lateralSpeed,
+          playerIsInPit,
+          pose,
+          playerLapCount,
+          playerCurrentSector,
+          this.playerDone,
+          playerPhysics.isDrsOpen
+        );
 
       const active =
         live &&

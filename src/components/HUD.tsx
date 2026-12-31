@@ -299,6 +299,21 @@ export const HUD = React.memo<HUDProps>(({
     }
   };
 
+  if (telemetryData.safety?.trackside) {
+    const remaining = telemetryData.safety.handover ?? 0;
+    return (
+      <div className="absolute top-3 inset-x-3 flex items-start justify-between pointer-events-none">
+        <div className="rounded-md overflow-hidden bg-neutral-950/85 text-white text-[11px] font-bold">
+          <div className="bg-amber-300 text-black px-3 py-1 tracking-wider">SAFETY CAR · {remaining > 2.2 ? 'LIMPIEZA EN PISTA' : 'PISTA DESPEJADA'}</div>
+          <div className="px-3 py-1 tabular-nums">Retomas el control en {Math.ceil(remaining)} s</div>
+        </div>
+        <button type="button" className="pointer-events-auto p-2 rounded-lg bg-black/70 text-white" aria-label="Pausa" onClick={onOpenPause}>
+          <Pause className="w-5 h-5" />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="absolute inset-0 pointer-events-none flex flex-col p-2 sm:p-3 select-none overflow-hidden">
       {/* Top Header Section */}
@@ -614,8 +629,8 @@ export const HUD = React.memo<HUDProps>(({
         <div className="self-center empty:hidden flex flex-col gap-1 items-center text-[10px] sm:text-xs font-semibold max-w-[92vw] min-[740px]:max-w-[calc(100vw-510px)] min-[740px]:absolute min-[740px]:top-[calc(100%+6px)] z-30" role="status">
           {telemetryData.safety && <div className={`rounded px-2 py-1 text-center font-bold tabular-nums text-black ${telemetryData.safety.phase==='green'?'bg-emerald-400':'bg-amber-300'}`}>
             {telemetryData.safety.phase==='green' ? 'BANDERA VERDE · RELANZAMIENTO' : <>
-              <div>{telemetryData.safety.phase==='in'?'SC SE RETIRA':'SAFETY CAR'} · MÁX. {telemetryData.safety.limit} km/h</div>
-              <div>{telemetryData.safety.handover ? 'Retomas el control en '+Math.ceil(telemetryData.safety.handover)+' s' : telemetryData.safety.warning || (telemetryData.safety.cleanup?'Comisarios en pista':telemetryData.safety.gap>0&&telemetryData.safety.gap<110?'A '+telemetryData.safety.gap+' m del SC · Sin adelantar':'Sin adelantar')} · {telemetryData.safety.remaining} m</div>
+              <div>{telemetryData.safety.phase==='in'?'SC SE RETIRA':'SAFETY CAR'} · {telemetryData.safety.handover?'REAGRUPAMIENTO':'SIN ADELANTAR'}</div>
+              <div>{telemetryData.safety.handover ? 'Retomas el control en '+Math.ceil(telemetryData.safety.handover)+' s' : telemetryData.safety.warning || (telemetryData.safety.cleanup?'Comisarios en pista':telemetryData.safety.gap>0&&telemetryData.safety.gap<110?'A '+telemetryData.safety.gap+' m del SC':'Sigue al coche de delante')} · {telemetryData.safety.remaining} m</div>
             </>}
           </div>}
           {telemetryData.penaltyAlert&&<span className="rounded border-l-2 border-rose-500 bg-black/85 px-2 py-1 text-white">+5 s · {telemetryData.penaltyAlert.subtext}</span>}

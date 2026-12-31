@@ -39,6 +39,7 @@ export const TouchControls = React.memo<TouchControlsProps>(({
   engine,
   isFreeCamera = false,
 }) => {
+  const [trackside, setTrackside] = useState(false);
   const [steerState, setSteerState] = useState<'left' | 'right' | 'none'>('none');
   const [isGasActive, setIsGasActive] = useState(false);
   const [isBrakeActive, setIsBrakeActive] = useState(false);
@@ -51,10 +52,12 @@ export const TouchControls = React.memo<TouchControlsProps>(({
   useEffect(() => {
     if (!engine) return;
     const initial = engine.getTelemetry();
+    setTrackside(!!initial.safety?.trackside);
     setInternalDrsOpen(initial.isDrsOpen);
     setInternalDrsAvailable(initial.isDrsAvailable);
     setInternalBoxRequested(initial.isBoxRequested);
     const unsub = engine.subscribeTelemetry((t) => {
+      setTrackside(!!t.safety?.trackside);
       setInternalDrsOpen((prev) => (prev !== t.isDrsOpen ? t.isDrsOpen : prev));
       setInternalDrsAvailable((prev) => (prev !== t.isDrsAvailable ? t.isDrsAvailable : prev));
       setInternalBoxRequested((prev) => (prev !== t.isBoxRequested ? t.isBoxRequested : prev));
@@ -216,6 +219,19 @@ export const TouchControls = React.memo<TouchControlsProps>(({
     }
   }, [engine]);
 
+  // A cutaway unmounts the pedals, so no pointer-up event is guaranteed.
+  useEffect(() => {
+    if (!trackside) return;
+    steerPointerIdRef.current = null;
+    rightPointerMap.current.clear();
+    setSteerState('none');
+    setIsBrakeActive(false);
+    setIsGasActive(false);
+    setIsDriftActive(false);
+    onInputChangeRef.current({ steering: 0, throttle: 0, brake: 0, handbrake: false });
+  }, [trackside]);
+
+  if (trackside) return null;
   if (isFreeCamera) {
     return (
       <div className="absolute inset-x-0 bottom-0 h-[65vh] flex justify-between items-end p-4 pointer-events-none select-none z-30 touch-none">

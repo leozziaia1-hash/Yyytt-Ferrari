@@ -9,6 +9,7 @@ import { evaluatePlayerDrsState } from './DrsLogic';
  * Handles racing logic cleanly, saving records without frame drops.
  */
 export class RaceLoopManager {
+  private escortedLap = false;
   public lastLapTime: number | null = null;
   public currentLapTime: number = 0;
   public bestLapTime: number | null = null;
@@ -32,6 +33,7 @@ export class RaceLoopManager {
     this.currentSector = 0;
     this.currentLapTime = 0;
     this.lastLapTime = null;
+    this.escortedLap = false;
     this.lapCount = 1;
     this.playerDrsEligible = false;
     this.playerInDrsZone = false;
@@ -43,6 +45,7 @@ export class RaceLoopManager {
     this.currentSector = 0;
     this.currentLapTime = 0;
     this.lastLapTime = null;
+    this.escortedLap = false;
     this.lapCount = laps;
     this.playerDrsEligible = true;
     this.playerInDrsZone = false;
@@ -65,7 +68,15 @@ export class RaceLoopManager {
     } catch {}
   }
 
-  public updateLapProgress(x: number, z: number, track: ITrackWorld, dt = 0, previousX = x) {
+  public updateLapProgress(
+    x: number,
+    z: number,
+    track: ITrackWorld,
+    dt = 0,
+    previousX = x,
+    escorted = false
+  ) {
+    this.escortedLap ||= escorted;
     this.currentLapTime += dt;
     const result = this.activeCircuit.checkSectorProgress(x, z, this.currentSector);
     this.currentSector = result.newSector;
@@ -74,8 +85,10 @@ export class RaceLoopManager {
       const split = crossingTime(this.currentLapTime, dt, line, previousX, x);
       this.lastLapTime = split;
       this.currentLapTime -= split;
-      if (split > 0 && (!this.bestLapTime || split < this.bestLapTime)) this.saveBestLap(split);
+      if (!this.escortedLap && split > 0 && (!this.bestLapTime || split < this.bestLapTime))
+        this.saveBestLap(split);
       this.lapCount++;
+      this.escortedLap = false;
       track?.resetDynamicProps?.();
     }
     return result;

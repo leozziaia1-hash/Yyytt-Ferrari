@@ -305,6 +305,7 @@ export class AICarController {
     this.stoppedTime = this.finishTime = this.immobilised = 0;
     this.assistedRepair = false;
     this.neutralLimit = Infinity;
+    this.escortedLap = false;
     this.strandedX = gridX;
     this.strandedZ = gridZ;
     this.carModel.group.visible = true;
@@ -1071,6 +1072,29 @@ export class AICarController {
     this.pitTimer = this.pitProgress = 0;
   }
 
+  public followEscort(dt: number) {
+    const ph = this.physics,
+      p = ph.position;
+    this.hasReactedToLights = true;
+    this.totalRaceTime += dt;
+    this.position.set(p.x, p.y, p.z);
+    this.pose.locate(this.waypoints, p.x, p.z, ph.yaw, ph.speed);
+    this.lastClosestIdx = this.pose.idx;
+    this.distanceAlongTrack = this.pose.s;
+    this.trackProgressNormalized = this.pose.s / this.totalTrackLength;
+    this.lateralOffset = this.targetLateralOffset = this.pose.d;
+    this.recoveryPhase = 'none';
+    this.stuckTimer = this.recoveryAttempts = this.immobilised = this.clearTime = 0;
+    this.strandedX = p.x;
+    this.strandedZ = p.z;
+    this.controlTimer = this.perceptionTimer = this.strategyTimer = 0;
+    this.currentInputs.throttle = this.currentInputs.brake = this.currentInputs.steering = 0;
+    this.currentInputs.handbrake = this.currentInputs.drs = false;
+    this.escortedLap = true;
+    this.updateLapTiming(dt, p.x, p.z);
+  }
+
+  private escortedLap = false;
   private updateLapTiming(dt: number, x: number, z: number) {
     if (this.isFinished) return;
     this.currentLapTime += dt;
@@ -1079,7 +1103,9 @@ export class AICarController {
     if (!result.lapCompleted) return;
     const line = this.activeCircuit.id === 'square_apex' ? -10 : 0;
     this.lastLapTime = crossingTime(this.currentLapTime, dt, line, this.physics.prevPosition.x, x);
-    if (!this.bestLapTime || this.lastLapTime < this.bestLapTime) this.bestLapTime = this.lastLapTime;
+    if (!this.escortedLap && (!this.bestLapTime || this.lastLapTime < this.bestLapTime))
+      this.bestLapTime = this.lastLapTime;
+    this.escortedLap = false;
     this.stint.finishLap(
       Math.max(...this.tireWear),
       this.currentCompound,

@@ -35,9 +35,9 @@ interface ActiveDebrisEntry {
   /** Local unit axis index (0=X, 1=Y, 2=Z) corresponding to thinnest thickness so panel settles flat */
   thinAxis: 0 | 1 | 2;
   punctureRisk: number;
-  reportedX?: number;
-  reportedZ?: number;
-  age?:number;
+  originX: number;
+  originZ: number;
+  collectedFrom?: THREE.Vector3;
   lastKickTime: number;
   lastSlideFxTime: number;
   ownerTag: string;
@@ -72,11 +72,21 @@ export class DebrisRigidBodySystem {
     }
   }
 
-  public onHazard?:(x:number,z:number)=>void;
-  public sweep(x:number,z:number,radius=45){
-    for(let i=this.active.length-1;i>=0;i--){
-      const e=this.active[i];
-      if(Math.hypot(e.body.x-x,e.body.z-z)>radius)continue;
+  // Move nearby broken pieces with the marshal instead of deleting them
+  // on camera. Once collected they no longer roll or puncture tyres.
+  public gather(x: number, z: number, tray: THREE.Vector3, progress: number) {
+    for (const e of this.active) {
+      if (!e.collectedFrom && e.root.position.distanceToSquared(tray) > 3.5 ** 2) continue;
+      if (Math.hypot(e.body.x-x,e.body.z-z)>45) continue;
+      e.collectedFrom ??= e.root.position.clone();
+      e.root.position.lerpVectors(e.collectedFrom, tray, progress);
+    }
+  }
+
+  public sweep(x: number, z: number, radius = 45) {
+    for (let i=this.active.length-1;i>=0;i--) {
+      const e = this.active[i];
+      if (Math.hypot(e.body.x-x,e.body.z-z)>radius && Math.hypot(e.originX-x,e.originZ-z)>radius) continue;
       this.removeEntry(e);
       this.active.splice(i,1);
     }
@@ -173,6 +183,8 @@ export class DebrisRigidBodySystem {
       halfZ,
       thinAxis,
       ownerTag,
+      originX: worldPos.x,
+      originZ: worldPos.z,
       punctureRisk: spec.punctureRisk,
       lastKickTime: performance.now() * 0.001,
       lastSlideFxTime: 0,
@@ -218,14 +230,7 @@ export class DebrisRigidBodySystem {
     for (let i = 0; i < count; i++) {
       const entry = this.active[i];
       const b = entry.body;
-      entry.age=(entry.age??0)+dt;
-      if ((b.isSleeping || entry.age >= 2) &&
-          (entry.reportedX === undefined || (b.isSleeping &&
-            (b.x-entry.reportedX)**2 + (b.z-entry.reportedZ!)**2 > 40**2))) {
-        entry.reportedX = b.x;
-        entry.reportedZ = b.z;
-        this.onHazard?.(b.x, b.z);
-      }
+      if (entry.collectedFrom) continue;
       if (b.isSleeping) continue;
       const groundY = typeof floor === 'function' ? floor(b.x, b.z) : floor;
 
@@ -369,7 +374,7 @@ export class DebrisRigidBodySystem {
 
     for (let i = 0; i < count; i++) {
       const entry = this.active[i];
-      if (now - entry.lastKickTime < 0.75) continue;
+      if (entry.collectedFrom || now - entry.lastKickTime < 0.75) continue;
 
       const b = entry.body;
       for (let w = 0; w < wheelWorldPositions.length; w++) {

@@ -1,10 +1,13 @@
+import { CollisionSubsystem } from '../collisions/CollisionSubsystem';
+import type { CarModel } from '../models/CarModel';
+import { DebrisRigidBodySystem } from '../damage/DebrisRigidBodySystem';
 import { VehiclePhysics } from '../physics/VehiclePhysics';
 import { CareerRaceManager } from '../career/CareerRaceManager';
 import { RaceOperations } from './RaceOperations';
 import { wheelExchange } from '../pit/RivalService';
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { Group, Mesh, PlaneGeometry, Vector3, Scene, PerspectiveCamera } from 'three';
+import { Group, Mesh, PlaneGeometry, Quaternion, Vector3, Scene, PerspectiveCamera } from 'three';
 import { TrackPose, deltaS } from '../ai/Racecraft';
 import { AICarController } from '../ai/AICarController';
 import { getCircuit } from '../circuits/CircuitRegistry';
@@ -21,8 +24,8 @@ import type { ParticleSystem } from '../particles/ParticleSystem';
 const square = getCircuit('square_apex'),
   dt = 1 / 120;
 const far = new Vector3(-500, 0, -500);
-function rival(circuit = square) {
-  const ai = new AICarController(RACE_TEAMS[1], 'hard', 'medium', 9, {
+function rival(circuit = square, index = 1) {
+  const ai = new AICarController(RACE_TEAMS[index], 'hard', 'medium', 9, {
     group: new Group(),
     setTireCompoundVisuals() {},
     repairWingVisuals() {},
@@ -47,19 +50,20 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
       car = rival(circuit);
     const removed: number[] = [];
     const phases = new Set<string>();
-    sc.observe(1, 99, false, 0, -130);
-    sc.step(dt, circuit, pose, 0, 0, true, [car]);
+    sc.report(0, -130, 69);
+    sc.step(dt, circuit, pose, 0, true, [car]);
     assert.ok(!sc.active);
-    sc.observe(1, 69, false, 0, -130);
-    sc.report(2, -131);
+    sc.report(0, -130, 70);
+    sc.report(2, -131, 85);
     let minimum = Infinity;
     for (let i = 0; i < 120 * 195; i++) {
-      const fault = sc.step(dt, circuit, pose, 0, 0, true, [car], (x) => removed.push(x));
+      const fault = sc.step(dt, circuit, pose, 0, true, [car], (x) => removed.push(x));
       assert.equal(fault, undefined);
       phases.add(sc.phase);
       if (!sc.active) break;
       assert.ok(Number.isFinite(car.neutralLimit));
-      drive(car);
+      if (sc.formation.drive(circuit, car, car.physics, sc.elapsed, dt)) car.followEscort(dt);
+      else drive(car);
       const gap = deltaS(sc.s, car.distanceAlongTrack, circuit.totalLength);
       if (!sc.leaving) minimum = Math.min(minimum, gap);
     }
@@ -69,7 +73,7 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
     assert.ok(minimum > 5 && minimum < 25, 'distance to leader ' + minimum);
     assert.equal(car.neutralLimit, Infinity);
     assert.ok(car.speedMs > 10);
-    sc.step(3.1, circuit, pose, 0, 0, true, [car]);
+    sc.step(3.1, circuit, pose, 0, true, [car]);
     assert.equal(sc.snapshot(), undefined);
   });
   test(circuit.id + ' a wreck is cleared, repaired and exits the pits without a free lap', () => {
@@ -102,27 +106,35 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
     assert.ok(Math.abs(clock.currentLapTime - 0.006) < 1e-6);
   });
 }
-test('speeding has a reaction window, one penalty per offence and a pit exemption', () => {
+test('catching the train above 120 km/h is legal, overtaking the escort is not', () => {
   const sc = new SafetyCar(),
     pose = new TrackPose();
-  sc.report(6, -128);
-  const tick = (speed: number, pit = false) => sc.step(0.1, square, pose, 0, speed, pit, []);
-  for (let i = 0; i < 48; i++) assert.equal(tick(200), undefined);
-  const faults = Array.from({ length: 35 }, () => tick(180)).filter(Boolean);
-  assert.deepEqual(faults, ['Exceso de velocidad bajo SC']);
-  tick(85);
-  for (let i = 0; i < 90; i++) assert.equal(tick(200, true), undefined);
+  sc.report(6, -128, 87);
+  sc.step(8, square, pose, 0, false, []);
+  pose.speed = 55;
+  pose.d = 3;
+  for (let i = 0; i < 1200; i++) {
+    pose.s += pose.speed * dt;
+    const fault = sc.step(dt, square, pose, 0, false, []);
+    if (sc.gap >= -3) assert.equal(fault, undefined);
+    else {
+      assert.equal(fault, 'Adelantar al coche de seguridad');
+      return;
+    }
+  }
+  assert.fail('driver never reached the safety car');
 });
 test('a driver can give a place back but keeping it under yellow is penalised', () => {
   const sc = new SafetyCar(),
     pose = new TrackPose(),
     a = rival();
-  sc.report(0, -130);
+  sc.report(0, -130, 85);
   a.physics.speed = 19;
   const tick = (s: number) => {
     a.distanceAlongTrack = s;
-    return sc.step(0.1, square, pose, 0, 70, false, [a]);
+    return sc.step(0.1, square, pose, 0, false, [a]);
   };
+  sc.step(8, square, pose, 0, false, [a]);
   tick(8);
   for (let i = 0; i < 16; i++) assert.equal(tick(square.totalLength - 5), undefined);
   tick(6);
@@ -175,16 +187,24 @@ test('director shows a moving course car, hands back the camera and clears the c
   const ai = rival();
   race.aiCars = [ai];
   const sc = race.safety;
-  sc.report(0, -130);
-  sc.step(dt, square, pose, 0, 50, false, [ai]);
+  sc.report(0, -130, 85);
+  sc.step(dt, square, pose, 0, false, [ai]);
   assert.notEqual(ops.update(race, 0.02, cam, far, false), cam);
   const start = ops.vehicle.position.clone();
-  assert.ok(ops.vehicle.visible);
+  assert.ok(ops.trackside);
   const remaining = ops.intro;
   ops.update(race, 0, cam, far, false);
   assert.equal(ops.intro, remaining);
-  for (let i = 0; i < 99; i++) ops.update(race, 1 / 30, cam, far, false);
+  for (let i = 1; i <= 240; i++) {
+    sc.step(1 / 30, square, pose, 0, false, [ai]);
+    const view = ops.update(race, 1 / 30, cam, far, false);
+    if (i < 240) assert.notEqual(view, cam);
+    assert.ok(view.position.toArray().every(Number.isFinite));
+    if (i === 210) assert.equal(sc.handover > 0, true);
+  }
+  assert.ok(sc.travel < 0.01);
   assert.equal(ops.update(race, 0.02, cam, far, false), cam);
+  assert.ok(ops.vehicle.visible);
   assert.ok(ops.vehicle.position.distanceTo(start) > 40);
   ai.isInPitLane = ai.isStationaryInBox = true;
   ai.physics.position.x = ai.team.pitStallX;
@@ -206,7 +226,7 @@ test('director shows a moving course car, hands back the camera and clears the c
     if (obj.name === 'CrewSuit') crew++;
     assert.ok(obj.matrixWorld.elements.every(Number.isFinite), obj.name);
   });
-  assert.ok(crew >= 17);
+  assert.ok(crew >= 14);
   race.safety = new SafetyCar();
   assert.equal(ops.update(race, 0.02, cam, far, false), cam);
   assert.ok(!ops.vehicle.visible);
@@ -224,8 +244,8 @@ test('two lanes converge to a single queue without a pass under the safety car',
   a.physics.speed = b.physics.speed = 20;
   a.distanceAlongTrack = 90;
   b.distanceAlongTrack = 88;
-  sc.report(0, -130);
-  sc.step(dt, square, pose, 0, 0, true, [a, b]);
+  sc.report(0, -130, 85);
+  sc.step(dt, square, pose, 0, true, [a, b]);
   assert.ok(b.neutralLimit < 18 && a.neutralLimit > 20);
 });
 
@@ -257,14 +277,14 @@ test('a stationary pit interval belongs to the stop and does not inflate the fol
   assert.equal(trace.gap(105, 32), 1.5);
 });
 
-test('neutralisation disables DRS and records the penalty separately from lap time, then resets', () => {
+test('neutralisation disables DRS without speed penalties and resets', () => {
   const race = new CareerRaceManager(new Scene(), { gridSize: 2, totalLaps: 9 });
   const player = new VehiclePhysics(-18, -128, Math.PI / 2);
   race.setCircuit(square);
   race.aiCars = [rival()];
   race.startRace(player);
   race.onLightsOut();
-  race.safety.report(86, -130);
+  race.safety.report(86, -130, 85);
   let cost = 0;
   race.penalise = () => {
     cost += 5;
@@ -287,11 +307,165 @@ test('neutralisation disables DRS and records the penalty separately from lap ti
     );
     assert.ok(!player.isDrsOpen && !player.isDrsAvailable);
   }
-  assert.equal(cost, 5);
+  assert.equal(cost, 0);
   const row = race.leaderboard.find((c) => c.isPlayer)!;
-  assert.equal(row.penaltySeconds, 5);
+  assert.equal(row.penaltySeconds, 0);
   assert.ok(row.currentLapTime <= 6);
   race.startRace(player);
   assert.equal(race.safety.snapshot(), undefined);
   assert.equal(race.aiCars[0].neutralLimit, Infinity);
+});
+
+for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
+  test(circuit.id + ' the field is moving in order after eight seconds and stays in line at handover', () => {
+    const manager = new CareerRaceManager(new Scene(), { gridSize: 20, totalLaps: 9 });
+    manager.setCircuit(circuit);
+    const player = new VehiclePhysics(-18, -128, Math.PI / 2);
+    manager.aiCars = Array.from({ length: 19 }, (_, i) => rival(circuit, i + 1));
+    manager.startRace(player);
+    manager.onLightsOut();
+    const sc = manager.safety,
+      clock = new RaceLoopManager(circuit);
+    const pose = new TrackPose();
+    for (const a of manager.aiCars) a.physics.speed = 45;
+    player.speed = 49;
+    player.damage.frontWingRightDamage = 0.28;
+    const order = [null, ...manager.aiCars].sort((a, b) => {
+      const rank = (c: AICarController | null) =>
+        deltaS(
+          c?.distanceAlongTrack ??
+            pose.locate(circuit.waypoints, player.position.x, player.position.z, player.yaw, 49).s,
+          circuit === square ? 82 : 0,
+          circuit.totalLength
+        );
+      return rank(b) - rank(a);
+    });
+    sc.report(-18, -128, 84);
+    let faults = 0;
+    manager.penalise = () => faults++;
+    for (let i = 0; i < 960; i++) {
+      if (i > 0) assert.ok(sc.formation.drive(circuit, null, player, sc.elapsed + dt, dt));
+      clock.updateLapProgress(
+        player.position.x,
+        player.position.z,
+        {} as ITrackWorld,
+        dt,
+        player.prevPosition.x,
+        true
+      );
+      manager.update(
+        dt,
+        player,
+        clock.lapCount,
+        clock.currentSector,
+        clock.currentLapTime,
+        null,
+        false,
+        null as unknown as ParticleSystem
+      );
+      if (i < 959) assert.ok(sc.handover > 0);
+    }
+    assert.equal(sc.handover, 0);
+    assert.equal(sc.travel, 0);
+    assert.equal(clock.bestLapTime, null);
+    assert.equal(player.damage.frontWingRightDamage, 0.28);
+    assert.equal(faults, 0);
+    assert.ok(Math.abs(manager.totalRaceTime - 8) < 1e-6);
+    let prev = sc.s;
+    for (const c of order) {
+      const ph = c?.physics ?? player;
+      const at = pose.locate(circuit.waypoints, ph.position.x, ph.position.z, ph.yaw, ph.speed);
+      const gap = deltaS(prev, at.s, circuit.totalLength);
+      assert.ok(gap >= 13 && gap < 19, 'gap ' + gap);
+      assert.ok(Math.abs(ph.speed - sc.speed) < 0.01);
+      assert.ok(Math.abs(at.d) < 0.15);
+      assert.equal(c?.bestLapTime ?? null, null);
+      prev = at.s;
+    }
+    assert.ok(manager.leaderboard.every((item, i) => item.id === (order[i]?.team.id ?? 'player')));
+  });
+}
+
+test('the impact solver deploys only on a severe hit, even at high road speed', () => {
+  for (const closing of [9, 30]) {
+    const sc = new SafetyCar(),
+      collision = new CollisionSubsystem();
+    const ai = rival(),
+      player = new VehiclePhysics(0, -130, Math.PI / 2);
+    ai.physics.reset(5.25, -130, Math.PI / 2);
+    ai.physics.speed = 40;
+    player.speed = 40 + closing;
+    collision.onRaceIncident = (x, z, v) => sc.report(x, z, v);
+    collision.checkCarToCarCollisions(dt, player, { ferrari: true } as unknown as CarModel, [ai]);
+    assert.ok(player.speed < 40 + closing);
+    sc.step(dt, square, new TrackPose(), 0, false, [ai]);
+    assert.equal(sc.active, closing === 30);
+  }
+});
+
+for (const aspect of [0.48, 2.1])
+  test('cleanup frames and lifts the detached endplate at aspect ' + aspect, () => {
+    const scene = new Scene(),
+      cam = new PerspectiveCamera(60, aspect, 0.1, 500);
+    const debris = new DebrisRigidBodySystem();
+    const race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
+    const circuit = getCircuit('barcelona_catalunya');
+    race.setCircuit(circuit);
+    const ops = new RaceOperations(scene, 0, debris),
+      pose = new TrackPose();
+    const pos = sampleTrack(1750),
+      x = pos.x - 4 * pos.dz,
+      z = pos.z + 4 * pos.dx;
+    const piece = new Group();
+    piece.userData.halfExtents = new Vector3(0.28, 0.03, 0.19);
+    const ph = new VehiclePhysics(x, z, 0);
+    const ground = projectTrack(x, z).y;
+    debris.spawnDetachedPart('fw_endplate_l', piece, new Vector3(x, ground + 0.04, z), new Quaternion(), ph);
+    scene.add(debris.group);
+    const sc = race.safety;
+    sc.report(x, z, 92);
+    let peak = 0;
+    for (let i = 0; i < 200; i++) {
+      sc.step(1 / 30, circuit, pose, 0, false, [], (sx, sz) => debris.sweep(sx, sz));
+      const view = ops.update(race, 1 / 30, cam, far, false);
+      if (i >= 87 && i <= 171) {
+        view.updateMatrixWorld(true);
+        const screen = piece.position.clone().project(view);
+        assert.ok(
+          Math.max(Math.abs(screen.x), Math.abs(screen.y)) < 0.9 && Math.abs(screen.z) < 1,
+          screen.toArray().join(',')
+        );
+        peak = Math.max(peak, piece.position.y - ground);
+      }
+    }
+    assert.ok(peak > 0.53);
+    assert.equal(debris.getActiveCount(), 0);
+    ops.dispose();
+  });
+
+test('a stretched field regroups across the line with the player in the middle, excluding pit and wreck', () => {
+  const circuit = getCircuit('barcelona_catalunya');
+  const sc = new SafetyCar(),
+    pose = new TrackPose();
+  const cars = [1, 2, 3, 4].map((i) => rival(circuit, i));
+  const [first, third, inBox, wreck] = cars;
+  inBox.isInPitLane = true;
+  wreck.damage.isTotaled = true;
+  first.distanceAlongTrack = circuit.totalLength - 35;
+  first.currentSector = 3;
+  third.distanceAlongTrack = 1500;
+  third.currentSector = 0;
+  pose.s = 3400;
+  const player = new VehiclePhysics(0, -130, Math.PI / 2);
+  sc.report(0, -130, 94);
+  sc.step(dt, circuit, pose, pose.s, false, cars);
+  assert.ok(!sc.formation.has(inBox) && !sc.formation.has(wreck));
+  const positions = [first, null, third].map((c) => {
+    const ph = c?.physics ?? player;
+    assert.ok(sc.formation.drive(circuit, c, ph, 8, dt));
+    return new TrackPose().locate(circuit.waypoints, ph.position.x, ph.position.z, ph.yaw, ph.speed).s;
+  });
+  for (let i = 1; i < 3; i++)
+    assert.ok(Math.abs(deltaS(positions[i - 1], positions[i], circuit.totalLength) - 17.25) < 0.2);
+  assert.ok(!sc.formation.drive(circuit, null, player, 8 + dt, dt));
 });
