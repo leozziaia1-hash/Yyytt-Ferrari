@@ -1,6 +1,7 @@
 import { ICircuitDefinition, ITrackWorld } from '../circuits/ICircuit';
 import { hasBrokenSuspension } from '../damage/VehicleDamageMath';
 import { VehiclePhysics, CarInputs } from '../physics/VehiclePhysics';
+import { crossingTime } from './RaceControl';
 import { evaluatePlayerDrsState } from './DrsLogic';
 
 /**
@@ -8,6 +9,7 @@ import { evaluatePlayerDrsState } from './DrsLogic';
  * Handles racing logic cleanly, saving records without frame drops.
  */
 export class RaceLoopManager {
+  public lastLapTime: number | null = null;
   public currentLapTime: number = 0;
   public bestLapTime: number | null = null;
   public lapCount: number = 1;
@@ -29,6 +31,7 @@ export class RaceLoopManager {
     this.activeCircuit = newCircuit;
     this.currentSector = 0;
     this.currentLapTime = 0;
+    this.lastLapTime = null;
     this.lapCount = 1;
     this.playerDrsEligible = false;
     this.playerInDrsZone = false;
@@ -39,6 +42,7 @@ export class RaceLoopManager {
   public resetRaceState(laps: number = 1): void {
     this.currentSector = 0;
     this.currentLapTime = 0;
+    this.lastLapTime = null;
     this.lapCount = laps;
     this.playerDrsEligible = true;
     this.playerInDrsZone = false;
@@ -61,54 +65,20 @@ export class RaceLoopManager {
     } catch {}
   }
 
-  public updateLapProgress(
-    x: number,
-    z: number,
-    track: ITrackWorld
-  ): { lapCompleted: boolean; newSector: number } {
-    let lapCompleted = false;
-
-    if (this.activeCircuit?.checkSectorProgress) {
-      const res = this.activeCircuit.checkSectorProgress(x, z, this.currentSector);
-      if (res.lapCompleted) {
-        lapCompleted = true;
-        if (!this.bestLapTime || this.currentLapTime < this.bestLapTime) {
-          this.saveBestLap(this.currentLapTime);
-        }
-        this.lapCount++;
-        this.currentLapTime = 0;
-        this.currentSector = 0;
-        if (track?.resetDynamicProps) {
-          track.resetDynamicProps();
-        }
-      } else {
-        this.currentSector = res.newSector;
-      }
-    } else {
-      // Fallback sector detection
-      if (this.currentSector === 0 && x > 40 && z < -50) {
-        this.currentSector = 1;
-      } else if (this.currentSector === 1 && x > 40 && z > 50) {
-        this.currentSector = 2;
-      } else if (this.currentSector === 2 && x < -40 && z > 50) {
-        this.currentSector = 3;
-      } else if (this.currentSector === 3 && x < -50 && z < -40) {
-        this.currentSector = 4;
-      } else if (this.currentSector === 4 && z < -105 && x >= -10.0 && x <= 15.0) {
-        lapCompleted = true;
-        if (!this.bestLapTime || this.currentLapTime < this.bestLapTime) {
-          this.saveBestLap(this.currentLapTime);
-        }
-        this.lapCount++;
-        this.currentLapTime = 0;
-        this.currentSector = 0;
-        if (track?.resetDynamicProps) {
-          track.resetDynamicProps();
-        }
-      }
+  public updateLapProgress(x: number, z: number, track: ITrackWorld, dt = 0, previousX = x) {
+    this.currentLapTime += dt;
+    const result = this.activeCircuit.checkSectorProgress(x, z, this.currentSector);
+    this.currentSector = result.newSector;
+    if (result.lapCompleted) {
+      const line = this.activeCircuit.id === 'square_apex' ? -10 : 0;
+      const split = crossingTime(this.currentLapTime, dt, line, previousX, x);
+      this.lastLapTime = split;
+      this.currentLapTime -= split;
+      if (split > 0 && (!this.bestLapTime || split < this.bestLapTime)) this.saveBestLap(split);
+      this.lapCount++;
+      track?.resetDynamicProps?.();
     }
-
-    return { lapCompleted, newSector: this.currentSector };
+    return result;
   }
 
   public updateDRSSystem(

@@ -5096,7 +5096,7 @@ export class CarModel {
     this.underbodyShadowTexture = tex;
 
     // Plane geometry precisely scaled to vehicle footprint (2.80m wide x 5.60m long)
-    const geo = new THREE.PlaneGeometry(2.8, this.ferrari ? 6.4 : 5.6);
+    const geo = new THREE.PlaneGeometry(2.8, this.ferrari ? 6.4 : 5.6, this.isAi ? 2 : 5, this.isAi ? 5 : 12);
     geo.rotateX(-Math.PI / 2);
 
     const mat = new THREE.MeshBasicMaterial({

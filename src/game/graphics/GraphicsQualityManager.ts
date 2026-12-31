@@ -141,6 +141,8 @@ export class GraphicsQualityManager {
 
     this.slowWindows = this.fastWindows = this.pacerCooldownTimer = 0;
     this.pacerThrottleScale = 1.0;
+    this.pressure = 0;
+    this.frameTimes.fill(16.6);
     this.applyProfile(preset, true);
 
     if (this.onQualityChanged) {
@@ -193,6 +195,11 @@ export class GraphicsQualityManager {
    * Adaptive Frame Pacer: Samples real-time frametime without garbage collection.
    * Require sustained changes in load before reallocating the drawing buffer.
    */
+  private pressure = 0;
+  get gridDetail() {
+    const base = this.currentPreset === 'low' ? 0.55 : this.currentPreset === 'medium' ? 0.72 : 1;
+    return base * (1 - 0.26 * this.pressure);
+  }
   public tick(rawDt: number): void {
     const dtMs = Math.min(50, rawDt * 1000.0);
     this.frameTimes[this.frameTimeIndex] = dtMs;
@@ -204,11 +211,15 @@ export class GraphicsQualityManager {
     if (this.pacerCooldownTimer < 0.75) return; // Evaluate every 750ms
     this.pacerCooldownTimer = 0;
 
-    let sum = 0;
+    let sum = 0,
+      slow = 0;
     for (let i = 0; i < 60; i++) {
       sum += this.frameTimes[i];
+      if (this.frameTimes[i] > 23) slow++;
     }
     const avgFrametimeMs = sum / 60.0;
+    // Reduce expensive full-detail draws before reallocating render targets.
+    this.pressure = Math.max(0, Math.min(1, this.pressure + (slow >= 6 ? 0.5 : slow <= 1 ? -0.2 : 0)));
 
     const profile = GRAPHICS_PROFILES[this.currentPreset];
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1.0 : 1.0;
@@ -220,9 +231,9 @@ export class GraphicsQualityManager {
     // and let the next 60 samples settle after each change.
     this.slowWindows = avgFrametimeMs > 17.8 ? this.slowWindows + 1 : 0;
     this.fastWindows = avgFrametimeMs < 15.2 ? this.fastWindows + 1 : 0;
-    if (this.slowWindows >= 2 || avgFrametimeMs > 25) {
-      if (this.pacerThrottleScale > 0.78) {
-        this.pacerThrottleScale = Math.max(0.78, this.pacerThrottleScale - 0.05);
+    if (this.slowWindows >= 2 || avgFrametimeMs > 25 || slow >= 12) {
+      if (this.pacerThrottleScale > 0.7) {
+        this.pacerThrottleScale = Math.max(0.7, this.pacerThrottleScale - 0.085);
         needsAdjustment = true;
       }
     } else if (this.fastWindows >= 3) {

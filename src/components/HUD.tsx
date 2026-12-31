@@ -9,7 +9,7 @@
  */
 
 import React, { useRef, useCallback, useState, useEffect } from 'react';
-import { Camera, Flame, Pause, Trophy, Wrench, AlertTriangle, Disc, Maximize, Minimize, Check, Wind, LayoutGrid, Lock, Radio } from 'lucide-react';
+import { Camera, Flame, Pause, Trophy, Disc, Maximize, Minimize, Check, Wind, LayoutGrid, Lock, Radio } from 'lucide-react';
 import { GameTelemetry, RacingGameEngine } from '../game/RacingGameEngine';
 import { TIRE_COMPOUNDS, TireCompoundType } from '../game/physics/TireCompound';
 import { getCircuit } from '../game/circuits/CircuitRegistry';
@@ -70,7 +70,14 @@ export const HUD = React.memo<HUDProps>(({
   const lapTimeValRef = useRef<HTMLDivElement>(null);
   const rpmBarRef = useRef<HTMLDivElement>(null);
   const rpmValRef = useRef<HTMLSpanElement>(null);
-  const radarDotRef = useRef<HTMLDivElement>(null);
+  const radarDotRef = useRef<SVGGElement>(null);
+  const fieldDots = useRef<SVGGElement>(null);
+  const [bigMap, setBigMap] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [tyres, showTyres] = useState(() => {
+    try {return localStorage.getItem('apex_tyres') !== 'hidden'} catch {return true}
+  });
+  const practiceClock = useRef<HTMLSpanElement>(null);
   const pitProgressRef = useRef<HTMLDivElement>(null);
   const pitTimeRef = useRef<HTMLSpanElement>(null);
 
@@ -97,8 +104,9 @@ export const HUD = React.memo<HUDProps>(({
     lastUrgentFlagsRef.current.boxReq = initial.isBoxRequested;
     setLiveTelemetry({ ...initial });
 
+    let lastRows=initial.careerLeaderboard;
     const unsubscribe = engine.subscribeTelemetry((t) => {
-      // 1. Direct high-frequency DOM manipulation (60/120 FPS with 0.00ms React Virtual DOM overhead)
+      // 1. Keep the lap clock and map in sync with the same telemetry sample.
       if (speedValRef.current) {
         speedValRef.current.textContent = String(t.speedKmh);
       }
@@ -118,13 +126,27 @@ export const HUD = React.memo<HUDProps>(({
       if (rpmValRef.current) {
         rpmValRef.current.textContent = `${(t.rpm / 1000).toFixed(1)}k`;
       }
+      if (practiceClock.current) practiceClock.current.textContent = formatTime(t.lapTime);
       if (radarDotRef.current) {
-        const cCircuit = getCircuit(t.circuitId);
-        const pt = computeMinimapPoint(t.carX, t.carZ, cCircuit.minimapConfig.bounds);
-        const deg = (t.carYaw * 180) / Math.PI;
-        radarDotRef.current.style.left = `${Math.min(92, Math.max(8, pt.x))}%`;
-        radarDotRef.current.style.top = `${Math.min(92, Math.max(8, pt.y))}%`;
-        radarDotRef.current.style.transform = `translate(-50%, -50%) rotate(${deg}deg)`;
+        const bounds = getCircuit(t.circuitId).minimapConfig.bounds;
+        const pt = computeMinimapPoint(t.carX,t.carZ,bounds);
+        radarDotRef.current.setAttribute('transform',`translate(${pt.x} ${pt.y}) rotate(${180-t.carYaw*180/Math.PI})`);
+        const dots = fieldDots.current?.children;
+        const cars = engine.careerRaceManager.aiCars;
+        if(dots)for(let i=0;i<dots.length;i++){
+          const dot=dots[i];
+          const car=cars[i];
+          const pos = i===20 ? (engine.careerRaceManager.safety.active ? engine.operations?.vehicle.position : undefined)
+            : i===19 ? (engine.isMultiplayer && engine.rivalTelemetry ? engine.rivalCarModel?.group.position : undefined)
+            : car && !car.retired ? car.physics.position : undefined;
+          if (!pos) {
+            if(!dot.hasAttribute('display'))dot.setAttribute('display','none');
+            continue;
+          }
+          dot.removeAttribute('display');
+          const loc=computeMinimapPoint(pos.x,pos.z,bounds);
+          dot.setAttribute('transform',`translate(${loc.x} ${loc.y})`);
+        }
       }
       if (pitProgressRef.current) {
         pitProgressRef.current.style.width = `${Math.min(100, t.pitProgress * 100)}%`;
@@ -148,10 +170,12 @@ export const HUD = React.memo<HUDProps>(({
         Boolean(t.penaltyAlert) ||
         (t.penaltySeconds || 0) > 0
       );
-      const timeElapsed = now - lastStateUpdateRef.current > 330; // 3 Hz
+      const timeElapsed = now - lastStateUpdateRef.current >= (t.safety ? 100 : 250);
+      const timingChanged = lastRows !== t.careerLeaderboard;
+      lastRows=t.careerLeaderboard;
       const minThrottlePassed = now - lastStateUpdateRef.current > 100;
 
-      if (isUrgentUserAction || (significantChange && minThrottlePassed) || timeElapsed) {
+      if (isUrgentUserAction || timingChanged || (significantChange && minThrottlePassed) || timeElapsed) {
         lastStateUpdateRef.current = now;
         lastStateHashRef.current = stateHash;
         lastUrgentFlagsRef.current.drsOpen = t.isDrsOpen;
@@ -167,8 +191,8 @@ export const HUD = React.memo<HUDProps>(({
   }, [engine]);
 
   // RPM percentage (0% at 1000, 100% at 9500)
-  const rpmPercent = Math.min(100, Math.max(0, ((telemetry.rpm - 1000) / 8500) * 100));
-  const isRedline = telemetry.rpm > 8700;
+  const rpmPercent = Math.min(100, Math.max(0, ((telemetryData.rpm - 1000) / 8500) * 100));
+  const isRedline = telemetryData.rpm > 8700;
 
   const lastDrsTriggerRef = useRef(0);
   const handleDrsTrigger = useCallback((e?: React.SyntheticEvent) => {
@@ -276,52 +300,22 @@ export const HUD = React.memo<HUDProps>(({
   };
 
   return (
-    <div className="absolute inset-0 pointer-events-none flex flex-col justify-between p-2 sm:p-3 select-none overflow-hidden">
-      {/* Official FIA Stewards Penalty Decision Banner (3s notification) */}
-      {telemetryData.penaltyAlert && (
-        <div className="fixed top-2.5 sm:top-4 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-all duration-200">
-          <div className="flex items-center gap-2 sm:gap-3 bg-neutral-950/95 backdrop-blur-md border border-red-500/80 shadow-[0_0_28px_rgba(239,68,68,0.5)] px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-xl">
-            <div className="w-1.5 h-8 sm:h-9 bg-red-600 rounded-full shrink-0 animate-pulse" />
-            <div className="flex flex-col">
-              <div className="flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-500 shrink-0" />
-                <span className="font-['Chakra_Petch',sans-serif] text-xs sm:text-sm font-black tracking-wider text-white uppercase">
-                  {telemetryData.penaltyAlert.text}
-                </span>
-              </div>
-              <span className="font-['Plus_Jakarta_Sans',sans-serif] text-[10px] sm:text-xs text-neutral-300 font-medium tracking-wide">
-                {telemetryData.penaltyAlert.subtext}
-              </span>
-            </div>
-            <div className="ml-1 sm:ml-2 pl-2 sm:pl-3 border-l border-white/20 flex flex-col items-center justify-center shrink-0">
-              <span className="font-mono text-xs sm:text-sm font-black text-amber-400 tabular-nums">
-                +5.0s
-              </span>
-              <span className="text-[8px] sm:text-[9px] font-mono uppercase text-neutral-400 tabular-nums">
-                {telemetryData.penaltyAlert.remainingTime.toFixed(1)}s
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
+    <div className="absolute inset-0 pointer-events-none flex flex-col p-2 sm:p-3 select-none overflow-hidden">
       {/* Top Header Section */}
-      <div className="w-full flex flex-col gap-2 z-20">
+      <div className="w-full flex flex-col gap-1 z-30 relative">
         {/* Main Telemetry & Actions Navigation Bar */}
-        <div className="pointer-events-auto flex items-center justify-between gap-1.5 sm:gap-2.5 w-full bg-neutral-950/90 border border-white/10 rounded-2xl px-2.5 sm:px-3.5 py-1.5 shadow-2xl">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-1.5 sm:gap-2.5 w-full bg-neutral-950/90 border border-white/10 rounded-2xl px-2.5 sm:px-3.5 py-1.5 shadow-2xl">
           
           {/* Left: Compact Circuit Mini-Map & Lap Chrono */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {/* Radar Mini-map */}
-            <div
-              className={`relative ${barcelonaMap ? 'w-12 h-8 sm:w-20 sm:h-10 md:w-24' : 'w-8 h-8 sm:w-10 sm:h-10'} bg-neutral-900/90 rounded-xl border border-white/10 overflow-hidden shrink-0 flex items-center justify-center shadow-inner`}
-              title={activeCircuit.name}
-            >
+            <button type="button" aria-label="Ampliar o reducir el minimapa" aria-expanded={bigMap} onClick={()=>setBigMap(v=>!v)}
+              className={`${bigMap ? 'fixed left-2 top-[11dvh] w-[min(93vw,78dvh)] aspect-square z-50' : 'relative w-9 h-9 sm:w-12 sm:h-12'} bg-neutral-900/95 rounded-xl border border-white/10 overflow-hidden shrink-0 flex items-center justify-center shadow-inner`}
+              title={activeCircuit.name}>
               {/* Keep the map and live dot in the same square even in the wide Barcelona viewport. */}
               <div className="relative w-full aspect-square shrink-0">
                 <svg
                   viewBox={activeCircuit.minimapConfig.viewBox}
-                  className={`w-full h-full overflow-visible ${barcelonaMap ? '' : 'p-0.5 opacity-80'}`}
+                  className="w-full h-full overflow-visible"
                 >
                   <path
                     d={activeCircuit.minimapConfig.svgTrackPath}
@@ -367,20 +361,22 @@ export const HUD = React.memo<HUDProps>(({
                   {activeCircuit.id === 'square_apex' && (
                     <line x1="47.1" y1="9.4" x2="47.1" y2="16.4" stroke="#ef4444" strokeWidth="3" />
                   )}
+                  <g ref={fieldDots}>
+                    {Array.from({length:21},(_,i)=>{
+                      const car=engine?.careerRaceManager.aiCars[i];
+                      const sc=i===20;
+                      return <g key={i} display="none">
+                        <circle r={sc?2.7:bigMap?1.15:3.2} fill={sc?'#ffbf00':car?.team.teamColorCss??'#76dafa'} stroke="#090b10" strokeWidth=".65" />
+                        {bigMap&&<text y="-2.6" fontSize="3.2" fill="white" stroke="#111" strokeWidth=".7" paintOrder="stroke" textAnchor="middle">{sc?'SC':car?.team.driverCode??'J2'}</text>}
+                      </g>
+                    })}
+                  </g>
+                  <g ref={radarDotRef} transform={`translate(${mapX} ${mapY}) rotate(${180-carHeadingDeg})`}>
+                    <path transform={bigMap?'scale(.54)':undefined} d="M0 -7L5 5L0 3L-5 5Z" fill="#fff" stroke="#ef3232" strokeWidth="1.5" />
+                  </g>
                 </svg>
-                <div
-                  ref={radarDotRef}
-                  className="absolute w-2 h-2 bg-red-500 rounded-full border border-white shadow-sm"
-                  style={{
-                    left: `${Math.min(92, Math.max(8, mapX))}%`,
-                    top: `${Math.min(92, Math.max(8, mapY))}%`,
-                    transform: `translate(-50%, -50%) rotate(${carHeadingDeg}deg)`,
-                  }}
-                >
-                  <div className="w-0.5 h-1 bg-white mx-auto -mt-0.5 rounded-full" />
-                </div>
               </div>
-            </div>
+            </button>
 
             {/* Lap Counter & Chronometer */}
             <div className="flex flex-col justify-center">
@@ -398,7 +394,7 @@ export const HUD = React.memo<HUDProps>(({
                 </div>
                 {telemetryData.penaltySeconds > 0 && (
                   <span className="text-[8px] sm:text-[8.5px] font-mono font-bold text-red-400 bg-red-950/80 border border-red-500/40 px-1 py-0.5 rounded tabular-nums">
-                    +{telemetryData.penaltySeconds}s SANCION
+                    +{telemetryData.penaltySeconds}s
                   </span>
                 )}
               </div>
@@ -446,7 +442,7 @@ export const HUD = React.memo<HUDProps>(({
             <div className="hidden sm:block w-px h-3.5 bg-white/15" />
 
             {/* RPM Tachometer */}
-            <div className="hidden sm:flex items-center gap-1.5">
+            <div className="hidden lg:flex items-center gap-1.5">
               <div className="w-14 sm:w-20 h-1.5 bg-neutral-950 rounded-full overflow-hidden border border-white/10">
                 <div
                   ref={rpmBarRef}
@@ -515,7 +511,7 @@ export const HUD = React.memo<HUDProps>(({
           )}
 
           {/* Right: Quick Action Controls (Camera, Fullscreen, Pit Stop, Pause) */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 max-[510px]:basis-full max-[510px]:justify-evenly">
             {/* Quick Camera Switcher */}
             <button
               onClick={onSwitchCamera}
@@ -523,7 +519,7 @@ export const HUD = React.memo<HUDProps>(({
               className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-white border border-white/5 transition-all active:scale-95 flex items-center gap-1"
             >
               <Camera className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="hidden md:inline text-[9px] font-bold uppercase tracking-wider text-neutral-300">
+              <span className="hidden lg:inline text-[9px] font-bold uppercase tracking-wider text-neutral-300">
                 {telemetryData.cameraMode === 'hood' && 'Morro'}
                 {telemetryData.cameraMode === 'bumper' && 'Alerón'}
                 {telemetryData.cameraMode === 'orbit' && 'Aéreo'}
@@ -586,7 +582,7 @@ export const HUD = React.memo<HUDProps>(({
                 className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-cyan-300 border border-white/10 transition-all active:scale-95 flex items-center gap-1"
               >
                 <LayoutGrid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span className="hidden sm:inline text-[9px] font-bold uppercase tracking-wider">
+                <span className="hidden lg:inline text-[9px] font-bold uppercase tracking-wider">
                   Modos
                 </span>
               </button>
@@ -615,116 +611,24 @@ export const HUD = React.memo<HUDProps>(({
           </div>
         </div>
 
-        {/* TERMINAL MECHANICAL DNF BANNER */}
-        {telemetryData.isTotaled && (
-          <div className="bg-gradient-to-r from-red-950 via-rose-900 to-red-950 border-2 border-red-400 text-white rounded-2xl px-4 py-2.5 text-center shadow-2xl shadow-red-950/90 max-w-xl mx-auto flex items-center justify-between gap-3 pointer-events-auto">
-            <div className="flex items-center gap-2.5 text-left">
-              <AlertTriangle className="w-5 h-5 text-red-300 shrink-0 animate-pulse" />
-              <div className="flex flex-col">
-                <span className="text-[10.5px] sm:text-xs font-black uppercase tracking-wider text-red-200 leading-tight">
-                  ABANDONO POR DAÑOS CRÍTICOS (DNF)
-                </span>
-                <span className="text-[9.5px] sm:text-[11px] font-semibold text-white leading-tight">
-                  {telemetryData.dnfReason || 'FALLO ESTRUCTURAL IRREPARABLE EN PISTA'}
-                </span>
-              </div>
-            </div>
-            {onResetCar && (
-              <button
-                type="button"
-                onClick={onResetCar}
-                className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white border border-red-300 text-[9.5px] font-black uppercase tracking-wider shrink-0 transition-all active:scale-95 cursor-pointer"
-              >
-                Reiniciar coche
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* FLUID LEAKS & RADIATOR OVERHEATING WARNING BADGE */}
-        {!telemetryData.isTotaled && !telemetryData.isInPit && ((telemetryData.coolantLeakIntensity ?? 0) > 0.15 || (telemetryData.oilLeakIntensity ?? 0) > 0.15 || telemetryData.engineTemp >= 112) && (
-          <div className="bg-neutral-950/95 border border-orange-500/80 text-orange-200 rounded-xl px-3 py-1 text-center shadow-lg max-w-md mx-auto flex items-center justify-center gap-2 pointer-events-auto">
-            <AlertTriangle className="w-3.5 h-3.5 text-orange-400 shrink-0 animate-pulse" />
-            <span className="text-[9px] font-black uppercase tracking-wider">
-              {(telemetryData.coolantLeakIntensity ?? 0) > 0.15 && (telemetryData.oilLeakIntensity ?? 0) > 0.15
-                ? `FUGA DE REFRIGERANTE Y ACEITE · MOTOR ${telemetryData.engineTemp}°C`
-                : (telemetryData.coolantLeakIntensity ?? 0) > 0.15
-                ? `FUGA EN RADIADOR · SOBRECALENTAMIENTO (${telemetryData.engineTemp}°C)`
-                : (telemetryData.oilLeakIntensity ?? 0) > 0.15
-                ? `FUGA DE ACEITE TRASERO · PÉRDIDA DE AGARRE (${telemetryData.engineTemp}°C)`
-                : `TEMPERATURA CRÍTICA PU (${telemetryData.engineTemp}°C)`}
-            </span>
-          </div>
-        )}
-
-        {/* PROMINENT TIRE BLOWOUT / PUNCTURE WARNING BANNER */}
-        {!telemetryData.isTotaled && hasPuncture && !telemetryData.isInPit && (
-          <div className="bg-gradient-to-r from-red-600 via-rose-600 to-red-600 border-2 border-red-300 text-white rounded-2xl px-3 sm:px-4 py-2 text-center shadow-2xl shadow-red-950/90 max-w-xl mx-auto flex items-center justify-center gap-2.5 pointer-events-auto animate-bounce">
-            <AlertTriangle className="w-5 h-5 text-yellow-300 shrink-0 animate-pulse" />
-            <div className="flex flex-col text-left">
-              <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-yellow-200 leading-tight">
-                ⚠️ ¡NEUMÁTICO REVENTADO / PINCHADO! MODO COJERA (MÁX 38 KM/H)
-              </span>
-              <span className="text-[10px] sm:text-xs font-semibold text-white leading-tight">
-                Agarre comprometido y desvío lateral. Toca <strong>BOX</strong> para sustituir los neumáticos en boxes.
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* PROMINENT DAMAGE DEGRADATION & SPEED LIMITER BANNER */}
-        {!telemetryData.isTotaled && !hasPuncture && !telemetryData.isInPit && telemetryData.isDamageLimiterActive && (
-          <div className={`border-2 rounded-2xl px-3 sm:px-4 py-1.5 text-center shadow-2xl max-w-xl mx-auto flex items-center justify-center gap-2.5 pointer-events-auto transition-all ${
-            (telemetryData.dynamicMaxSpeedKmh || 325) <= 50 || (telemetryData.structuralIntegrity || 1) <= 0.22
-              ? 'bg-gradient-to-r from-red-900 via-red-800 to-red-900 border-red-400 text-white shadow-red-950/90 animate-pulse'
-              : 'bg-neutral-950/95 border-amber-500/70 text-amber-200 shadow-amber-950/60'
-          }`}>
-            <AlertTriangle className={`w-4 h-4 sm:w-5 sm:h-5 shrink-0 ${
-              (telemetryData.dynamicMaxSpeedKmh || 325) <= 50 || (telemetryData.structuralIntegrity || 1) <= 0.22 ? 'text-yellow-300 animate-bounce' : 'text-amber-400'
-            }`} />
-            <div className="flex flex-col text-left">
-              <span className="text-[9.5px] sm:text-[10.5px] font-black uppercase tracking-wider text-white leading-tight">
-                {(telemetryData.dynamicMaxSpeedKmh || 325) <= 50
-                  ? `⚠️ SUSPENSIÓN / RUEDA DAÑADA · MODO SEGURIDAD (LÍMITE ESTRICTO: ${telemetryData.dynamicMaxSpeedKmh || 50} KM/H)`
-                  : (telemetryData.structuralIntegrity || 1) <= 0.22
-                  ? '⚠️ DAÑO CRÍTICO · MODO PROTECCIÓN MOTOR (LÍMITE ESTRICTO: 130 KM/H)'
-                  : `⚠️ DAÑO ESTRUCTURAL · POTENCIA RESTRINGIDA (MÁX: ${telemetryData.dynamicMaxSpeedKmh || 325} KM/H)`}
-              </span>
-              <span className="text-[9px] sm:text-[10px] text-neutral-300 leading-tight">
-                {(telemetryData.dynamicMaxSpeedKmh || 325) <= 50
-                  ? 'Rotura en suspensión o tren rodante. Entra a BOXES para reparar el monoplaza.'
-                  : (telemetryData.structuralIntegrity || 1) <= 0.22
-                  ? 'Pérdida severa de prestaciones mecánicas. Entra a BOXES para reparar el vehículo.'
-                  : 'Rendimiento aerodinámico y motor degradados por impacto. Toca BOX para reparar.'}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* PROMINENT TIRE PERFORMANCE CLIFF BANNER */}
-        {!hasPuncture && !telemetryData.isInPit && isTireCliff && (
-          <div className="bg-gradient-to-r from-red-900/90 via-rose-900/90 to-red-900/90 border-2 border-red-500/80 text-white rounded-2xl px-3 sm:px-4 py-1.5 text-center shadow-2xl max-w-xl mx-auto flex items-center justify-center gap-2.5 pointer-events-auto animate-pulse">
-            <AlertTriangle className="w-4 h-4 sm:w-5 sm:h-5 text-red-300 shrink-0" />
-            <div className="flex flex-col text-left">
-              <span className="text-[9.5px] sm:text-[10.5px] font-black uppercase tracking-wider text-red-200 leading-tight">
-                ⚠️ ACANTILADO DE NEUMÁTICOS (&gt;76% DESGASTE) · PÉRDIDA SEVERA DE TRACCIÓN Y FRENADA
-              </span>
-              <span className="text-[9px] sm:text-[10px] text-neutral-300 leading-tight">
-                La goma ha colapsado. Alto riesgo de reventón y derrape. Toca <strong>BOX</strong> para cambio de neumáticos.
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* TRACTION LOSS / WHEELSPIN BADGE */}
-        {!hasPuncture && !telemetryData.isInPit && isWheelspin && (
-          <div className="bg-amber-950/90 border border-amber-500 text-amber-200 rounded-xl px-3 py-1 text-center shadow-lg max-w-xs mx-auto flex items-center justify-center gap-1.5 pointer-events-auto animate-pulse">
-            <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0 animate-bounce" />
-            <span className="text-[9px] font-black uppercase tracking-wider">
-              ⚡ PÉRDIDA DE TRACCIÓN · PATINANDO EN SALIDA
-            </span>
-          </div>
-        )}
+        <div className="self-center empty:hidden flex flex-col gap-1 items-center text-[10px] sm:text-xs font-semibold max-w-[92vw] min-[740px]:max-w-[calc(100vw-510px)] min-[740px]:absolute min-[740px]:top-[calc(100%+6px)] z-30" role="status">
+          {telemetryData.safety && <div className={`rounded px-2 py-1 text-center font-bold tabular-nums text-black ${telemetryData.safety.phase==='green'?'bg-emerald-400':'bg-amber-300'}`}>
+            {telemetryData.safety.phase==='green' ? 'BANDERA VERDE · RELANZAMIENTO' : <>
+              <div>{telemetryData.safety.phase==='in'?'SC SE RETIRA':'SAFETY CAR'} · MÁX. {telemetryData.safety.limit} km/h</div>
+              <div>{telemetryData.safety.handover ? 'Retomas el control en '+Math.ceil(telemetryData.safety.handover)+' s' : telemetryData.safety.warning || (telemetryData.safety.cleanup?'Comisarios en pista':telemetryData.safety.gap>0&&telemetryData.safety.gap<110?'A '+telemetryData.safety.gap+' m del SC · Sin adelantar':'Sin adelantar')} · {telemetryData.safety.remaining} m</div>
+            </>}
+          </div>}
+          {telemetryData.penaltyAlert&&<span className="rounded border-l-2 border-rose-500 bg-black/85 px-2 py-1 text-white">+5 s · {telemetryData.penaltyAlert.subtext}</span>}
+          {!telemetryData.isInPit && (telemetryData.isTotaled||hasPuncture||telemetryData.isDamageLimiterActive||telemetryData.engineTemp>=112||
+            (telemetryData.coolantLeakIntensity??0)>.15||(telemetryData.oilLeakIntensity??0)>.15||isTireCliff||isWheelspin) &&
+            <div className="bg-neutral-950/85 text-amber-200 rounded border-l-2 border-orange-400 px-2 py-1 flex gap-2 items-center">
+              {telemetryData.isTotaled ? 'Abandono · '+(telemetryData.dnfReason || 'Daño crítico') :
+                hasPuncture ? 'Pinchazo · Entra en boxes' : telemetryData.engineTemp>=112 ? 'Motor · '+telemetryData.engineTemp+' °C' :
+                (telemetryData.coolantLeakIntensity??0)>.15?'Fuga de refrigerante':(telemetryData.oilLeakIntensity??0)>.15?'Fuga de aceite':
+                telemetryData.isDamageLimiterActive ? 'Daños · Máx. '+telemetryData.dynamicMaxSpeedKmh+' km/h' : isTireCliff?'Neumáticos al límite':'Pérdida de tracción'}
+              {telemetryData.isTotaled&&onResetCar&&<button className="pointer-events-auto underline" onClick={onResetCar}>Reiniciar</button>}
+            </div>}
+        </div>
 
         {/* Top: Compact Non-Intrusive Pit Telemetry Pill */}
         {telemetryData.isInPit && (
@@ -789,9 +693,10 @@ export const HUD = React.memo<HUDProps>(({
         )}
       </div>
 
+      <div className="flex w-full justify-between items-start gap-1 mt-1.5">
       {/* Top Left Floating Solo Free Practice / Time Trial Timing Widget */}
       {telemetryData.isFreePractice && (
-        <div className="pointer-events-auto absolute top-14 sm:top-16 left-2 sm:left-3 z-10 flex flex-col gap-1.5 w-[185px] sm:w-[220px] bg-neutral-950/90 border border-cyan-500/30 rounded-2xl p-2.5 shadow-2xl">
+        <div className="pointer-events-auto z-10 flex flex-col gap-1.5 w-[min(45vw,185px)] sm:w-[220px] bg-neutral-950/90 border border-cyan-500/30 rounded-2xl p-2.5 shadow-2xl">
           <div className="flex items-center justify-between border-b border-white/10 pb-1 text-[8px] sm:text-[8.5px] font-black tracking-widest text-cyan-400 uppercase">
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping inline-block" />
@@ -810,7 +715,7 @@ export const HUD = React.memo<HUDProps>(({
             <div className="flex items-center justify-between px-2 py-1 rounded-xl bg-neutral-900/80 border border-white/5">
               <span className="text-neutral-400 text-[8px] uppercase font-bold">VUELTA ACTUAL:</span>
               <span className="font-bold text-white tabular-nums">
-                {formatTime(telemetryData.lapTime)}
+                <span ref={practiceClock}>{formatTime(telemetryData.lapTime)}</span>
               </span>
             </div>
           </div>
@@ -819,19 +724,16 @@ export const HUD = React.memo<HUDProps>(({
 
       {/* Live timing */}
       {!telemetryData.isFreePractice && telemetryData.careerLeaderboard && telemetryData.careerLeaderboard.length > 0 && (
-        <div className="pointer-events-auto absolute top-14 sm:top-16 left-2 sm:left-3 z-10 flex flex-col gap-1 w-[190px] sm:w-[230px] bg-neutral-950/90 border border-white/10 rounded-2xl p-2 shadow-2xl">
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-white/10 pb-1 text-[8px] sm:text-[8.5px] font-black tracking-widest text-neutral-400 uppercase">
-            <span>{telemetryData.careerResultsFinal ? 'RESULTADO FINAL' : telemetryData.careerLeaderboard.some(e => e.isFinished || (e.isPlayer && e.retired)) ? 'PROVISIONAL' : 'TIEMPOS F1 EN VIVO'}</span>
-            {telemetryData.careerConfig?.requiresTwoCompounds && (
-              <span className="text-amber-400 text-[7px] font-bold">2 COMP OBLIG.</span>
-            )}
-          </div>
+        <div className="pointer-events-auto z-10 flex flex-col gap-1 w-[min(45vw,190px)] sm:w-[230px] bg-neutral-950/90 border border-white/10 rounded-2xl p-2 shadow-2xl">
+          <button onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded||!!telemetryData.careerResultsFinal} className="flex items-center justify-between border-b border-white/10 py-1 text-[9px] uppercase font-bold">
+            <span>{telemetryData.careerResultsFinal?'Resultado final':`P${playerIndex+1} / ${telemetryData.careerLeaderboard.length}`}</span>
+            <span>{telemetryData.careerResultsFinal?'Tiempo':expanded?'Contraer −':'Clasificación +'}</span>
+          </button>
 
           {/* Keep the leader and cars fighting the player in view */}
-          <div className={telemetryData.careerResultsFinal ? 'flex flex-col gap-1 max-h-[45dvh] overflow-y-auto touch-pan-y' : 'flex flex-col gap-1'}>
+          <div className={expanded || telemetryData.careerResultsFinal ? 'flex flex-col gap-1 max-h-[45dvh] overflow-y-auto touch-pan-y' : 'flex flex-col gap-1'}>
             {telemetryData.careerLeaderboard.filter((_, idx) =>
-              telemetryData.careerResultsFinal || idx === 0 || Math.abs(idx - playerIndex) <= 1 || (playerIndex <= 1 && idx < 4)
+              expanded || telemetryData.careerResultsFinal || idx === 0 || Math.abs(idx - playerIndex) <= 1 || (playerIndex <= 1 && idx < 4)
             ).map((entry) => {
               const compCss = TIRE_COMPOUNDS[entry.currentCompound]?.colorCss || '#ef4444';
               return (
@@ -857,9 +759,10 @@ export const HUD = React.memo<HUDProps>(({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    {expanded&&entry.lastLapTime!=null&&<span className="hidden sm:inline text-neutral-400" title="Última vuelta">{formatTime(entry.lastLapTime)}</span>}
                     {/* Gap */}
                     <span className={`text-[7.5px] sm:text-[8.5px] tabular-nums font-mono ${entry.position === 1 ? 'text-amber-400 font-black' : 'text-neutral-200 font-bold'}`}>
-                      {entry.gapToLeaderFormatted}
+                      {entry.isFinished && entry.position===1 ? formatTime(entry.totalRaceTime) : entry.gapToLeaderFormatted}
                     </span>
 
                     {entry.hasPenalty && <span className="text-amber-400">+{entry.penaltySeconds}s</span>}
@@ -877,7 +780,7 @@ export const HUD = React.memo<HUDProps>(({
 
                     {/* Pit count / Box indicator */}
                     <span className="text-[7px] text-neutral-400 font-bold shrink-0">
-                      {entry.retired ? 'DNF' : entry.isFinished ? 'FIN' : entry.isInPit ? 'BOX' : `P${entry.pitStopsCount}`}
+                      {entry.retired ? 'DNF' : entry.isFinished ? 'FIN' : entry.isInPit ? 'BOX' : `×${entry.pitStopsCount}`}
                     </span>
 
                     {/* Mandatory 2-Compound Rule Status Badge */}
@@ -899,30 +802,18 @@ export const HUD = React.memo<HUDProps>(({
       )}
 
       {/* Top Right Floating Compact & Subtle Tire Status & Next Pit Strategy Selector */}
-      <div className="pointer-events-auto absolute top-14 sm:top-16 right-2 sm:right-3 z-40 flex flex-col items-end gap-1.5">
-        <div className="bg-neutral-950/95 hover:bg-neutral-950 transition-colors border border-white/10 rounded-2xl p-2 shadow-2xl flex flex-col gap-1.5 w-[185px] sm:w-[215px]">
+      <div className="pointer-events-auto ml-auto z-20 flex flex-col items-end gap-1.5">
+        <div className="bg-neutral-950/95 hover:bg-neutral-950 transition-colors border border-white/10 rounded-2xl p-2 shadow-2xl flex flex-col gap-1.5 w-[min(45vw,185px)] sm:w-[215px] max-h-[60dvh] overflow-y-auto touch-pan-y">
           
-          {/* Header with Active Compound Indicator */}
-          <div className="flex items-center justify-between gap-1 border-b border-white/10 pb-1">
-            <div className="flex items-center gap-1">
-              <Disc className="w-3 h-3" style={{ color: currentCompound.colorCss }} />
-              <span className="text-[8px] sm:text-[8.5px] font-black tracking-wider uppercase text-neutral-300">
-                NEUMÁTICOS
-              </span>
-            </div>
-            <div
-              className="px-1.5 py-0.5 rounded text-[7.5px] font-black uppercase tracking-wider flex items-center gap-1 border"
-              style={{
-                backgroundColor: `${currentCompound.colorCss}18`,
-                borderColor: `${currentCompound.colorCss}55`,
-                color: currentCompound.colorCss,
-              }}
-            >
-              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: currentCompound.colorCss }} />
-              <span>{currentCompound.code}</span>
-            </div>
-          </div>
-
+          <button className="flex items-center justify-between gap-1 min-h-6 font-bold text-[10px]" aria-expanded={tyres} onClick={()=>{
+            try {localStorage.setItem('apex_tyres',tyres?'hidden':'visible')}catch{}
+            showTyres(!tyres)
+          }}>
+            <Disc className="w-3 h-3" style={{ color: currentCompound.colorCss }} />
+            <span>NEUMÁTICOS · {currentCompound.code}</span>
+            <span>{tyres?'−':'+'}</span>
+          </button>
+          {tyres && <>
           {/* Micro 4-Wheel Degradation Grid (FL, FR, RL, RR) */}
           <div className="grid grid-cols-2 gap-1 text-[7.5px]">
             {[
@@ -1048,7 +939,9 @@ export const HUD = React.memo<HUDProps>(({
               </button>
             </div>
           </div>
+          </>}
         </div>
+      </div>
       </div>
     </div>
   );

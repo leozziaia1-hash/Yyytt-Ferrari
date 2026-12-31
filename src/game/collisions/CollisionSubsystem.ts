@@ -37,6 +37,7 @@ export interface PhysicalCarSlot {
  * wall scraping audio synthesis and spark burst telemetry with 100% Zero-GC allocations.
  */
 export class CollisionSubsystem {
+  public onRaceIncident?: (x: number, z: number) => void;
   private obstacleGrid = new Map<number, StaticObstacle[]>();
   private _queryObstacles: StaticObstacle[] = [];
   private _queryCounter: number = 0;
@@ -274,6 +275,7 @@ export class CollisionSubsystem {
             material,
             true
           );
+          if (impactKmh >= 40) this.onRaceIncident?.(contact.x, contact.z);
 
           // Tangential sliding velocity along barrier
           const dot = carVel.x * bestNormalX + carVel.z * bestNormalZ;
@@ -388,6 +390,7 @@ export class CollisionSubsystem {
             material,
             true
           );
+          if (impactKmh >= 40) this.onRaceIncident?.(contact.x, contact.z);
 
           const effectiveImpactKmh = impactKmh > 0 ? impactKmh : Math.abs(physics.speed) * 3.6;
           if (shouldEmitObstacleImpact(effectiveImpactKmh, bestPen)) {
@@ -491,7 +494,7 @@ export class CollisionSubsystem {
     particles: ParticleSystem,
     onPenalty: (mech: RivalMechanicActor) => void
   ): void {
-    if (!pitStop.rivalMechanics || pitStop.rivalMechanics.length === 0) return;
+    if (!pitStop.rivalCrewGroup?.visible || !pitStop.rivalMechanics || pitStop.rivalMechanics.length === 0) return;
 
     const carX = physics.position.x;
     const carZ = physics.position.z;
@@ -739,6 +742,7 @@ export class CollisionSubsystem {
 
             const closingSpeed = this._pairImpulse.closingSpeed;
             const impactKmh = closingSpeed * 3.6;
+            if (impactKmh >= 32) this.onRaceIncident?.((pA.x + pB.x) * .5, (pA.z + pB.z) * .5);
             if (impactKmh > 10.0) {
               const zoneIdA: ImpactZoneId = zoneA.id;
               const zoneIdB: ImpactZoneId = zoneB.id;
@@ -862,6 +866,7 @@ export class CollisionSubsystem {
               true
             );
 
+            if (impactKmh >= 40) this.onRaceIncident?.(closestX, closestZ);
             const isNearCam = !cameraPos || Math.hypot(carX - cameraPos.x, carZ - cameraPos.z) < 95;
             if (isNearCam && impactKmh > 14 && now - this.lastCollisionSparkTime > 95) {
               this.lastCollisionSparkTime = now;

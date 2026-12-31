@@ -35,6 +35,9 @@ interface ActiveDebrisEntry {
   /** Local unit axis index (0=X, 1=Y, 2=Z) corresponding to thinnest thickness so panel settles flat */
   thinAxis: 0 | 1 | 2;
   punctureRisk: number;
+  reportedX?: number;
+  reportedZ?: number;
+  age?:number;
   lastKickTime: number;
   lastSlideFxTime: number;
   ownerTag: string;
@@ -66,6 +69,16 @@ export class DebrisRigidBodySystem {
     while (this.active.length > this.maxActive) {
       const oldest = this.active.shift()!;
       this.removeEntry(oldest);
+    }
+  }
+
+  public onHazard?:(x:number,z:number)=>void;
+  public sweep(x:number,z:number,radius=45){
+    for(let i=this.active.length-1;i>=0;i--){
+      const e=this.active[i];
+      if(Math.hypot(e.body.x-x,e.body.z-z)>radius)continue;
+      this.removeEntry(e);
+      this.active.splice(i,1);
     }
   }
 
@@ -205,6 +218,14 @@ export class DebrisRigidBodySystem {
     for (let i = 0; i < count; i++) {
       const entry = this.active[i];
       const b = entry.body;
+      entry.age=(entry.age??0)+dt;
+      if ((b.isSleeping || entry.age >= 2) &&
+          (entry.reportedX === undefined || (b.isSleeping &&
+            (b.x-entry.reportedX)**2 + (b.z-entry.reportedZ!)**2 > 40**2))) {
+        entry.reportedX = b.x;
+        entry.reportedZ = b.z;
+        this.onHazard?.(b.x, b.z);
+      }
       if (b.isSleeping) continue;
       const groundY = typeof floor === 'function' ? floor(b.x, b.z) : floor;
 

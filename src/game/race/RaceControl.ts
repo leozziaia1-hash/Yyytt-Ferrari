@@ -101,3 +101,44 @@ export function compareRaceResults(
     Number(x.retired) - Number(y.retired) || y.laps - x.laps || x.adjusted - y.adjusted || b.score - a.score
   );
 }
+
+// Ten samples per second for just over three minutes. Query the actual time
+// the leading car crossed the trailing car's distance, including pit lane time.
+export class TimingTrace {
+  private distance = new Float64Array(2048);
+  private time = new Float64Array(2048);
+  private departure = new Float64Array(2048);
+  private count = 0;
+  sample(s: number, t: number) {
+    if (this.count) {
+      const delta = s - this.distance[(this.count - 1) & 2047];
+      // A tow or a reset starts a new trace. Do not interpolate a fictional
+      // split between the incident and the pit or retain the abandoned lap.
+      if (Math.abs(delta) > 20) this.count = 0;
+      else if (delta <= 0) {
+        // Keep the arrival split at a stopped car, but interpolate the next
+        // segment from its departure so a stop never becomes fictitious pace.
+        this.departure[(this.count - 1) & 2047] = t;
+        return;
+      }
+    }
+    const i = this.count++ & 2047;
+    this.distance[i] = s;
+    this.time[i] = this.departure[i] = t;
+  }
+  gap(s: number, now: number) {
+    let lo = Math.max(0, this.count - 2048),
+      hi = this.count - 1;
+    if (hi < lo || s < this.distance[lo & 2047] || s > this.distance[hi & 2047]) return null;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.distance[mid & 2047] < s) lo = mid + 1;
+      else hi = mid;
+    }
+    const b = lo & 2047,
+      a = (lo - 1) & 2047;
+    if (s === this.distance[b]) return Math.max(0, now - this.time[b]);
+    const f = (s - this.distance[a]) / (this.distance[b] - this.distance[a]);
+    return Math.max(0, now - this.departure[a] - f * (this.time[b] - this.departure[a]));
+  }
+}

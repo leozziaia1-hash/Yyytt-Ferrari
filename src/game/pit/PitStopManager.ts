@@ -196,6 +196,8 @@ export class PitStopManager {
   private crewMembers: PitCrewMember[] = [];
   private crewByRole: Map<string, PitCrewMember> = new Map();
   private crewTime = 0;
+  private standbyTime = 0;
+  private standbyStep = 0;
   private returningToBay = false;
 
   // Zero-Allocation Reusable Static Scratch Variables
@@ -299,7 +301,7 @@ export class PitStopManager {
       }
     };
     if (!this.isCustomCrew) for (const m of this.crewMembers) project(m.group, m.rig);
-    for (const m of this.rivalMechanics) if(!m.isAirborne) project(m.group, m.built);
+    if (this.rivalCrewGroup.visible) for (const m of this.rivalMechanics) if(!m.isAirborne) project(m.group, m.built);
     mesh.count = index;
     mesh.instanceMatrix.needsUpdate = true;
   }
@@ -1918,6 +1920,16 @@ export class PitStopManager {
   ): void {
     this.crewTime += dt;
     const wasActive = this.phase !== 'none';
+    this.standbyTime += dt;
+    const farFromPit = physics.position.z > -25 || Math.abs(physics.position.x) > 125;
+    // The race, box approach, timers and airborne personnel retain fixed steps.
+    // Only the resting crew's breathing, grips and shadows can run less often.
+    this.standbyStep = this.standbyTime >= (farFromPit ? .2 : 1/30) ? this.standbyTime : 0;
+    if (this.standbyStep) this.standbyTime = 0;
+    if (!wasActive && !this.returningToBay && !this.standbyStep) {
+      this.updateSequence(dt, physics, carModel, particles, audio, inputs);
+      return;
+    }
     for (const m of this.crewMembers) m.motion.begin();
     this.updateSequence(dt, physics, carModel, particles, audio, inputs);
     if (wasActive && this.phase === 'none') this.returningToBay = true;
@@ -1969,7 +1981,7 @@ export class PitStopManager {
       this.greenLightAlertTimer = Math.max(0, this.greenLightAlertTimer - dt);
     }
 
-    // Always update dynamic rival pit crew physics & limb animations every frame
+    // Airborne actors are still integrated on every physics step.
     this.updateRivalMechanics(dt, particles);
 
     if (this.phase === 'none') {
@@ -4437,12 +4449,13 @@ export class PitStopManager {
     for (let i = 0; i < this.rivalMechanics.length; i++) {
       const mech = this.rivalMechanics[i];
       if (!mech.isAirborne) {
+        if (!this.standbyStep || !this.rivalCrewGroup.visible) continue;
         const t = this.crewTime + 1.77 * i;
         animateStandby(mech.built, t, mech.isCrouched);
         const gun = mech.built.toolMesh;
         if (gun) {
           gun.position.y = .765 + .008 * Math.sin(t*2.7);
-          mech.motion.hold(mech.group, gun.userData.leftGrip, gun.userData.rightGrip, dt);
+          mech.motion.hold(mech.group, gun.userData.leftGrip, gun.userData.rightGrip, this.standbyStep);
         }
         continue;
       }

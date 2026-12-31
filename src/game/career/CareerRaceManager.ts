@@ -4,6 +4,7 @@
  * FIA mandatory 2-compound rules enforcement, and podium finish.
  */
 
+import { SafetyCar } from '../race/SafetyCar';
 import { CarModel } from '../models/CarModel';
 import { findTeam } from './Teams';
 import { GridTemplate, GridCar } from '../models/GridCar';
@@ -12,17 +13,33 @@ import { TrackPose, Airflow, raceDistance } from '../ai/Racecraft';
 import { coordinateStops } from '../ai/StintStrategy';
 import { AICarController } from '../ai/AICarController';
 import type { DetachablePartId } from '../damage/DebrisMath';
-import { DEFAULT_LIVERY_SETTINGS, raceField, RACE_TEAMS, CareerRaceConfig, DriverLeaderboardEntry, CustomLiverySettings } from './CareerTypes';
+import {
+  DEFAULT_LIVERY_SETTINGS,
+  raceField,
+  RACE_TEAMS,
+  CareerRaceConfig,
+  DriverLeaderboardEntry,
+  CustomLiverySettings,
+} from './CareerTypes';
 import { formatF1TimeGap } from './CircuitWaypoints';
 import { ICircuitDefinition } from '../circuits/ICircuit';
 import { getCircuit } from '../circuits/CircuitRegistry';
-import { RaceResult, compareRaceResults, DetectionLoops, crossingTime } from '../race/RaceControl';
+import {
+  TimingTrace,
+  RaceResult,
+  compareRaceResults,
+  DetectionLoops,
+  crossingTime,
+} from '../race/RaceControl';
 import { VehiclePhysics } from '../physics/VehiclePhysics';
 import { ParticleSystem } from '../particles/ParticleSystem';
 import { EngineSound } from '../audio/EngineSound';
 import { TireCompoundType } from '../physics/TireCompound';
 
 export class CareerRaceManager {
+  public safety = new SafetyCar();
+  public cleanSite?: (x: number, z: number) => void;
+  public penalise?: (reason: string) => void;
   public scene: THREE.Scene;
   public config: CareerRaceConfig;
   private template?: GridTemplate;
@@ -60,6 +77,7 @@ export class CareerRaceManager {
   private _scratchPlayerPos: THREE.Vector3 = new THREE.Vector3();
   private playerPose = new TrackPose();
   private airflow = new Airflow();
+  private traces = new Map<string, TimingTrace>();
   private results: RaceResult[] = [];
   private raceId = '';
   private classified = new Map<string, DriverLeaderboardEntry>();
@@ -83,7 +101,11 @@ export class CareerRaceManager {
   }));
   private _leaderboardPool: DriverLeaderboardEntry[] = [];
 
-  constructor(scene: THREE.Scene, config?: Partial<CareerRaceConfig>, private carAssembly?: () => THREE.Group) {
+  constructor(
+    scene: THREE.Scene,
+    config?: Partial<CareerRaceConfig>,
+    private carAssembly?: () => THREE.Group
+  ) {
     this.scene = scene;
     this.config = {
       gridSize: config?.gridSize ?? 6,
@@ -100,7 +122,11 @@ export class CareerRaceManager {
    * Ensures AI rival car exists in scene only when required for Career Grand Prix mode
    */
   public ensureAiGrid(): void {
-    if (this.fieldTeam === this.playerLivery?.teamId && this.aiCars.length === (this.config.gridSize ?? 6) - 1) return;
+    if (
+      this.fieldTeam === this.playerLivery?.teamId &&
+      this.aiCars.length === (this.config.gridSize ?? 6) - 1
+    )
+      return;
     this.initAiGrid();
   }
 
@@ -117,6 +143,7 @@ export class CareerRaceManager {
     this.template = undefined;
     this.leaderboard = [];
     this.isRaceStarted = false;
+    this.safety = new SafetyCar();
   }
 
   private initAiGrid(): void {
@@ -133,7 +160,7 @@ export class CareerRaceManager {
         this.config.totalLaps,
         new GridCar(this.template, field[i])
       );
-      ai.physics.rollingRadius = .357;
+      ai.physics.rollingRadius = 0.357;
       ai.setCircuit(this.activeCircuit);
       ai.setGridPosition(i + 1);
       ai.carModel.onPartDetached = (partId, clone, worldPos, worldQuat) => {
@@ -190,6 +217,10 @@ export class CareerRaceManager {
     // Ensure AI rival car exists if previously disposed (e.g. after Free Practice)
     this.ensureAiGrid();
 
+    this.safety = new SafetyCar();
+    this.traces.clear();
+    this.traces.set('player', new TimingTrace());
+    for (const ai of this.aiCars) this.traces.set(ai.team.id, new TimingTrace());
     this.classified.clear();
     this.raceId = globalThis.crypto?.randomUUID?.() ?? THREE.MathUtils.generateUUID();
     this.results = Array.from({ length: this.aiCars.length + 1 }, () => new RaceResult());
@@ -246,7 +277,8 @@ export class CareerRaceManager {
     particles: ParticleSystem,
     audio?: EngineSound,
     isControlsLocked: boolean = false,
-    playerPenalty = 0
+    playerPenalty = 0,
+    playerLastLap: number | null = null
   ): void {
     if (!this.isRaceStarted) return;
 
@@ -271,7 +303,47 @@ export class CareerRaceManager {
     );
     const square = this.activeCircuit.id === 'square_apex';
     const live = !isControlsLocked && !this.isRaceFinished;
-    const playerRacing = live && !this.playerDone && !playerIsInPit && !playerPhysics.damage.isTotaled;
+    if (live) {
+      if (!playerIsInPit && !this.playerDone)
+        this.safety.observe(
+          0,
+          playerPhysics.damage.overallHealth,
+          playerPhysics.damage.isTotaled,
+          pPos.x,
+          pPos.z
+        );
+      for (let i = 0; i < this.aiCars.length; i++) {
+        const ai = this.aiCars[i];
+        if (ai.retired || ai.isFinished || ai.isInPitLane || ai.isEnteringPitTransition) continue;
+        this.safety.observe(
+          i + 1,
+          ai.damage.overallHealth,
+          ai.damage.isTotaled || ai.immobilised > 4,
+          ai.physics.position.x,
+          ai.physics.position.z
+        );
+      }
+      const infringement = this.safety.step(
+        dt,
+        this.activeCircuit,
+        pose,
+        raceDistance(playerLapCount, playerCurrentSector, pose.s, trackLen, square),
+        Math.abs(playerSpeedKmh),
+        this.playerDone || playerIsInPit || playerPhysics.damage.isTotaled,
+        this.aiCars,
+        this.cleanSite,
+        (speed) => {
+          playerPhysics.speed = Math.min(playerPhysics.speed, speed);
+        }
+      );
+      if (infringement) {
+        this.penalise?.(infringement);
+        playerPenalty += 5;
+        this.leaderboardTimer = 1;
+      }
+    }
+    const playerRacing =
+      live && !this.safety.active && !this.playerDone && !playerIsInPit && !playerPhysics.damage.isTotaled;
     const now = this.totalRaceTime;
     this.airflow.reset();
     let slot = 0;
@@ -297,6 +369,7 @@ export class CareerRaceManager {
 
       const active =
         live &&
+        !this.safety.active &&
         !ai.isFinished &&
         !ai.retired &&
         !ai.isEnteringPitTransition &&
@@ -370,6 +443,10 @@ export class CareerRaceManager {
         }
       }
       this.isRaceFinished = this.results.every((r) => r.done);
+      if (this.isRaceFinished) {
+        for (const ai of this.aiCars) ai.neutralLimit = Infinity;
+        this.safety = new SafetyCar();
+      }
     }
     this.leaderboardTimer += dt;
     if (this.leaderboardTimer < 0.1 && this.leaderboard.length) return;
@@ -455,8 +532,10 @@ export class CareerRaceManager {
         else coordinateStops(back.ai, front.ai, nearby / paceSpeed);
       }
     }
+    for (const c of competitors)
+      if (!c.result.retired)
+        this.traces.get(c.id)!.sample(c.score, Number.isFinite(c.result.time) ? c.result.time : now);
     const leader = competitors[0].result;
-    const leaderScore = competitors[0].score;
 
     // Build finalized leaderboard entries with official F1 millisecond gaps and comma format in-place
     const outLeaderboard = this._leaderboardPool;
@@ -465,38 +544,21 @@ export class CareerRaceManager {
     for (let idx = 0; idx < competitors.length; idx++) {
       const comp = competitors[idx];
       const position = idx + 1;
-      const scoreDelta = Math.max(0, leaderScore - comp.score);
       const result = comp.result;
-      const ahead = competitors[Math.max(0, idx - 1)].result;
-      const gapSeconds = result.laps ? result.adjusted - leader.adjusted : scoreDelta / paceSpeed;
-      const aheadScore = idx === 0 ? leaderScore : competitors[idx - 1].score;
-      const intervalSeconds = result.laps
-        ? result.adjusted - ahead.adjusted
-        : Math.max(0, (aheadScore - comp.score) / paceSpeed);
-      const lapsBehind = result.laps ? leader.laps - result.laps : Math.floor(scoreDelta / trackLen);
-
-      let gapFormatted = 'LÍDER';
-      let aheadFormatted = '-';
-
-      if (position > 1) {
-        if (lapsBehind >= 1) {
-          gapFormatted = `+${lapsBehind} ${lapsBehind === 1 ? 'VTA' : 'VTAS'}`;
-          aheadFormatted = `+${lapsBehind} ${lapsBehind === 1 ? 'VTA' : 'VTAS'}`;
-        } else {
-          gapFormatted = formatF1TimeGap(gapSeconds);
-          aheadFormatted = formatF1TimeGap(intervalSeconds);
-        }
-      }
-
-      if (idx) {
-        const behindAhead = result.laps
-          ? ahead.laps - result.laps
-          : Math.floor((aheadScore - comp.score) / trackLen);
-        aheadFormatted =
-          behindAhead > 0
-            ? `+${behindAhead} ${behindAhead === 1 ? 'VTA' : 'VTAS'}`
-            : formatF1TimeGap(intervalSeconds);
-      }
+      const gapTo = (ref: typeof comp) => {
+        if (result.retired) return '—';
+        const completed = result.laps > 0;
+        const behind = completed
+          ? ref.result.laps - result.laps
+          : Math.floor(Math.max(0, ref.score - comp.score) / trackLen);
+        if (behind > 0) return '+' + behind + (behind === 1 ? ' VTA' : ' VTAS');
+        const gap = completed
+          ? result.adjusted - ref.result.adjusted
+          : this.traces.get(ref.id)!.gap(comp.score, now);
+        return gap === null ? '—' : formatF1TimeGap(gap);
+      };
+      const gapFormatted = idx ? gapTo(competitors[0]) : 'LÍDER';
+      const aheadFormatted = idx ? gapTo(competitors[idx - 1]) : '—';
       const snapshot = this.classified.get(comp.id);
       if (snapshot) {
         outLeaderboard[idx] = {
@@ -539,7 +601,7 @@ export class CareerRaceManager {
         entry.isInPit = playerIsInPit;
         entry.gapToLeaderFormatted = gapFormatted;
         entry.gapToAheadFormatted = aheadFormatted;
-        entry.lastLapTime = null;
+        entry.lastLapTime = playerLastLap;
         entry.bestLapTime = playerBestLapTime;
         entry.currentLapTime = playerCurrentLapTime;
         entry.totalRaceTime = this.totalRaceTime;
@@ -553,8 +615,9 @@ export class CareerRaceManager {
       row.retired = result.retired;
       row.isFinished = !!result.laps;
       row.finishPosition = result.laps ? position : undefined;
-      row.hasPenalty = result.penalty > 0;
-      row.penaltySeconds = result.penalty;
+      row.penaltySeconds = comp.isPlayer && !result.done ? playerPenalty : result.penalty;
+      row.hasPenalty = row.penaltySeconds > 0;
+      if (result.laps) row.currentLapTime = row.lastLapTime ?? row.currentLapTime;
       if (result.laps) {
         row.totalRaceTime = result.adjusted;
         row.currentLap = result.laps;
@@ -571,9 +634,9 @@ export class CareerRaceManager {
   /**
    * Synchronizes AI car 3D mesh transforms, wheels, suspension, and visuals once per render frame
    */
-  public updateVisuals(frameDt: number, alpha: number = 1.0, cameraPos?: THREE.Vector3): void {
+  public updateVisuals(frameDt: number, alpha: number = 1.0, cameraPos?: THREE.Vector3, detail = 1): void {
     for (let i = 0; i < this.aiCars.length; i++) {
-      this.aiCars[i].syncVisuals(frameDt, alpha, cameraPos);
+      this.aiCars[i].syncVisuals(frameDt, alpha, cameraPos, detail);
     }
   }
 

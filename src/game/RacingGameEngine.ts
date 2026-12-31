@@ -18,6 +18,7 @@ import { DynamicSkySystem } from './environment/DynamicSkySystem';
 import { EngineSound, EngineAudioLayersState } from './audio/EngineSound';
 import { ferrariFactory } from './models/Ferrari';
 import { TEAMS, teamSettings } from './career/Teams';
+import { anchorShadow } from './models/ContactShadow';
 import { CarModel } from './models/CarModel';
 import { ParticleSystem } from './particles/ParticleSystem';
 import { DebrisRigidBodySystem } from './damage/DebrisRigidBodySystem';
@@ -32,6 +33,8 @@ import { CarInputs, VehiclePhysics } from './physics/VehiclePhysics';
 import { RivalTelemetryData } from './multiplayer/MultiplayerClient';
 import { RivalCarInterpolator } from './multiplayer/RivalCarInterpolator';
 import { TireCompoundType } from './physics/TireCompound';
+import { RaceOperations } from './race/RaceOperations';
+import type {Neutralisation} from './race/SafetyCar';
 import { CareerRaceManager } from './career/CareerRaceManager';
 import { type GridSize, CareerRaceConfig, DriverLeaderboardEntry, RaceDifficulty, RaceLapOption, CustomLiverySettings, liverySettingsToTeamConfig } from './career/CareerTypes';
 import { AICarController } from './ai/AICarController';
@@ -110,6 +113,7 @@ export interface GameTelemetry {
   careerLeaderboard?: DriverLeaderboardEntry[];
   careerConfig?: CareerRaceConfig;
   isFreePractice?: boolean;
+  safety?:Neutralisation;
   penaltySeconds: number;
   penaltyAlert?: { text: string; subtext: string; remainingTime: number } | null;
 }
@@ -143,6 +147,7 @@ export class RacingGameEngine {
   public speedEffect: SpeedPostEffect;
   public cinematicOptics: CinematicPostEffect;
   public pitStop: PitStopManager;
+  public operations?: RaceOperations;
   public careerRaceManager: CareerRaceManager;
 
   // Modular Subsystem Handlers
@@ -421,6 +426,17 @@ export class RacingGameEngine {
     this.collisionSubsystem.buildObstacleSpatialGrid(this.track);
     this.debrisSystem = new DebrisRigidBodySystem(28);
     this.wallScuffs = new WallScuffSystem(48);
+    const race=this.careerRaceManager;
+    race.cleanSite=(x,z)=>this.debrisSystem.sweep(x,z);
+    this.debrisSystem.onHazard=(x,z)=>{
+      if(race.isRaceStarted&&!race.isRaceFinished&&!this.isFreePractice&&!this.isMultiplayer)race.safety.report(x,z);
+    };
+    this.collisionSubsystem.onRaceIncident = this.debrisSystem.onHazard;
+    race.penalise=reason=>{
+      this.totalPenaltySeconds+=5;
+      this.penaltyAlert={text:'DIRECCIÓN DE CARRERA · +5 s',subtext:reason,remainingTime:3.5};
+      this.audio.triggerPenaltyAlertTone();
+    };
     this.carModel.onPartDetached = (partId, clone, worldPos, worldQuat) => {
       this.debrisSystem.spawnDetachedPart(partId, clone, worldPos, worldQuat, this.physics, 'player');
       const sY = Math.sin(this.physics.yaw);
@@ -644,9 +660,10 @@ export class RacingGameEngine {
       return;
     }
 
-    const dt = this.isPaused ? 0 : rawDt;
+    const cutaway = !!this.operations?.intro;
+    const dt = this.isPaused || cutaway ? 0 : rawDt;
 
-    if (!this.isPaused) {
+    if (!this.isPaused && !cutaway) {
       // 1. Fixed Timestep Physics Integration (120 Hz deterministic lockstep)
       if (!this.isPilotPresentationPlaying) {
         this.physicsAccumulator += dt;
@@ -680,7 +697,8 @@ export class RacingGameEngine {
       // 3. Sync 3D Car Model transforms with sub-frame visual interpolation
       this.syncCarModel(dt, alpha);
       if (!this.isFreePractice && !this.isMultiplayer) {
-        this.careerRaceManager.updateVisuals(dt, alpha, this.camera.position);
+        this.careerRaceManager.updateVisuals(dt, alpha, this.camera.position, this.qualityManager.gridDetail);
+        this.pitStop.rivalCrewGroup.visible = !this.operations?.service(this.careerRaceManager,dt,this.camera.position);
         this.audio.updateGrid(this.careerRaceManager.aiCars, this.physics, dt, this.careerRaceManager.rivalLevel);
       }
 
@@ -773,26 +791,27 @@ export class RacingGameEngine {
 
     // 10.5 Advance Stewards Penalty Alert Timer (3.0s window)
     if (this.penaltyAlert) {
-      this.penaltyAlert.remainingTime -= rawDt;
+      this.penaltyAlert.remainingTime -= dt;
       if (this.penaltyAlert.remainingTime <= 0) {
         this.penaltyAlert = null;
       }
     }
 
-    // 11. Render Scene
-    this.renderer.render(this.scene, this.camera);
+    // Director shots have a dedicated camera. Pause all race timers during the handover.
+    const view=this.operations?.update(this.careerRaceManager,this.isPaused?0:rawDt,this.camera,this.carModel.group.position,this.physics.isManagedPitSequence);
+    this.renderer.render(this.scene,view??this.camera);
 
     // 12. Dispatch Telemetry (Throttled to 20Hz / 50ms without allocations)
     this.telemetryTimer += rawDt;
     if (this.telemetryTimer >= 0.050) {
-      this.telemetryTimer = 0;
+      this.telemetryTimer %= 0.050;
       this.dispatchTelemetry(speedMs);
     }
   };
 
   /**
    * Official FIA Stewards Penalty:
-   * Adds +5.0s to race/lap time, broadcasts 3.0s visual alert banner on HUD and sounds alert chime
+   * Adds +5.0s to the classified race time, broadcasts 3.0s visual alert banner on HUD and sounds alert chime
    */
   public handleRivalMechanicPenalty(_mech: RivalMechanicActor): void {
     const currentLap = this.raceLoopManager.lapCount;
@@ -802,10 +821,10 @@ export class RacingGameEngine {
     }
     this.lastMechanicPenaltyLap = currentLap;
     this.totalPenaltySeconds += 5;
-    this.raceLoopManager.currentLapTime += 5.0;
+
     this.penaltyAlert = {
-      text: 'STEWARDS DECISION · +5s TIME PENALTY',
-      subtext: 'COLLISION WITH RIVAL PIT CREW',
+      text: 'DIRECCIÓN DE CARRERA · +5 s',
+      subtext: 'Contacto con personal de boxes',
       remainingTime: 3.0,
     };
     this.audio.triggerPenaltyAlertTone();
@@ -932,8 +951,8 @@ export class RacingGameEngine {
     this.physics.isLockedInPit = (this.pitStop.phase === 'jacks_up' || this.pitStop.phase === 'servicing' || this.pitStop.phase === 'jacks_down');
 
     // Lap tracking & Career simulation
-    const lapProgress = this.raceLoopManager.updateLapProgress(this.physics.position.x, this.physics.position.z, this.track);
-    if (lapProgress.lapCompleted) {
+    const timing = !this.isControlsLocked && (this.isMultiplayer || this.isFreePractice || !this.careerRaceManager.playerDone);
+    if (timing && this.raceLoopManager.updateLapProgress(this.physics.position.x, this.physics.position.z, this.track, fixedDt, this.physics.prevPosition.x).lapCompleted) {
       // If the driver crosses the finish line into a new lap without entering the pit lane, auto-cancel the box call
       // (Grace period: do not cancel if it was requested within the last 3.5 seconds for the upcoming lap)
       const timeSinceRequest = (performance.now() - this.lastBoxRequestTimestamp) * 0.001;
@@ -949,7 +968,7 @@ export class RacingGameEngine {
       this.isMultiplayer,
       this.isControlsLocked
     );
-    if (!this.isControlsLocked) this.raceLoopManager.currentLapTime += fixedDt;
+
 
     if (!this.isFreePractice && !this.isMultiplayer) {
       this.careerRaceManager.update(
@@ -963,7 +982,8 @@ export class RacingGameEngine {
         this.particles,
         this.audio,
         this.isControlsLocked,
-        this.totalPenaltySeconds
+        this.totalPenaltySeconds,
+        this.raceLoopManager.lastLapTime
       );
       this.raceLoopManager.playerDrsEligible = this.physics.isDrsAvailable;
       if (!this.physics.isDrsAvailable) this.inputs.drs = false;
@@ -1078,9 +1098,7 @@ export class RacingGameEngine {
     );
 
     if (this.carModel.contactShadowMesh) {
-      this.carModel.contactShadowMesh.rotation.x = -this.physics.pitch;
-      this.carModel.contactShadowMesh.rotation.z = -this.physics.roll;
-      this.carModel.contactShadowMesh.position.y = 0.008 - (vehicleWorldY - (road?.y ?? 0));
+      anchorShadow(this.carModel.group,this.carModel.contactShadowMesh,interpYaw,this.physics.runoff);
       if (this.pitStop.carElevatedY > 0.001) {
         (this.carModel.contactShadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
           0.30,
@@ -1373,9 +1391,11 @@ export class RacingGameEngine {
     t.engineHealth = Math.round(this.physics.damage.engineHealth);
     t.suspLeft = Math.round(this.physics.damage.suspensionLeft);
     t.suspRight = Math.round(this.physics.damage.suspensionRight);
-    t.lapTime = this.raceLoopManager.currentLapTime;
+    const finished = !this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.playerDone;
+    const classified = finished ? this.careerRaceManager.leaderboard.find(e => e.isPlayer) : undefined;
+    t.lapTime = classified?.currentLapTime ?? this.currentLapTime;
     t.bestLap = this.raceLoopManager.bestLapTime;
-    t.lapCount = this.raceLoopManager.lapCount;
+    t.lapCount = classified?.currentLap ?? this.raceLoopManager.lapCount;
     t.isDrifting = this.physics.isDrifting;
     t.isInPit = this.pitStop.phase !== 'none' || this.physics.isInPitStop;
     t.pitProgress = this.pitStop.phase !== 'none' ? this.pitStop.repairProgress : this.physics.pitRepairProgress;
@@ -1425,8 +1445,10 @@ export class RacingGameEngine {
     t.graphicsQuality = this.qualityManager.getPreset();
     t.isFreePractice = this.isFreePractice;
     t.careerResultsFinal = !this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.isRaceFinished;
-    t.careerLeaderboard = this.isFreePractice ? [] : this.careerRaceManager.leaderboard;
+    t.careerLeaderboard = this.isFreePractice||this.isMultiplayer ? undefined : this.careerRaceManager.leaderboard;
     t.careerConfig = this.isFreePractice ? undefined : this.careerRaceManager.config;
+    t.safety = this.careerRaceManager.safety.snapshot();
+    if(t.safety)t.safety.handover = this.operations?.intro;
     t.penaltySeconds = this.totalPenaltySeconds;
     t.penaltyAlert = this.penaltyAlert ? { ...this.penaltyAlert } : null;
 
@@ -1912,6 +1934,10 @@ export class RacingGameEngine {
   }
 
   private resetRunoffEffects() {
+    this.operations?.dispose();
+    this.operations = undefined;
+    this.pitStop.rivalCrewGroup.visible=true;
+    this.debrisSystem.clear();
     if (!this.spray) return;
     this.spray.clear();
     this.track.gravel?.bed.clear();
@@ -1943,6 +1969,7 @@ export class RacingGameEngine {
 
     this.careerRaceManager.setCircuit(this.activeCircuit);
     this.careerRaceManager.startRace(this.physics);
+    this.operations=new RaceOperations(this.scene,Math.min(3,gridSize-1));
     this.raceLoopManager.resetRaceState(1);
     this.totalRaceLaps = laps;
     this.totalPenaltySeconds = 0;
@@ -1983,6 +2010,7 @@ export class RacingGameEngine {
   }
 
   public initFreeCamera(): void {
+    this.resetRunoffEffects();
     this.isFreeCamera = true;
     this.isFreePractice = true;
     this.isMultiplayer = false;
@@ -2108,7 +2136,7 @@ export class RacingGameEngine {
       ? roadAttitude(interp.x, interp.z, interp.yaw) : undefined;
     this.rivalCarModel.group.rotation.set(road?.pitch ?? 0, interp.yaw, interp.roll + (road?.roll ?? 0), road ? 'YXZ' : 'XYZ');
     if (this.rivalCarModel.contactShadowMesh) {
-      this.rivalCarModel.contactShadowMesh.position.y = 0.008 - (rivalWorldY - (road?.y ?? 0));
+      anchorShadow(this.rivalCarModel.group,this.rivalCarModel.contactShadowMesh,interp.yaw,this.rivalPhysics.runoff);
     }
 
     if (interp.damage) {
@@ -2270,6 +2298,7 @@ export class RacingGameEngine {
     if (this.particles && typeof this.particles.dispose === 'function') {
       this.particles.dispose();
     }
+    this.operations?.dispose();
     if (this.pitStop && typeof this.pitStop.dispose === 'function') {
       this.pitStop.dispose();
     }

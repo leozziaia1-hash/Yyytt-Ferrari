@@ -923,9 +923,7 @@ export default function App() {
   // Lights Out -> Unlock Controls Instantly!
   const handleLightsOut = useCallback(() => {
     engineRef.current?.setControlsLocked(false);
-    setTimeout(() => {
-      setIsStartingLightsActive(false);
-    }, 1500);
+    setIsStartingLightsActive(false);
   }, []);
 
   const handlePlayAudioBeep = useCallback((isHighPitch: boolean) => {

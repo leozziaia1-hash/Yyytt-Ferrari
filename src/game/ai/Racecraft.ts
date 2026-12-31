@@ -3,11 +3,11 @@ import type { RaceDifficulty } from '../career/CareerTypes';
 import type { SplinePoint } from '../career/CircuitWaypoints';
 
 export const skills = {
-  easy: { pace: 0.76, brake: 19, reaction: 0.31, gap: 0.57, attack: 0.34, accuracy: 0.52 },
-  amateur: { pace: 0.81, brake: 21, reaction: 0.26, gap: 0.48, attack: 0.48, accuracy: 0.66 },
-  medium: { pace: 0.86, brake: 23, reaction: 0.21, gap: 0.39, attack: 0.63, accuracy: 0.79 },
-  expert: { pace: 0.9, brake: 25, reaction: 0.16, gap: 0.32, attack: 0.78, accuracy: 0.9 },
-  hard: { pace: 0.94, brake: 27, reaction: 0.12, gap: 0.26, attack: 0.91, accuracy: 0.97 },
+  easy: { pace: 0.83, brake: 21, reaction: 0.31, gap: 0.57, attack: 0.34, accuracy: 0.52 },
+  amateur: { pace: 0.89, brake: 23.5, reaction: 0.26, gap: 0.48, attack: 0.48, accuracy: 0.66 },
+  medium: { pace: 0.95, brake: 26, reaction: 0.21, gap: 0.39, attack: 0.63, accuracy: 0.79 },
+  expert: { pace: 0.995, brake: 28, reaction: 0.16, gap: 0.32, attack: 0.78, accuracy: 0.9 },
+  hard: { pace: 1.09, brake: 32, reaction: 0.12, gap: 0.26, attack: 0.91, accuracy: 0.97 },
 } satisfies Record<RaceDifficulty, object>;
 
 export const styles = [
@@ -28,7 +28,7 @@ export const deltaS = (a: number, b: number, length: number) => {
 export function raceDistance(lap: number, sector: number, s: number, length: number, square: boolean) {
   let progress = s - (square ? 82 : 0);
   if (sector === 0 && progress > length * 0.8) progress -= length;
-  if (sector > 0 && progress < 0) progress += length;
+  if (sector > 0 && progress <= 0) progress += length;
   return (lap - 1) * length + progress;
 }
 
@@ -258,7 +258,8 @@ export class Racecraft {
     turn: number,
     skill: (typeof skills)[RaceDifficulty],
     style: (typeof styles)[number],
-    launch: boolean
+    launch: boolean,
+    neutral = false
   ) {
     const gap = this.front,
       closing = me.speed - this.speed;
@@ -274,6 +275,12 @@ export class Racecraft {
     const intent = skill.attack * style.attack + (this.backmarker ? 0.22 : 0);
     const attackRange = clamp(14 + closing * 0.85 + intent * 15, 15, 53);
     const stalled = gap < 32 && this.speed < 1 && me.speed < 24;
+    if (neutral && !stalled) {
+      this.commit = this.defend = 0;
+      launch = true;
+      if (gap < 75 && this.speed > 2)
+        this.limit = Math.min(this.limit, Math.max(0, this.speed + 0.55 * (gap - 9 - me.speed * 0.32)));
+    }
     const eligible =
       (!launch || stalled) &&
       gap < (stalled ? 32 : attackRange) &&

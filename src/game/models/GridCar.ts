@@ -6,6 +6,7 @@ import { TIRE_COMPOUNDS, type TireCompoundType } from '../physics/TireCompound';
 import type { DamageState } from '../physics/VehiclePhysics';
 import type { CarModel } from './CarModel';
 
+import { wheelExchange } from '../pit/RivalService';
 import { paintKey, printPanel } from './TeamPaint';
 
 // Pixel rectangles in a single glTF-oriented texture per driver. Gutters
@@ -200,7 +201,8 @@ export class GridTemplate {
       const original = this.originals.get(key);
       if (key === 'wall' && original) c.drawImage(original, 0, 0, w, h);
       else if (key === 'paint' || key === 'helmet') {
-        c.fillStyle = key === 'paint' ? team.primaryColor : team.teamId === 'ferrari' ? '#e32626' : team.accentColor;
+        c.fillStyle =
+          key === 'paint' ? team.primaryColor : team.teamId === 'ferrari' ? '#e32626' : team.accentColor;
         c.fillRect(0, 0, w, h);
       } else {
         c.scale(w / 1000, h / 400);
@@ -236,6 +238,13 @@ export class GridCar implements RivalModel {
   private ink = new T.Color();
   private travel = 0;
   private broken = false;
+  private detail = 1;
+  private stop = 0;
+  private spent: T.Mesh[] = [];
+  service(progress: number, detail: number) {
+    this.stop = progress;
+    this.detail = detail;
+  }
   constructor(
     private template: GridTemplate,
     team: TeamLiveryConfig
@@ -272,10 +281,17 @@ export class GridCar implements RivalModel {
       (id === 'lamp' || id === 'flap' ? this.moving : this.detailed).add(mesh);
       this.meshes[id] = mesh;
     }
+    for (let i = 0; i < 4; i++) {
+      const spare = this.meshes['wheel' + i].clone();
+      spare.visible = spare.castShadow = false;
+      this.detailed.add(spare);
+      this.spent.push(spare);
+    }
     this.far = new T.Mesh(template.distant, this.material);
     this.mid = new T.Mesh(template.middle, this.material);
     this.mid.visible = this.far.visible = false;
     this.contactShadowMesh = template.source.contactShadowMesh!.clone();
+    this.contactShadowMesh.geometry = this.contactShadowMesh.geometry.clone();
     this.group.add(this.detailed, this.moving, this.mid, this.far, this.contactShadowMesh);
   }
 
@@ -287,7 +303,7 @@ export class GridCar implements RivalModel {
     this.meshes.flap.rotation.x = -0.287 * T.MathUtils.smoothstep(this.travel, 0, 1);
   }
   repairWingVisuals() {
-    for (const mesh of this.detailed.children) mesh.visible = true;
+    for (const mesh of Object.values(this.meshes)) mesh.visible = true;
     this.broken = false;
   }
   private detach(id: DetachablePartId) {
@@ -342,26 +358,45 @@ export class GridCar implements RivalModel {
     this.damage(damage);
     // Keep breakable parts, steering and detailed tyres at close range. At
     // medium distance only the DRS flap and rain light need separate draws.
-    this.detailed.visible = distance < (this.broken ? 130 : 26) + (this.detailed.visible ? 3 : -3);
-    this.mid.visible = !this.detailed.visible && distance < 54 + (this.mid.visible ? 4 : -4);
+    const radius = this.stop > 0 ? 48 : (this.broken ? 46 : 26) * this.detail;
+    this.detailed.visible = distance < radius + (this.detailed.visible ? 2 : -2);
+    this.mid.visible = !this.detailed.visible && distance < 54 * this.detail + (this.mid.visible ? 4 : -4);
     this.moving.visible = this.detailed.visible || this.mid.visible;
     this.far.visible = !this.moving.visible;
     this.group.visible = distance < 600;
+    if (!this.group.visible) return;
+    const cast = distance < 18 * this.detail;
+    this.meshes.shell.castShadow = cast;
     this.contactShadowMesh.visible = distance < 165;
     this.lamp.emissiveIntensity = brake > 0.08 ? 3 : 0.35;
     if (!this.detailed.visible) return;
     for (let i = 0; i < 4; i++) {
       const id = 'wheel' + i,
         w = this.meshes[id];
-      w.position.y =
-        this.template.parts.get(id)!.origin.y + (suspension?.[i] ?? 0) - (punctures?.[i] ? 0.07 : 0);
+      w.castShadow = cast;
+      const origin = this.template.parts.get(id)!.origin;
       const hub = this.meshes['hub' + i];
-      hub.position.y = w.position.y;
+      const spent = this.spent[i];
+      spent.visible = this.stop > 0 && this.stop < 0.96;
+      w.position.copy(origin);
+      if (this.stop) {
+        const off = wheelExchange(this.stop, i, true),
+          on = wheelExchange(this.stop, i, false);
+        const sign = Math.sign(origin.x);
+        spent.position.set(origin.x + sign * off.out, origin.y - off.drop, origin.z + off.along);
+        spent.rotation.x = rotations[i];
+        w.position.set(origin.x + sign * on.out, origin.y - on.drop, origin.z + on.along);
+        hub.position.y = origin.y;
+      } else {
+        w.position.y += (suspension?.[i] ?? 0) - (punctures?.[i] ? 0.07 : 0);
+        hub.position.y = w.position.y;
+      }
       hub.rotation.y = i < 2 ? steer : 0;
       w.rotation.set(rotations[i], i < 2 ? steer : 0, 0, 'YXZ');
     }
   }
   dispose() {
+    this.contactShadowMesh.geometry.dispose();
     this.material.map?.dispose();
     this.material.dispose();
     this.lamp.dispose();
