@@ -76,9 +76,15 @@ export class DebrisRigidBodySystem {
   public setMaxActive(limit: number): void {
     this.maxActive = Math.max(8, Math.min(40, Math.floor(limit)));
     while (this.active.length > this.maxActive) {
-      const oldest = this.active.shift()!;
-      this.removeEntry(oldest);
+      this.evict();
     }
+  }
+
+  private evict() {
+    // A second impact must not steal a piece from a marshal's hands.
+    const free = this.active.findIndex((e) => !e.reserved);
+    const [entry] = this.active.splice(Math.max(0, free), 1);
+    this.removeEntry(entry);
   }
 
   // Follow the most substantial detached panel through flight. Associate by
@@ -154,6 +160,10 @@ export class DebrisRigidBodySystem {
     }
   }
 
+  public hasLoad(load: MarshalLoad) {
+    return load.parts.some((e) => e.reserved === load && e.root.parent === this.group);
+  }
+
   public unload(load: MarshalLoad) {
     for (const e of load.parts) {
       const i = this.active.indexOf(e);
@@ -174,7 +184,7 @@ export class DebrisRigidBodySystem {
   public sweep(x: number, z: number, radius = 12) {
     for (let i = this.active.length - 1; i >= 0; i--) {
       const e = this.active[i];
-      if (!e.stowed || Math.hypot(e.originX - x, e.originZ - z) > radius) continue;
+      if (e.reserved || !e.stowed || Math.hypot(e.originX - x, e.originZ - z) > radius) continue;
       this.removeEntry(e);
       this.active.splice(i, 1);
     }
@@ -198,8 +208,7 @@ export class DebrisRigidBodySystem {
     const spec = DETACHABLE_PART_SPECS[partId];
 
     while (this.active.length >= this.maxActive) {
-      const oldest = this.active.shift()!;
-      this.removeEntry(oldest);
+      this.evict();
     }
 
     meshClone.position.copy(worldPos);

@@ -106,7 +106,7 @@ export class ProController {
   }
   // Do not carry a held cancel button into wheel lock on resuming.
   leaveMenu() {
-    this.ignored = this.held & (Key.B | Key.R3);
+    this.ignored |= this.held & (Key.B | Key.R3);
     this.resetAt = 0;
   }
   clear() {

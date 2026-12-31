@@ -70,6 +70,7 @@ export interface DriverLeaderboardEntry {
   isPlayer: boolean;
   isFinished: boolean;
   retired?: boolean;
+  disqualified?: boolean;
   finishPosition?: number;
   hasPenalty: boolean;
   penaltySeconds: number;

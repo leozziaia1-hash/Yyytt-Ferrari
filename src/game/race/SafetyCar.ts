@@ -4,7 +4,12 @@ import { deltaS, type TrackPose } from '../ai/Racecraft';
 import type { AICarController } from '../ai/AICarController';
 import type { ICircuitDefinition } from '../circuits/ICircuit';
 
+export const MAJOR_IMPACT_KMH = 70;
+export const RECOVERY_LIMIT = 24;
+const DECISION_SECONDS = 6;
 export type Neutralisation = {
+  repairSeconds?: number;
+  repaired?: boolean;
   phase: 'deploy' | 'train' | 'in' | 'green';
   remaining: number;
   warning: string;
@@ -35,6 +40,27 @@ export class SafetyCar {
   gap = 0;
   sites: Incident[] = [];
   private cooldown = 0;
+  private playerCrash = false;
+  private decision?: 'repair' | 'continue';
+  repairPending = false;
+  repaired = false;
+
+  chooseRepair(repair: boolean) {
+    if (!this.repairPending || this.decision) return;
+    this.decision = repair ? 'repair' : 'continue';
+  }
+
+  // The cutaway keeps moving while the driver decides. Finish repairs
+  // before the chase shot and never wait indefinitely for an input event.
+  resolveRepair(totaled: boolean) {
+    if (!this.repairPending || this.elapsed < 0.15) return false;
+    if (totaled && this.decision === 'continue') this.decision = undefined;
+    if (!this.decision && this.elapsed < DECISION_SECONDS) return false;
+    this.repairPending = false;
+    this.repaired = this.decision !== 'continue';
+    return this.repaired;
+  }
+
   private targets = new Set<string>();
   private passed = new Map<string, number>();
   private queue: { x: number; z: number }[] = [];
@@ -96,10 +122,18 @@ export class SafetyCar {
 
   // Use the normal closing velocity from the collision solver. Neither a
   // high speed scrape, a stranded car nor loose bodywork can deploy the SC.
-  report(x: number, z: number, impactKmh: number) {
-    if (!(impactKmh >= 70) || (!this.active && this.cooldown > 0)) return;
+  report(x: number, z: number, impactKmh: number, playerCrash = false) {
+    if (!(impactKmh >= MAJOR_IMPACT_KMH) || !Number.isFinite(x) || !Number.isFinite(z)) return;
+    if (playerCrash && !this.handover) {
+      this.playerCrash = true;
+      this.cooldown = 0;
+    }
+    if (!this.active && this.cooldown > 0) return;
     if (this.queue.some((p) => Math.hypot(x - p.x, z - p.z) < 15)) return;
     this.queue.push({ x, z });
+  }
+  get recoveringPlayer() {
+    return this.playerCrash || this.repairPending;
   }
   get incident() {
     return this.sites.find((p) => p.age < FORMATION_SECONDS);
@@ -111,6 +145,8 @@ export class SafetyCar {
     if (!this.active && this.green <= 0) return;
     return {
       phase: this.phase,
+      repairSeconds: this.repairPending ? Math.max(0, DECISION_SECONDS - this.elapsed) : undefined,
+      repaired: this.handover > 0 && this.repaired,
       handover: this.handover,
       remaining: Math.max(0, Math.ceil(this.remaining)),
       warning: this.warning,
@@ -127,6 +163,9 @@ export class SafetyCar {
     playerLap: number
   ) {
     const square = circuit.id === 'square_apex';
+    this.repairPending = this.playerCrash && !playerOut;
+    this.playerCrash = this.repaired = false;
+    this.decision = undefined;
     this.length = circuit.totalLength;
     this.speed = this.cruise = (square ? 69 : 99) / 3.6;
     this.s = wrap(
@@ -163,7 +202,7 @@ export class SafetyCar {
   ) {
     this.green = Math.max(0, this.green - dt);
     this.cooldown = Math.max(0, this.cooldown - dt);
-    if (!this.active && this.queue.length && this.cooldown <= 0)
+    if ((!this.active || this.playerCrash) && this.queue.length && this.cooldown <= 0)
       this.deploy(circuit, pose, score, playerOut, cars, playerLap);
     const square = circuit.id === 'square_apex';
     if (!this.active) {
@@ -186,8 +225,9 @@ export class SafetyCar {
     this.elapsed += dt;
     if (Math.abs(this.elapsed - FORMATION_SECONDS) < 1e-8) this.elapsed = FORMATION_SECONDS;
     if (!assembling) this.formation.clear();
-    const incident = this.incident;
-    if (incident) {
+    // Parallel sites share a race clock. An unavailable render frame or a
+    // blocked collector must not hold race control in yellow indefinitely.
+    for (const incident of this.sites) {
       incident.age += dt;
       if (incident.age >= FORMATION_SECONDS - 0.02 && !incident.removed) {
         clean?.(incident.x, incident.z);
@@ -196,6 +236,7 @@ export class SafetyCar {
     }
     const length = this.length;
     const approach = square ? 155 : 610;
+    if (this.recoveryPending && !this.sites.some((p) => p.age < RECOVERY_LIMIT)) this.recoveryPending = false;
     const busy = !!this.incident || this.recoveryPending;
     if (busy && this.remaining <= approach && !this.leaving) this.restartDistance += length;
     if (!assembling && this.remaining < approach) this.leaving = Math.min(1, this.leaving + dt / 3.3);

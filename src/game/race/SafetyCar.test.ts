@@ -80,24 +80,21 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
     sc.step(3.1, circuit, pose, 0, true, [car]);
     assert.equal(sc.snapshot(), undefined);
   });
-  test(circuit.id + ' a wreck is cleared, repaired and exits the pits without a free lap', () => {
+  test(circuit.id + ' a wreck is disqualified and never towed back into the race', () => {
     const car = rival(circuit);
-    car.currentSector = circuit === square ? 4 : 3;
     car.damage.isTotaled = true;
     car.damage.engineHealth = 0;
     car.physics.speed = 53;
-    let arrived = 0;
-    for (let i = 0; i < 120 * 100; i++) {
-      drive(car);
-      if (car.isStationaryInBox && !arrived) arrived = i * dt;
-      if (car.pitStopsCount && !car.isInPitLane) break;
-    }
-    assert.ok(arrived >= 11.99 && arrived <= 18.1, 'tow at ' + arrived);
-    assert.ok(!car.retired && !car.damage.isTotaled && !car.isInPitLane);
+    drive(car);
+    assert.ok(car.retired && car.disqualified);
+    for (let i = 0; i < 120 * 50; i++) drive(car);
+    assert.equal(car.carModel.group.visible, false);
+    assert.ok(car.damage.isTotaled && !car.isInPitLane);
     assert.equal(car.currentLap, 1);
-    assert.equal(car.pitStopsCount, 1);
-    assert.ok(car.speedMs > 5);
-    assert.ok(car.currentLapTime > 39);
+    assert.equal(car.pitStopsCount, 0);
+    assert.equal(car.speedMs, 0);
+    car.setGridPosition(2);
+    assert.ok(car.carModel.group.visible && !car.retired && !car.disqualified);
   });
   test(circuit.id + ' the lap clock retains the sub-step after crossing the line', () => {
     const clock = new RaceLoopManager(circuit),
@@ -390,20 +387,155 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
   });
 }
 
+for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
+  for (const choice of ['repair', 'timeout', 'continue', 'rival only']) {
+    test(circuit.id + ' collision recovery · ' + choice, () => {
+      const manager = new CareerRaceManager(new Scene(), { gridSize: 6, totalLaps: 9 });
+      manager.setCircuit(circuit);
+      manager.aiCars = Array.from({ length: 5 }, (_, i) => rival(circuit, i + 1));
+      const player = new VehiclePhysics();
+      manager.startRace(player);
+      manager.onLightsOut();
+      const sc = manager.safety,
+        clock = new RaceLoopManager(circuit),
+        wreck = manager.aiCars[2];
+      const repair = choice === 'repair' || choice === 'timeout';
+      let repairs = 0;
+      manager.onPlayerRepaired = (lap) => {
+        repairs++;
+        clock.lapCount = lap;
+      };
+      player.damage.isTotaled = repair;
+      player.damage.frontWingRightDamage = 0.41;
+      player.isPunctured[2] = true;
+      player.speed = 51;
+      manager.reportImpact(
+        player,
+        player.position.x,
+        player.position.z,
+        88,
+        wreck.physics,
+        choice === 'rival only' ? undefined : player
+      );
+      assert.ok(wreck.retired && wreck.disqualified && !wreck.carModel.group.visible);
+      for (let i = 0; i < 960; i++) {
+        if (i > 0) assert.ok(sc.formation.drive(circuit, null, player, sc.elapsed + dt, dt));
+        if (i === 90) {
+          assert.equal(sc.repairPending, choice !== 'rival only');
+          if (choice !== 'timeout') sc.chooseRepair(choice === 'repair');
+        }
+        clock.updateLapProgress(
+          player.position.x,
+          player.position.z,
+          {} as ITrackWorld,
+          dt,
+          player.prevPosition.x,
+          i > 0
+        );
+        manager.update(
+          dt,
+          player,
+          clock.lapCount,
+          clock.currentSector,
+          clock.currentLapTime,
+          null,
+          false,
+          null as unknown as ParticleSystem,
+          undefined,
+          false,
+          5
+        );
+        assert.equal(manager.playerDone, false);
+        assert.ok(!sc.formation.has(wreck));
+      }
+      assert.equal(sc.handover, 0);
+      assert.equal(sc.recoveringPlayer, false);
+      assert.equal(sc.repaired, repair);
+      assert.equal(repairs, repair ? 1 : 0);
+      assert.equal(player.damage.frontWingRightDamage, repair ? 0 : 0.41);
+      assert.equal(player.damage.isTotaled, false);
+      assert.equal(player.isPunctured[2], !repair);
+      assert.equal(player.speed, sc.speed);
+      assert.equal(clock.lapCount, 1);
+      assert.equal(manager.playerPitStopsCount, 0);
+      assert.equal(manager.leaderboard.find((row) => row.isPlayer)?.penaltySeconds, 5);
+      assert.ok(manager.leaderboard[5].disqualified && manager.leaderboard[5].retired);
+      assert.equal(
+        manager.leaderboard.findIndex((row) => row.isPlayer),
+        repair ? 4 : 0
+      );
+      const at = new TrackPose().locate(
+        circuit.waypoints,
+        player.position.x,
+        player.position.z,
+        player.yaw,
+        player.speed
+      );
+      const gap = deltaS(repair ? manager.aiCars[4].distanceAlongTrack : sc.s, at.s, circuit.totalLength);
+      assert.ok(gap >= 13 && gap < 19, 'gap to car ahead ' + gap);
+    });
+  }
+}
+
+test('overlapping incidents age concurrently and a stuck crew cannot hold the safety car forever', () => {
+  const sc = new SafetyCar(),
+    pose = new TrackPose();
+  const cleaned: number[] = [];
+  sc.report(0, -130, 90);
+  sc.report(82, -130, 90);
+  for (let i = 0; i < 12000; i++) {
+    sc.recoveryPending = true;
+    sc.step(dt, square, pose, 0, true, [], (x) => cleaned.push(x));
+    if (i === 970) assert.deepEqual(cleaned, [0, 82]);
+    if (!sc.active) break;
+  }
+  assert.ok(sc.green > 0);
+  assert.deepEqual(cleaned, [0, 82]);
+});
+
+test('a second collision during the train gets a fresh decision and a fresh camera clock', () => {
+  const race = new CareerRaceManager(new Scene(), { gridSize: 2, totalLaps: 9 });
+  race.setCircuit(square);
+  const ops = new RaceOperations(new Scene(), 0);
+  const sc = race.safety,
+    pose = new TrackPose(),
+    cam = new PerspectiveCamera();
+  sc.report(0, -130, 85);
+  sc.step(9, square, pose, 0, false, []);
+  ops.update(race, dt, cam, far, false);
+  assert.ok(!ops.trackside);
+  sc.report(80, -130, 95, true);
+  sc.step(dt, square, pose, 0, false, []);
+  const view = ops.update(race, dt, cam, far, false);
+  assert.ok(ops.trackside && sc.repairPending && view !== cam);
+  assert.ok(view.position.toArray().every(Number.isFinite));
+  assert.equal(sc.sites.length, 1);
+  assert.equal(sc.incident?.x, 80);
+  ops.dispose();
+});
+
 test('the impact solver deploys only on a severe hit, even at high road speed', () => {
   for (const closing of [9, 30]) {
-    const sc = new SafetyCar(),
-      collision = new CollisionSubsystem();
+    const race = new CareerRaceManager(new Scene(), { gridSize: 2, totalLaps: 9 });
+    const collision = new CollisionSubsystem();
     const ai = rival(),
       player = new VehiclePhysics(0, -130, Math.PI / 2);
+    race.setCircuit(square);
+    race.aiCars = [ai];
+    race.startRace(player);
+    race.onLightsOut();
+    const sc = race.safety;
+    player.reset(0, -130, Math.PI / 2);
     ai.physics.reset(5.25, -130, Math.PI / 2);
     ai.physics.speed = 40;
     player.speed = 40 + closing;
-    collision.onRaceIncident = (x, z, v) => sc.report(x, z, v);
+    collision.onRaceIncident = (x, z, v, first, second) => race.reportImpact(player, x, z, v, first, second);
     collision.checkCarToCarCollisions(dt, player, { ferrari: true } as unknown as CarModel, [ai]);
     assert.ok(player.speed < 40 + closing);
     sc.step(dt, square, new TrackPose(), 0, false, [ai]);
     assert.equal(sc.active, closing === 30);
+    assert.equal(sc.repairPending, closing === 30);
+    assert.equal(ai.disqualified, closing === 30);
   }
 });
 
@@ -684,4 +816,82 @@ test('a disputed pass is settled at the chequered flag and not charged twice', (
     'Adelantamiento bajo SC'
   );
   assert.equal(sc.step(dt, square, pose, 0, false, [car], undefined, undefined, 9, true), undefined);
+});
+
+test('a failed trackside draw restores visibility, keeps the prompt and falls back once per incident', (t) => {
+  const scene = new Scene(),
+    cam = new PerspectiveCamera(),
+    pose = new TrackPose();
+  const ops = new RaceOperations(scene, 0),
+    player = new Group();
+  const race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
+  race.setCircuit(square);
+  const ai = rival();
+  race.aiCars = [ai];
+  race.safety.report(0, -130, 92, true);
+  race.safety.step(dt, square, pose, 0, false, [ai]);
+  const log = t.mock.method(console, 'error', () => {});
+  let failed = 0,
+    rendered = 0;
+  const renderer = {
+    render(_scene: Scene, view: PerspectiveCamera) {
+      if (view !== cam) {
+        failed++;
+        throw new Error('test cutaway error');
+      }
+      assert.ok(ai.carModel.group.visible && player.visible);
+      rendered++;
+    },
+  } as unknown as import('three').WebGLRenderer;
+  for (let i = 0; i < 5; i++) ops.renderRace(renderer, scene, race, dt, cam, player, false);
+  assert.equal(failed, 1);
+  assert.equal(log.mock.callCount(), 1);
+  assert.equal(rendered, 5);
+  assert.ok(race.safety.repairPending && !race.safety.recoveryPending);
+  race.safety.step(8, square, pose, 0, false, [ai]);
+  ops.renderRace(renderer, scene, race, dt, cam, player, false);
+  assert.ok(ops.vehicle.visible);
+  ops.dispose();
+});
+
+test('debris pressure preserves a carried panel until unloading, then invalidates an abandoned load', () => {
+  const debris = new DebrisRigidBodySystem(8);
+  const add = (x: number) =>
+    debris.spawnDetachedPart(
+      'fw_main_l',
+      new Group(),
+      new Vector3(x, 0.06, -130),
+      new Quaternion(),
+      new VehiclePhysics(x, -130, 0)
+    );
+  add(0);
+  const first = debris.reserve(0, -130)!;
+  debris.carry(first, new Vector3(0, 0.6, -130), 1, 0);
+  for (let i = 0; i < 14; i++) add(42 + i);
+  debris.sweep(0, -130);
+  assert.ok(debris.hasLoad(first));
+  assert.equal(debris.getActiveCount(), 8);
+  debris.unload(first);
+  assert.ok(!debris.hasLoad(first));
+  assert.equal(debris.getActiveCount(), 7);
+  const other = debris.reserve(50, -130)!;
+  debris.clear();
+  assert.ok(!debris.hasLoad(other));
+});
+
+test('a terminal wall strike opens the repair decision even below the usual closing-speed threshold', () => {
+  const race = new CareerRaceManager(new Scene(), { gridSize: 2, totalLaps: 9 }),
+    player = new VehiclePhysics();
+  race.setCircuit(square);
+  race.aiCars = [rival()];
+  race.startRace(player);
+  race.onLightsOut();
+  player.damage.isTotaled = true;
+  race.reportImpact(player, 0, -130, 34, player);
+  race.update(dt, player, 1, 0, dt, null, false, null as unknown as ParticleSystem);
+  assert.ok(race.safety.repairPending && !race.playerDone);
+  race.safety.chooseRepair(false);
+  assert.ok(!race.safety.resolveRepair(true));
+  assert.ok(race.safety.repairPending);
+  assert.ok(!race.aiCars[0].retired);
 });

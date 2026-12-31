@@ -136,7 +136,7 @@ export class AICarController {
   public bestLapTime: number | null = null;
   public totalRaceTime: number = 0;
   public isFinished: boolean = false;
-  private stoppedTime = 0;
+  public disqualified = false;
   public retired = false;
   public finishTime: number = 0;
 
@@ -303,7 +303,8 @@ export class AICarController {
     this.currentSector = this.currentLapTime = this.totalRaceTime = 0;
     this.lastLapTime = this.bestLapTime = null;
     this.isFinished = this.retired = false;
-    this.stoppedTime = this.finishTime = this.immobilised = 0;
+    this.disqualified = false;
+    this.finishTime = this.immobilised = 0;
     this.assistedRepair = false;
     this.neutralLimit = Infinity;
     this.escortedLap = false;
@@ -437,25 +438,8 @@ export class AICarController {
       }
     }
 
-    // Leave the wreck as a physical obstacle during the incident, then clear it.
-    if (this.damage.isTotaled && !this.assistedRepair) {
-      this.currentInputs.throttle = 0;
-      this.currentInputs.brake = 0.45;
-      this.currentInputs.drs = false;
-      this.currentInputs.steering = 0;
-      this.physics.update(dt, this.currentInputs);
-      this.position.set(this.physics.position.x, this.physics.position.y, this.physics.position.z);
-      this.pose.locate(
-        this.waypoints,
-        this.physics.position.x,
-        this.physics.position.z,
-        this.yaw,
-        this.physics.speed
-      );
-      this.distanceAlongTrack = this.pose.s;
-      this.currentLapTime += dt;
-      this.stoppedTime += dt;
-      if (this.stoppedTime >= 12 && (this.speedMs < 1 || this.stoppedTime >= 18)) this.towToBox(otherAiCars);
+    if (this.damage.isTotaled) {
+      this.disqualify();
       return;
     }
     const barcelona = this.activeCircuit?.id === 'barcelona_catalunya';
@@ -1044,7 +1028,7 @@ export class AICarController {
     this.pose.locate(this.waypoints, x, z, yaw, 0);
     this.lastClosestIdx = this.pose.idx;
     this.distanceAlongTrack = this.pose.s;
-    this.stoppedTime = this.stuckTimer = this.immobilised = this.recoveryAttempts = this.clearTime = 0;
+    this.stuckTimer = this.immobilised = this.recoveryAttempts = this.clearTime = 0;
     this.strandedX = x;
     this.strandedZ = z;
     this.recoveryPhase = 'none';
@@ -1069,8 +1053,21 @@ export class AICarController {
     this.currentSector = 0;
     this.isEnteringPitTransition = this.hasServicedInBox = false;
     this.assistedRepair = this.isInPitLane = this.isStationaryInBox = true;
-    this.pitDuration = this.damage.isTotaled ? 28 : 12;
+    this.pitDuration = 12;
     this.pitTimer = this.pitProgress = 0;
+  }
+
+  public disqualify() {
+    if (this.retired || this.isFinished) return;
+    // Emit the actual broken panels at the contact point before hiding the chassis.
+    if (this.carModel.onPartDetached) this.syncVisuals(0, 1);
+    this.disqualified = this.retired = true;
+    this.carModel.group.visible = false;
+    this.isInPitLane = this.isStationaryInBox = this.isEnteringPitTransition = this.assistedRepair = false;
+    this.currentInputs.throttle = this.currentInputs.brake = this.currentInputs.steering = 0;
+    this.currentInputs.drs = this.currentInputs.handbrake = false;
+    this.physics.speed = this.physics.angularVelocity = this.physics.lateralSpeed = 0;
+    this.plannedPitLaps.length = 0;
   }
 
   public followEscort(dt: number) {

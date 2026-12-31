@@ -4,6 +4,7 @@ import { projectTrack } from '../circuits/barcelona/BarcelonaLayout';
 import type { ICircuitDefinition } from '../circuits/ICircuit';
 import { TrackWorker } from '../pit/RivalService';
 import { TrackPose } from '../ai/Racecraft';
+import { RECOVERY_LIMIT } from './SafetyCar';
 import { road } from './Formation';
 
 type Site = { x: number; z: number; age: number };
@@ -15,6 +16,8 @@ export class RecoveryTeam {
   private crews = [15, 16].map((seed) => ({
     worker: new TrackWorker(seed),
     time: 0,
+    retry: 0,
+    site: undefined as Site | undefined,
     load: undefined as MarshalLoad | undefined,
   }));
   private pose = new TrackPose();
@@ -63,16 +66,24 @@ export class RecoveryTeam {
     const floor = (x: number, z: number) => (circuit.id === 'barcelona_catalunya' ? projectTrack(x, z).y : 0);
     for (const c of this.crews) {
       const worker = c.worker;
-      if (c.time >= 5.4 && c.load) {
+      c.retry = Math.max(0, c.retry - dt);
+      if (
+        c.load &&
+        (c.time >= 5.4 || !this.debris.hasLoad(c.load) || !c.site || c.site.age >= RECOVERY_LIMIT)
+      ) {
         this.debris.unload(c.load);
         c.load = undefined;
       }
       if (!c.load) {
         worker.root.visible = false;
+        if (c.retry > 0) continue;
         for (const site of sites) {
-          if (site.age < 2.35) continue;
+          if (site.age < 2.35 || site.age >= RECOVERY_LIMIT - 5.5) continue;
           c.load = this.debris.reserve(site.x, site.z);
-          if (c.load) break;
+          if (c.load) {
+            c.site = site;
+            break;
+          }
         }
         c.time = 0;
       }
@@ -80,7 +91,11 @@ export class RecoveryTeam {
       const load = c.load;
       if (c.time < 2.15) load.centre.copy(load.parts[0].root.position);
       const { x, z } = load.centre;
-      if (blocked(x, z) && c.time < 2.55) {
+      // Yield before lifting, never rewind a piece already in the hands.
+      if (c.time < 2.34 && blocked(x, z)) {
+        this.debris.unload(load);
+        c.load = undefined;
+        c.retry = 0.6;
         worker.root.visible = false;
         c.time = 0;
         continue;
@@ -143,6 +158,8 @@ export class RecoveryTeam {
     for (const c of this.crews) {
       if (c.load) this.debris?.unload(c.load);
       c.load = undefined;
+      c.site = undefined;
+      c.retry = c.time = 0;
       c.worker.root.visible = false;
     }
   }

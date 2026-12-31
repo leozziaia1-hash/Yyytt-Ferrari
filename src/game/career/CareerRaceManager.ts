@@ -4,7 +4,7 @@
  * FIA mandatory 2-compound rules enforcement, and podium finish.
  */
 
-import { SafetyCar } from '../race/SafetyCar';
+import { MAJOR_IMPACT_KMH, SafetyCar } from '../race/SafetyCar';
 import { CarModel } from '../models/CarModel';
 import { findTeam } from './Teams';
 import { GridTemplate, GridCar } from '../models/GridCar';
@@ -44,6 +44,27 @@ export class CareerRaceManager {
   get playerHeading() {
     return this.playerPose.tangent;
   }
+  public onPlayerRepaired?: (lap: number) => void;
+
+  // Associate the incident with its actual participants, never the nearest
+  // car. Minor contacts still use normal damage, including in a pile-up.
+  reportImpact(player: VehiclePhysics, x: number, z: number, speed: number, first: VehiclePhysics, second?: VehiclePhysics) {
+    if (!this.isRaceStarted || this.isRaceFinished || this.isControlsLocked) return;
+    const severe = speed >= MAJOR_IMPACT_KMH;
+    if (!severe && !first.damage.isTotaled && !second?.damage.isTotaled) return;
+    const involved = (ph: VehiclePhysics) => (first === ph || second === ph) && (severe || ph.damage.isTotaled);
+    const playerCrash = !this.playerDone && !player.isManagedPitSequence && !player.isInPitStop && involved(player);
+    let affected = playerCrash;
+    for (const ai of this.aiCars) {
+      if (ai.retired || ai.isFinished || !involved(ai.physics)) continue;
+      ai.disqualify();
+      affected = true;
+    }
+    if (!affected) return;
+    this.leaderboardTimer = 1;
+    this.safety.report(x, z, Math.max(MAJOR_IMPACT_KMH, speed), playerCrash);
+  }
+
   public cleanSite?: (x: number, z: number) => void;
   public penalise?: (reason: string) => void;
   public scene: THREE.Scene;
@@ -315,7 +336,7 @@ export class CareerRaceManager {
         this.activeCircuit,
         pose,
         raceDistance(playerLapCount, playerCurrentSector, pose.s, trackLen, square),
-        this.playerDone || playerIsInPit || playerPhysics.damage.isTotaled,
+        this.playerDone || playerIsInPit || (!!playerPhysics.damage.isTotaled && !this.safety.recoveringPlayer),
         this.aiCars,
         this.cleanSite,
         (speed) => {
@@ -325,6 +346,17 @@ export class CareerRaceManager {
         playerLapCount > this.config.totalLaps ||
           (Number.isFinite(this.flagTime) && playerLapCount > this.results[0].lap)
       );
+      if (this.safety.resolveRepair(!!playerPhysics.damage.isTotaled)) {
+        // Reset only the chassis, never the race, compound history or penalties.
+        // Match a lapped tail without awarding the player a lap on relocation.
+        playerLapCount = this.safety.formation.sendPlayerToBack(playerLapCount);
+        const { x, z } = playerPhysics.position;
+        playerPhysics.reset(x, z, playerPhysics.yaw);
+        playerPhysics.isDrsAvailable = false;
+        this.onPlayerRepaired?.(playerLapCount);
+        this.traces.set('player', new TimingTrace());
+        this.leaderboardTimer = 1;
+      }
       if (infringement) {
         this.penalise?.(infringement);
         playerPenalty += 5;
@@ -409,7 +441,7 @@ export class CareerRaceManager {
           playerLapCount,
           player.crossing,
           Number.isFinite(player.crossing) && player.crossing >= this.flagTime,
-          timeout || !!playerPhysics.damage.isTotaled,
+          timeout || (!!playerPhysics.damage.isTotaled && !this.safety.recoveringPlayer),
           playerPenalty + (this.config.requiresTwoCompounds && this.playerCompoundsUsed.size < 2 ? 30 : 0),
           raceDistance(playerLapCount, playerCurrentSector, pose.s, trackLen, square)
         );
@@ -615,6 +647,7 @@ export class CareerRaceManager {
       const row = outLeaderboard[idx];
       row.raceId = this.raceId;
       row.retired = result.retired;
+      row.disqualified = comp.ai?.disqualified ?? false;
       row.isFinished = !!result.laps;
       row.finishPosition = result.laps ? position : undefined;
       row.penaltySeconds = comp.isPlayer && !result.done ? playerPenalty : result.penalty;
@@ -636,8 +669,9 @@ export class CareerRaceManager {
   /**
    * Synchronizes AI car 3D mesh transforms, wheels, suspension, and visuals once per render frame
    */
-  public updateVisuals(frameDt: number, alpha: number = 1.0, cameraPos?: THREE.Vector3, detail = 1): void {
+  public updateVisuals(frameDt: number, alpha: number = 1.0, cameraPos?: THREE.Vector3, detail = 1, hiddenTrain = false): void {
     for (let i = 0; i < this.aiCars.length; i++) {
+      if (hiddenTrain && this.safety.formation.has(this.aiCars[i])) continue;
       this.aiCars[i].syncVisuals(frameDt, alpha, cameraPos, detail);
     }
   }

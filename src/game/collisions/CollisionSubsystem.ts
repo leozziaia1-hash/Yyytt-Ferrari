@@ -37,7 +37,7 @@ export interface PhysicalCarSlot {
  * wall scraping audio synthesis and spark burst telemetry with 100% Zero-GC allocations.
  */
 export class CollisionSubsystem {
-  public onRaceIncident?: (x: number, z: number, impactKmh: number) => void;
+  public onRaceIncident?: (x: number, z: number, impactKmh: number, first: VehiclePhysics, second?: VehiclePhysics) => void;
   private obstacleGrid = new Map<number, StaticObstacle[]>();
   private _queryObstacles: StaticObstacle[] = [];
   private _queryCounter: number = 0;
@@ -275,7 +275,7 @@ export class CollisionSubsystem {
             material,
             true
           );
-          this.onRaceIncident?.(contact.x, contact.z, impactKmh);
+          this.onRaceIncident?.(contact.x, contact.z, impactKmh, physics);
 
           // Tangential sliding velocity along barrier
           const dot = carVel.x * bestNormalX + carVel.z * bestNormalZ;
@@ -390,7 +390,7 @@ export class CollisionSubsystem {
             material,
             true
           );
-          this.onRaceIncident?.(contact.x, contact.z, impactKmh);
+          this.onRaceIncident?.(contact.x, contact.z, impactKmh, physics);
 
           const effectiveImpactKmh = impactKmh > 0 ? impactKmh : Math.abs(physics.speed) * 3.6;
           if (shouldEmitObstacleImpact(effectiveImpactKmh, bestPen)) {
@@ -611,11 +611,11 @@ export class CollisionSubsystem {
 
     for (let i = 0; i < carCount; i++) {
       const carA = cars[i];
-      if (carA.isInPit) continue;
+      if (carA.isInPit || carA.aiRef?.retired) continue;
 
       for (let j = i + 1; j < carCount; j++) {
         const carB = cars[j];
-        if (carB.isInPit) continue;
+        if (carB.isInPit || carB.aiRef?.retired) continue;
 
         const dx = carA.physics.position.x - carB.physics.position.x;
         const dz = carA.physics.position.z - carB.physics.position.z;
@@ -742,7 +742,6 @@ export class CollisionSubsystem {
 
             const closingSpeed = this._pairImpulse.closingSpeed;
             const impactKmh = closingSpeed * 3.6;
-            this.onRaceIncident?.((pA.x + pB.x) * .5, (pA.z + pB.z) * .5, impactKmh);
             if (impactKmh > 10.0) {
               const zoneIdA: ImpactZoneId = zoneA.id;
               const zoneIdB: ImpactZoneId = zoneB.id;
@@ -779,6 +778,9 @@ export class CollisionSubsystem {
                 }
               }
             }
+            // Report after damage so a terminal impact is known before the next timing tick.
+            this.onRaceIncident?.((pA.x + pB.x) * .5, (pA.z + pB.z) * .5, impactKmh, carA.physics, carB.physics);
+            if (carA.aiRef?.retired) break;
           }
         }
       }
@@ -866,7 +868,7 @@ export class CollisionSubsystem {
               true
             );
 
-            this.onRaceIncident?.(closestX, closestZ, impactKmh);
+            this.onRaceIncident?.(closestX, closestZ, impactKmh, ai.physics);
             const isNearCam = !cameraPos || Math.hypot(carX - cameraPos.x, carZ - cameraPos.z) < 95;
             if (isNearCam && impactKmh > 14 && now - this.lastCollisionSparkTime > 95) {
               this.lastCollisionSparkTime = now;

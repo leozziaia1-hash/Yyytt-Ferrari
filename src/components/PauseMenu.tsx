@@ -545,23 +545,23 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
 
           {/* Section: Quick Tools Grid */}
           <div className="grid grid-cols-2 gap-2.5">
-            <button
+            <button disabled={!!telemetry.safety?.handover}
               onClick={() => {
                 onRepair();
                 onResume();
               }}
-              className="p-3 rounded-xl bg-neutral-800/80 hover:bg-neutral-700 border border-white/5 text-neutral-200 flex items-center gap-2.5 text-xs font-bold transition-all active:scale-95"
+              className="disabled:opacity-40 p-3 rounded-xl bg-neutral-800/80 hover:bg-neutral-700 border border-white/5 text-neutral-200 flex items-center gap-2.5 text-xs font-bold transition-all active:scale-95"
             >
               <Wrench className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Reparar Coche (100%)</span>
             </button>
 
-            <button
+            <button disabled={!!telemetry.safety?.handover}
               onClick={() => {
                 onReset();
                 onResume();
               }}
-              className="p-3 rounded-xl bg-neutral-800/80 hover:bg-neutral-700 border border-white/5 text-neutral-200 flex items-center gap-2.5 text-xs font-bold transition-all active:scale-95"
+              className="disabled:opacity-40 p-3 rounded-xl bg-neutral-800/80 hover:bg-neutral-700 border border-white/5 text-neutral-200 flex items-center gap-2.5 text-xs font-bold transition-all active:scale-95"
             >
               <RotateCcw className="w-4 h-4 text-amber-400 shrink-0" />
               <span>Reiniciar en Pista</span>

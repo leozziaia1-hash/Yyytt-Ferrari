@@ -22,6 +22,42 @@ export class RaceOperations {
     return this.intro > FORMATION_SECONDS - CLEANUP_SHOT_SECONDS;
   }
   private hidden: T.Group[] = [];
+  private failedSite?: SafetyCar['incident'];
+
+  renderRace(
+    renderer: T.WebGLRenderer,
+    scene: T.Scene,
+    race: CareerRaceManager,
+    dt: number,
+    main: T.PerspectiveCamera,
+    player: T.Group,
+    inPit: boolean
+  ) {
+    const sc = race.safety;
+    const site = sc.incident;
+    if (site && site === this.failedSite) {
+      renderer.render(scene, main);
+      return;
+    }
+    this.failedSite = undefined;
+    if (!site) {
+      renderer.render(scene, this.update(race, dt, main, player.position, inPit));
+      return;
+    }
+    // A broken prop or camera must not abort the animation frame before
+    // telemetry, input and race control can hand the car back to the driver.
+    try {
+      const view = this.update(race, dt, main, player.position, inPit);
+      if (this.trackside) this.renderCleanup(renderer, scene, view, race, player);
+      else renderer.render(scene, view);
+    } catch (error) {
+      console.error('Error en la escena de comisarios. Se recupera la cámara de carrera.', error);
+      this.reset();
+      sc.recoveryPending = false;
+      this.failedSite = site;
+      renderer.render(scene, main);
+    }
+  }
   // The compressed procession runs off camera. Keep the actual wrecks,
   // debris and emergency crew in the trackside broadcast.
   renderCleanup(
@@ -51,6 +87,7 @@ export class RaceOperations {
   private side = 1;
   private post = new T.Vector3();
   private postYaw = 0;
+  private stoppedForTraffic = false;
   private lastElapsed = 0;
   private tray = new T.Vector3();
   private angle = new T.Quaternion();
@@ -120,6 +157,31 @@ export class RaceOperations {
     }
     scene.add(this.sceneRoot);
   }
+  // Compile and upload the vehicle, crew skins and tools behind the loading
+  // screen, with the same lighting and output colour space as a race frame.
+  warmup(renderer: T.WebGLRenderer, scene: T.Scene) {
+    const cam = new T.PerspectiveCamera(60, 1, 0.05, 14);
+    cam.position.set(0, 1.5, -6);
+    cam.lookAt(0, 0.9, 0);
+    const clip = renderer.getScissor(new T.Vector4());
+    const test = renderer.getScissorTest();
+    const hidden = scene.children.filter((o) => o.visible && o !== this.sceneRoot && !(o instanceof T.Light));
+    const roots = [this.vehicle, ...this.workers.map((worker) => worker.root)].filter((o) => !o.visible);
+    try {
+      for (const o of hidden) o.visible = false;
+      for (const o of roots) o.visible = true;
+      this.recovery.groundShadows();
+      renderer.setScissorTest(true);
+      renderer.setScissor(0, 0, 4, 4);
+      renderer.render(scene, cam);
+    } finally {
+      for (const o of roots) o.visible = false;
+      for (const o of hidden) o.visible = true;
+      this.recovery.groundShadows();
+      renderer.setScissor(clip);
+      renderer.setScissorTest(test);
+    }
+  }
   private releasePrimary() {
     if (this.primary) this.debris?.unload(this.primary);
     this.currentSite = this.leadPiece = this.primary = undefined;
@@ -175,7 +237,7 @@ export class RaceOperations {
   update(race: CareerRaceManager, dt: number, main: T.PerspectiveCamera, player: T.Vector3, inPit: boolean) {
     const sc = race.safety;
     const circuit = race.activeCircuit;
-    if (sc !== this.previous) {
+    if (sc !== this.previous || sc.elapsed < this.lastElapsed) {
       if (this.previous) this.reset();
       this.previous = sc;
     }
@@ -183,6 +245,10 @@ export class RaceOperations {
     else if (sc.handover > 0 && !this.broadcast && !inPit && sc.formation.has(null)) this.broadcast = true;
     this.intro = this.broadcast ? sc.handover : 0;
 
+    if (!sc.active && (this.currentSite || this.recovery.busy)) {
+      this.releasePrimary();
+      this.recovery.reset();
+    }
     if (!sc.active && !sc.separated) {
       this.vehicle.visible = false;
       for (const w of this.workers) w.root.visible = false;
@@ -236,6 +302,8 @@ export class RaceOperations {
     if (site !== this.currentSite) {
       this.releasePrimary();
       this.currentSite = site;
+      this.stoppedForTraffic = false;
+      if (site) this.hazard.set(site.x, barcelona ? projectTrack(site.x, site.z).y : 0, site.z);
       this.leadPiece = site && this.debris?.focus(site.x, site.z);
       if (site) {
         // The flag post stays on the verge even when the part skids away.
@@ -252,10 +320,15 @@ export class RaceOperations {
       const t = site.age;
       const smooth = T.MathUtils.smootherstep;
       // Track the actual ballistic path, then dispatch to the landing point.
+      if (this.primary && !this.debris?.hasLoad(this.primary)) {
+        this.primary = this.leadPiece = undefined;
+      }
+      if (this.leadPiece && this.leadPiece.parent !== this.debris?.group) this.leadPiece = undefined;
       if (t < 1.6) this.leadPiece ??= this.debris?.focus(site.x, site.z);
-      if (t >= 1.6 && !this.primary && t < 3.25) this.primary = this.debris?.reserve(site.x, site.z);
+      if (!this.stoppedForTraffic && t >= 1.6 && !this.primary && t < 3.25)
+        this.primary = this.debris?.reserve(site.x, site.z);
       const part = this.primary?.parts[0]?.root ?? this.leadPiece;
-      if (t < 3.52 || !part || !this.primary) {
+      if (t < 3.52) {
         this.hazard.set(part?.position.x ?? site.x, 0, part?.position.z ?? site.z);
         this.hazard.y = barcelona ? projectTrack(this.hazard.x, this.hazard.z).y : 0;
         if (this.primary) this.primary.centre.copy(this.hazard);
@@ -263,11 +336,17 @@ export class RaceOperations {
       const { x: wx, z: wz } = this.hazard;
       const p = this.pose.locate(circuit.waypoints, wx, wz, 0, 0);
       const lane = road(circuit, p.s);
-      if (t >= 1.6 && t < 1.7 && Math.abs(p.d) > 0.5) this.side = p.d < 0 ? -1 : 1;
       const side = this.side;
 
       const start = side * Math.min(5.5, Math.max(0, lane.halfWidth - 0.4 - Math.abs(p.d)));
-      const busy = traffic(wx, wz);
+      // Once recalled, the team stays off the live track. Do not flicker
+      // between the road and verge as each car passes the same point.
+      if (!this.stoppedForTraffic && t < 3.64 && traffic(wx, wz)) {
+        this.stoppedForTraffic = true;
+        if (this.primary) this.debris?.unload(this.primary);
+        this.primary = undefined;
+      }
+      const busy = this.stoppedForTraffic;
       const sweep = Math.sin((t - 2.95) * 7.5);
       const crouch = smooth(t, 2.76, 3.56) * (1 - smooth(t, 4.32, 5.42));
       const large = !!this.primary?.large;
@@ -326,10 +405,6 @@ export class RaceOperations {
       pos.needsUpdate = true;
     } else {
       for (const w of this.workers) w.root.visible = false;
-      if (sc.active && sc.leaving === 0 && sc.sites.length) {
-        this.workers[0].root.visible = true;
-        this.tool.rotation.z = 0.92 * Math.sin(this.clock * 4);
-      }
     }
     this.recovery.update(circuit, sc.sites, elapsed, this.clock, traffic);
     sc.recoveryPending = this.recovery.busy;
@@ -349,12 +424,21 @@ export class RaceOperations {
       this.target.copy(this.hazard);
       if (time < 1.6) {
         const part = this.leadPiece;
-        if (part) this.target.y = Math.max(this.hazard.y + 0.18, part.position.y);
+        if (part) this.target.y = T.MathUtils.clamp(part.position.y, this.hazard.y + 0.18, this.hazard.y + 3);
+        // Keep the establishing shot anchored at the crash while parts are
+        // still airborne. The cut to the lifting crew follows the landing.
+        const radius = Math.hypot(this.target.x - site.x, this.target.z - site.z);
+        if (radius > 5) {
+          this.target.x = site.x + ((this.target.x - site.x) * 5) / radius;
+          this.target.z = site.z + ((this.target.z - site.z) * 5) / radius;
+          this.target.y = (barcelona ? projectTrack(this.target.x, this.target.z).y : 0) + 0.5;
+        }
         this.target.y += 0.43;
         this.eye.set(this.side * 7.2 * wide, 3.35, -(6.7 - 2 * time) * wide);
         this.shot.fov = 52 - 5 * smooth(time, 0, 1.6);
       } else {
-        if (this.primary) this.target.lerp(this.tray, 0.75 * lift + 0.21 * exit);
+        if (this.primary && this.workers[2].root.visible)
+          this.target.lerp(this.tray, 0.75 * lift + 0.21 * exit);
         else this.target.lerp(this.workers[1].root.position, 0.24 + 0.64 * exit);
         this.target.y += 0.86 - 0.43 * close + 0.23 * exit;
         const orbit = 0.48 - 0.81 * smooth(time, 1.6, 6.85);

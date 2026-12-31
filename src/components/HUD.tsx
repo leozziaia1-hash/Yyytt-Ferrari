@@ -300,16 +300,39 @@ export const HUD = React.memo<HUDProps>(({
   };
 
   if (telemetryData.safety?.trackside) {
-    const remaining = telemetryData.safety.handover ?? 0;
+    const { handover: remaining = 0, repairSeconds, repaired } = telemetryData.safety;
     return (
-      <div className="absolute top-3 inset-x-3 flex items-start justify-between pointer-events-none">
-        <div className="rounded-md overflow-hidden bg-neutral-950/85 text-white text-[11px] font-bold">
-          <div className="bg-amber-300 text-black px-3 py-1 tracking-wider">SAFETY CAR · {remaining > 2.2 ? 'LIMPIEZA EN PISTA' : 'REAGRUPAMIENTO'}</div>
-          <div className="px-3 py-1 tabular-nums">Retomas el control en {Math.ceil(remaining)} s</div>
+      <div className="absolute inset-0 z-40 pointer-events-none text-white">
+        <div className="absolute top-3 inset-x-3 flex items-start justify-between">
+          <div className="rounded-md overflow-hidden bg-neutral-950/85 text-[11px] font-bold">
+            <div className="bg-amber-300 text-black px-3 py-1 tracking-wider">SAFETY CAR · {remaining > 2.2 ? 'LIMPIEZA EN PISTA' : 'REAGRUPAMIENTO'}</div>
+            <div className="px-3 py-1 tabular-nums">Retomas el control en {Math.ceil(remaining)} s</div>
+          </div>
+          <button type="button" className="pointer-events-auto p-2 rounded-lg bg-black/70" aria-label="Pausa" onClick={onOpenPause}>
+            <Pause className="w-5 h-5" />
+          </button>
         </div>
-        <button type="button" className="pointer-events-auto p-2 rounded-lg bg-black/70 text-white" aria-label="Pausa" onClick={onOpenPause}>
-          <Pause className="w-5 h-5" />
-        </button>
+        {repairSeconds !== undefined ? (
+          <section aria-label="Asistencia tras el accidente" className="absolute bottom-3 inset-x-3 mx-auto max-w-md rounded-xl bg-neutral-950/95 border border-white/15 p-3 text-center text-xs font-bold">
+            <p className="mb-2 tabular-nums">{telemetryData.isTotaled ? 'Daño crítico' : 'Accidente'} · Reparación automática en {Math.ceil(repairSeconds)} s</p>
+            <div className="flex items-stretch justify-center gap-2">
+              <button type="button" onClick={() => engine?.chooseCrashRecovery(true)}
+                className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-amber-300 text-black px-2">
+                Reparar y volver en última posición <span className="block text-[10px] opacity-70">A / Intro</span>
+              </button>
+              {!telemetryData.isTotaled ? (
+                <button type="button" onClick={() => engine?.chooseCrashRecovery(false)}
+                  className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-white/15 px-2">
+                  Seguir con daños <span className="block text-[10px] opacity-70">B / N</span>
+                </button>
+              ) : onReturnToModes && (
+                <button type="button" className="pointer-events-auto rounded-lg bg-white/15 px-3" onClick={onReturnToModes}>Salir a modos</button>
+              )}
+            </div>
+          </section>
+        ) : repaired && (
+          <div role="status" className="absolute bottom-4 inset-x-3 mx-auto w-fit rounded-lg bg-black/85 px-4 py-2 text-xs font-bold">Coche reparado · Al final de la fila</div>
+        )}
       </div>
     );
   }
@@ -795,7 +818,7 @@ export const HUD = React.memo<HUDProps>(({
 
                     {/* Pit count / Box indicator */}
                     <span className="text-[7px] text-neutral-400 font-bold shrink-0">
-                      {entry.retired ? 'DNF' : entry.isFinished ? 'FIN' : entry.isInPit ? 'BOX' : `×${entry.pitStopsCount}`}
+                      {entry.disqualified ? 'DSQ' : entry.retired ? 'DNF' : entry.isFinished ? 'FIN' : entry.isInPit ? 'BOX' : `×${entry.pitStopsCount}`}
                     </span>
 
                     {/* Mandatory 2-Compound Rule Status Badge */}

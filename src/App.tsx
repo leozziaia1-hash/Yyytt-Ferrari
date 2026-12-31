@@ -427,6 +427,14 @@ export default function App() {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (!engineRef.current) return;
 
+      if (engineRef.current.careerRaceManager.safety.handover > 0) {
+        if (e.code === 'Enter' || e.code === 'KeyN') {
+          e.preventDefault();
+          if (!e.repeat) engineRef.current.chooseCrashRecovery(e.code === 'Enter');
+        }
+        return;
+      }
+
       if (e.code === 'KeyB') {
         e.preventDefault();
         engineRef.current.toggleBoxCall();

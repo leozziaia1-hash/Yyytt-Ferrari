@@ -72,7 +72,7 @@ export function sectorAt(circuit: ICircuitDefinition, s: number) {
 }
 
 type Driver = AICarController | null;
-type Slot = { driver: Driver; score: number; start: number; lateral: number };
+type Slot = { driver: Driver; score: number; start: number; lateral: number; snap?: boolean };
 
 // Capture the order once, before the cars converge. Compress gaps along
 // the course, never across its infield. Whole laps down stay laps down.
@@ -137,6 +137,24 @@ export class Formation {
     return head + line - advance + 17;
   }
 
+  // Only move the player. Reordering every slot could move another car
+  // backwards through the timing line during the hidden part of the shot.
+  sendPlayerToBack(playerLap: number) {
+    const player = this.slots.get(null);
+    if (!player) return playerLap;
+    let tail: Slot | undefined;
+    for (const slot of this.slots.values()) {
+      if (slot.driver && !slot.driver.retired && !slot.driver.isFinished) tail = slot;
+    }
+    player.lateral = 0;
+    player.snap = true;
+    if (!tail?.driver) return playerLap;
+    const spacing = 9 + 0.3 * this.pace;
+    player.start = tail.start - spacing;
+    player.score = Math.min(player.score, tail.score - spacing);
+    return Math.min(playerLap, tail.driver.currentLap);
+  }
+
   score(driver: Driver, fallback: number) {
     return this.slots.get(driver)?.score ?? fallback;
   }
@@ -152,7 +170,7 @@ export class Formation {
     const slot = this.slots.get(driver);
     if (!slot || elapsed > FORMATION_SECONDS + 1e-8) return false;
     if (
-      car.damage.isTotaled ||
+      (driver && car.damage.isTotaled) ||
       car.isManagedPitSequence ||
       car.isInPitStop ||
       (driver &&
@@ -182,7 +200,8 @@ export class Formation {
     pos.y = point.y + 0.35;
     pos.z = point.z + point.dx * d;
     const forward = Math.atan2(point.dx, point.dz);
-    if (t <= IMPACT_HOLD + 2.1 * dt) {
+    if (slot.snap || t <= IMPACT_HOLD + 2.1 * dt) {
+      slot.snap = false;
       Object.assign(car.prevPosition, pos);
       car.prevYaw = car.yaw = forward;
     }

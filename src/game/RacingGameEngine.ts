@@ -33,6 +33,7 @@ import { CarInputs, type ForwardPerformance, VehiclePhysics } from './physics/Ve
 import { RivalTelemetryData } from './multiplayer/MultiplayerClient';
 import { RivalCarInterpolator } from './multiplayer/RivalCarInterpolator';
 import { TireCompoundType } from './physics/TireCompound';
+import { sectorAt, CLEANUP_SHOT_SECONDS } from './race/Formation';
 import { RaceOperations } from './race/RaceOperations';
 import type {Neutralisation} from './race/SafetyCar';
 import { CareerRaceManager } from './career/CareerRaceManager';
@@ -438,9 +439,16 @@ export class RacingGameEngine {
     this.wallScuffs = new WallScuffSystem(48);
     const race=this.careerRaceManager;
     race.cleanSite=(x,z)=>this.debrisSystem.sweep(x,z);
-    this.collisionSubsystem.onRaceIncident = (x, z, impact) => {
-      if (race.isRaceStarted && !race.isRaceFinished && !this.isFreePractice && !this.isMultiplayer && !this.isControlsLocked)
-        race.safety.report(x, z, impact);
+    this.collisionSubsystem.onRaceIncident = (x, z, impact, first, second) => {
+      if (!this.isFreePractice && !this.isMultiplayer && !this.isControlsLocked)
+        race.reportImpact(this.physics, x, z, impact, first, second);
+    };
+    race.onPlayerRepaired = (lap) => {
+      this.raceLoopManager.lapCount = lap;
+      this.pitStop.isBoxNotified = false;
+      this.carModel.repairWingVisuals();
+      this.inputs.drs = false;
+      this.cameraSystem.cameraTrauma = 0;
     };
     race.penalise=reason=>{
       this.totalPenaltySeconds+=5;
@@ -706,7 +714,9 @@ export class RacingGameEngine {
       // 3. Sync 3D Car Model transforms with sub-frame visual interpolation
       this.syncCarModel(dt, alpha);
       if (!this.isFreePractice && !this.isMultiplayer) {
-        this.careerRaceManager.updateVisuals(dt, alpha, this.camera.position, this.qualityManager.gridDetail);
+        const sc = this.careerRaceManager.safety;
+        const hiddenTrain = !!this.operations?.trackside && sc.elapsed < CLEANUP_SHOT_SECONDS && sc.elapsed > 0.1;
+        this.careerRaceManager.updateVisuals(dt, alpha, this.camera.position, this.qualityManager.gridDetail, hiddenTrain);
         this.pitStop.rivalCrewGroup.visible = !this.operations?.service(this.careerRaceManager,dt,this.camera.position);
         this.audio.updateGrid(this.careerRaceManager.aiCars, this.physics, dt, this.careerRaceManager.rivalLevel);
       }
@@ -807,11 +817,11 @@ export class RacingGameEngine {
     }
 
     // The broadcast camera and formation share the fixed race clock.
-    const view=this.operations?.update(this.careerRaceManager,this.isPaused?0:rawDt,this.camera,this.carModel.group.position,this.physics.isManagedPitSequence);
-    if (this.operations?.trackside && view) {
-      this.operations.renderCleanup(this.renderer, this.scene, view, this.careerRaceManager, this.carModel.group);
+    if (this.operations) {
+      this.operations.renderRace(this.renderer, this.scene, this.careerRaceManager, dt,
+        this.camera, this.carModel.group, this.physics.isManagedPitSequence);
     } else {
-      this.renderer.render(this.scene, view ?? this.camera);
+      this.renderer.render(this.scene, this.camera);
     }
 
     // 12. Dispatch Telemetry (Throttled to 20Hz / 50ms without allocations)
@@ -958,7 +968,7 @@ export class RacingGameEngine {
     }
 
     // Check exact visual pit entry line crossing BEFORE PitStopManager.update so entry starts on the exact frame
-    if (!guided) this.checkPitStopArea();
+    if (!guided && !sc.recoveringPlayer) this.checkPitStopArea();
 
     // Pit stop update & Crew animations
     const servicing = this.pitStop.phase === 'servicing';
@@ -1010,7 +1020,7 @@ export class RacingGameEngine {
 
     // The compressed procession follows the course independently of the
     // wrecks. Do not feed scripted displacement into the contact solver.
-    if (sc.handover > 0 || guided) return;
+    if (sc.handover > 0 || guided || (!this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.isRaceFinished)) return;
 
     // Physical collisions
     this.collisionSubsystem.checkCarToCarCollisions(
@@ -1472,8 +1482,11 @@ export class RacingGameEngine {
     t.careerConfig = this.isFreePractice ? undefined : this.careerRaceManager.config;
     t.safety = this.careerRaceManager.safety.snapshot();
     if (t.safety) {
-      t.safety.handover = this.operations?.intro ?? 0;
-      t.safety.trackside = this.operations?.trackside;
+      const sc = this.careerRaceManager.safety;
+      // The recovery prompt is tied to race time, including if the director
+      // has fallen back to the player's own camera.
+      t.safety.handover = sc.formation.has(null) ? sc.handover : 0;
+      t.safety.trackside = !!this.operations?.trackside || sc.repairPending;
     }
     t.penaltySeconds = this.totalPenaltySeconds;
     t.penaltyAlert = this.penaltyAlert ? { ...this.penaltyAlert } : null;
@@ -1560,12 +1573,19 @@ export class RacingGameEngine {
     return this.cameraSystem.nextCameraMode();
   }
 
+  public chooseCrashRecovery(repair: boolean) {
+    if (this.isPaused || (!repair && this.physics.damage.isTotaled)) return;
+    this.careerRaceManager.safety.chooseRepair(repair);
+  }
+
   public repairCar(): void {
+    if (this.careerRaceManager.safety.handover) return;
     this.physics.repairFull();
     this.audio.triggerPitChime();
   }
 
   public resetCarToTrack(): void {
+    if (this.careerRaceManager.safety.handover) return;
     const pose = this.activeCircuit.gridSlots.player;
     this.physics.reset(pose.x, pose.z, pose.yaw);
     this.carModel.repairWingVisuals();
@@ -1953,6 +1973,7 @@ export class RacingGameEngine {
         this.dirLight.updateMatrixWorld();
       }
       this.renderer.compile(this.scene, this.camera);
+      this.operations?.warmup(this.renderer, this.scene);
       this.renderer.render(this.scene, this.camera);
     } catch (e) {
       console.warn('Pre-warm completed with warning:', e);
@@ -1995,6 +2016,7 @@ export class RacingGameEngine {
 
     this.careerRaceManager.setCircuit(this.activeCircuit);
     this.careerRaceManager.startRace(this.physics);
+    sectorAt(this.activeCircuit, 0);
     this.operations=new RaceOperations(this.scene, Math.min(3,gridSize-1), this.debrisSystem);
     this.raceLoopManager.resetRaceState(1);
     this.totalRaceLaps = laps;

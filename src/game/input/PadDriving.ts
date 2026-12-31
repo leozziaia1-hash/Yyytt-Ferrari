@@ -32,6 +32,13 @@ export class PadDriving {
       this.car = game;
     }
     const { pressed, held } = pad;
+    if (game.careerRaceManager.safety.handover > 0) {
+      this.release();
+      if (pressed & Key.A) game.chooseCrashRecovery(true);
+      else if (pressed & Key.B) game.chooseCrashRecovery(false);
+      pad.leaveMenu();
+      return;
+    }
     if (pressed & Key.L3) show(game.toggleAudio() ? 'Sonido desactivado' : 'Sonido activado');
     if (game.isFreeCamera) {
       if (pad.x || pad.y || pad.throttle || pad.brake || this.free) {
@@ -46,7 +53,7 @@ export class PadDriving {
     if (pressed & Key.Minus) hud('tyres')?.click();
     if (pressed & Key.X) game.nextCameraMode();
     if (pressed & Key.R) game.nextCameraDistance();
-    if (game.pitStop.phase !== 'none' || game.getTelemetry().safety?.handover) {
+    if (game.pitStop.phase !== 'none') {
       this.release();
       return;
     }
