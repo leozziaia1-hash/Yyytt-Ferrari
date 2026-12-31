@@ -31,6 +31,11 @@ import {
   evaluateAeroDynamics,
 } from './AeroDynamicsMath';
 
+export interface ForwardPerformance {
+  readonly driveScale: number;
+  readonly topSpeedReductionKmh: number;
+}
+
 export interface CarInputs {
   throttle: number;   // 0.0 to 1.0
   brake: number;      // 0.0 to 1.0
@@ -335,7 +340,7 @@ export class VehiclePhysics {
   /**
    * Main High-Grip Physics Simulation Tick
    */
-  public update(dt: number, inputs: CarInputs): void {
+  public update(dt: number, inputs: CarInputs, tuning?: ForwardPerformance): void {
     const clampedDt = Math.min(dt, 0.05);
 
     // Save previous snapshot for silky-smooth sub-frame temporal render interpolation
@@ -394,9 +399,10 @@ export class VehiclePhysics {
 
     // Dynamic Maximum Speed Ceiling:
     // When severely/critically damaged (structuralIntegrity <= 0.20), speed is strictly capped at 130.0 km/h!
-    // When pristine (100% health), speed is 325 km/h (or 375 km/h with DRS open).
+    // Reduce the healthy ceiling equally with and without DRS, before damage and slipstream.
     const MIN_CRITICAL_SPEED_KMH = 130.0;
-    const MAX_PRISTINE_SPEED_KMH = (this.isDrsOpen ? 375.0 : 325.0) + 6 * this.wake;
+    const MAX_PRISTINE_SPEED_KMH = (this.isDrsOpen ? 375.0 : 325.0)
+      - (tuning?.topSpeedReductionKmh ?? 0) + 6 * this.wake;
 
     // Smooth cubic Hermite progress between critical threshold (structuralIntegrity <= 0.20) and pristine (1.0)
     const healthProgress = Math.min(1.0, Math.max(0.0, (structuralIntegrity - 0.20) / 0.80));
@@ -826,6 +832,10 @@ export class VehiclePhysics {
       // Exponentially progressive aerodynamic & mechanical dissipation to bring car smoothly back under its ceiling
       damageOverspeedBrake = -Math.sign(this.speed) * Math.min(22000, excessKmh * 880);
     }
+
+    // Scale forward thrust after traction calculations. Leave pedal travel,
+    // wheelspin, shift thresholds, reverse and braking forces untouched.
+    if (tuning && drivingForce > 0) drivingForce *= tuning.driveScale;
 
     const preStepSpeed = this.speed;
     const netLongForce = drivingForce + brakeForce + handbrakeDrag + limpOverspeedBrake + damageOverspeedBrake - airResistance - rollingResistance;

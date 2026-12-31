@@ -29,7 +29,7 @@ import { HeatHazeEffect } from './effects/HeatHazeEffect';
 import { SpeedPostEffect } from './effects/SpeedPostEffect';
 import { CinematicPostEffect } from './effects/CinematicPostEffect';
 import { PitStopManager } from './pit/PitStopManager';
-import { CarInputs, VehiclePhysics } from './physics/VehiclePhysics';
+import { CarInputs, type ForwardPerformance, VehiclePhysics } from './physics/VehiclePhysics';
 import { RivalTelemetryData } from './multiplayer/MultiplayerClient';
 import { RivalCarInterpolator } from './multiplayer/RivalCarInterpolator';
 import { TireCompoundType } from './physics/TireCompound';
@@ -51,6 +51,16 @@ import { playF1BoxRadioConfirmation, playPenaltyVoiceAudio, preloadPenaltyVoiceA
 import { GraphicsQualityManager, GraphicsQualityPreset, GRAPHICS_PROFILES } from './graphics/GraphicsQualityManager';
 import { PilotWalkManager, PilotCameraPreset } from './pilot/PilotWalkManager';
 export type { CameraViewMode, CameraDistanceMode, GraphicsQualityPreset, EngineAudioLayersState, PilotCameraPreset };
+
+// Only the local driver in Grand Prix and Season receives this adjustment.
+// Keep the same performance throughout the race, independent of track position.
+const playerRacePerformance = {
+  easy:    { driveScale: 0.98, topSpeedReductionKmh: 2 },
+  amateur: { driveScale: 0.96, topSpeedReductionKmh: 4 },
+  medium:  { driveScale: 0.94, topSpeedReductionKmh: 6 },
+  expert:  { driveScale: 0.92, topSpeedReductionKmh: 8 },
+  hard:    { driveScale: 0.90, topSpeedReductionKmh: 10 },
+} satisfies Record<RaceDifficulty, ForwardPerformance>;
 
 export interface GameTelemetry {
   circuitId?: CircuitId;
@@ -887,7 +897,10 @@ export class RacingGameEngine {
     const guided = sc.handover > 0 && !this.isControlsLocked && !isPitAutomated &&
       sc.formation.drive(this.activeCircuit, null, this.physics, sc.elapsed + fixedDt, fixedDt);
     if (!isPitAutomated && !guided) {
-      this.physics.update(fixedDt, activeInputs);
+      const playerTuning = !this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.isRaceStarted
+        ? playerRacePerformance[this.careerRaceManager.config.difficulty]
+        : undefined;
+      this.physics.update(fixedDt, activeInputs, playerTuning);
     } else if (isPitAutomated) {
       this.physics.runoff?.sample(this.physics, fixedDt, 0);
       this.physics.lateralSpeed = 0;
