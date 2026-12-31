@@ -9,6 +9,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { RacingGameEngine, GameTelemetry, CameraDistanceMode, CameraViewMode, GraphicsQualityPreset, EngineAudioLayersState } from './game/RacingGameEngine';
 import { FERRARI_NAME, loadFerrari } from './game/models/Ferrari';
 import { HUD } from './components/HUD';
+import { GamepadControls } from './components/GamepadControls';
 import { PauseMenu } from './components/PauseMenu';
 import { TouchControls } from './components/TouchControls';
 import { StartScreen } from './components/StartScreen';
@@ -420,7 +421,7 @@ export default function App() {
 
   // Desktop Keyboard Controller & Shortcuts (WASD / Arrows / Space / B / F)
   useEffect(() => {
-    if (!hasStarted || isCinematicActive || isPilotPresentationActive || isCareerVideoActive) return;
+    if (!hasStarted || isPaused || isLoadingRace || isCinematicActive || isPilotPresentationActive || isCareerVideoActive) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -469,7 +470,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [hasStarted, isCinematicActive, isPilotPresentationActive, isCareerVideoActive]);
+  }, [hasStarted, isPaused, isLoadingRace, isCinematicActive, isPilotPresentationActive, isCareerVideoActive]);
 
   const handleToggleFullscreen = useCallback(() => {
     const triggerEngineResize = () => {
@@ -1102,6 +1103,10 @@ export default function App() {
   };
 
   return (
+    <GamepadControls engine={engineRef} pause={handleSetPaused}
+      mode={isLoadingRace ? 'loading' : !hasStarted ? 'menu' :
+        isCinematicActive || isPilotPresentationActive || isCareerVideoActive ? 'intro' :
+        isPaused ? 'paused' : 'drive'}>
     <div className="relative w-full h-full min-w-full min-h-full overflow-hidden bg-neutral-950 font-sans select-none touch-none">
       {loadError && (
         <div role="alert" className="absolute inset-x-4 top-4 z-[9999] mx-auto flex max-w-lg items-center gap-3 rounded-xl bg-neutral-900 p-4 text-sm text-white shadow-xl">
@@ -1280,5 +1285,6 @@ export default function App() {
       )}
 
     </div>
+    </GamepadControls>
   );
 }

@@ -4,6 +4,7 @@
  * vehicle repair & reset, audio preferences, and display controls.
  */
 
+import { GamepadButton } from './GamepadControls';
 import React from 'react';
 import { Play, Camera, Upload, Wrench, RotateCcw, Volume2, VolumeX, Maximize, X, Disc, AlertTriangle, LogOut, Cpu, Zap, Sparkles, Radio, Activity, Headphones } from 'lucide-react';
 import { CameraDistanceMode, CameraViewMode, GameTelemetry, EngineAudioLayersState } from '../game/RacingGameEngine';
@@ -86,7 +87,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
   const soloLayer = telemetry.audioSoloLayer || 'all';
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 animate-fade-in">
+    <div data-pad-scope="" className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 animate-fade-in">
       <div className="bg-neutral-900/95 border border-white/20 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10 bg-neutral-950/90">
@@ -99,7 +100,8 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
               <p className="text-[11px] text-neutral-400">Ajustes de cámara, vehículo y estrategia</p>
             </div>
           </div>
-          <button
+          <GamepadButton />
+          <button data-pad-back=""
             onClick={onResume}
             className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white transition-colors active:scale-95"
             title="Cerrar y reanudar"
@@ -111,7 +113,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
         {/* Scrollable Body */}
         <div className="p-5 space-y-4 overflow-y-auto">
           {/* Resume Big Button */}
-          <button
+          <button data-pad-start=""
             onClick={onResume}
             className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-sm tracking-wider uppercase flex items-center justify-center gap-2.5 shadow-lg shadow-emerald-950/50 active:scale-[0.98] transition-all"
           >

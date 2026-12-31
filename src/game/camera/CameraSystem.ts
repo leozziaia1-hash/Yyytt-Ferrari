@@ -21,6 +21,7 @@ export interface CameraDistPreset {
  */
 export class CameraSystem {
   public camera: THREE.PerspectiveCamera;
+  public rearView = false;
   public cameraMode: CameraViewMode = 'chase';
   public cameraDistance: CameraDistanceMode = 'medium';
 
@@ -370,6 +371,13 @@ export class CameraSystem {
 
       this.camera.position.copy(this.cameraPos);
       this.camera.lookAt(carPos.x + forwardX * 3.5, carPos.y + 0.6, carPos.z + forwardZ * 3.5);
+    }
+
+    // Override only the rendered camera. The forward rig continues tracking
+    // while looking back, so releasing L restores the previous view immediately.
+    if (this.rearView && pitStop.phase === 'none') {
+      this.camera.position.set(carPos.x - forwardX * 3, carPos.y + 1.05 - grade * 3, carPos.z - forwardZ * 3);
+      this.camera.lookAt(carPos.x - forwardX * 40, carPos.y + 0.62 - grade * 40, carPos.z - forwardZ * 40);
     }
 
     // 5. HIGH-SPEED AERODYNAMIC BUFFETING & COCKPIT MICRO-VIBRATION (> 200 KM/H)

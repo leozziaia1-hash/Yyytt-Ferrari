@@ -397,6 +397,7 @@ export const PilotPresentationOverlay: React.FC<PilotPresentationOverlayProps> =
 
   return (
     <>
+      <button data-pad-skip="" hidden onClick={handleFinishCleanly} />
       {/* Seamless Black Transition Curtain: starts black to bridge from intro video, then reveals pilot presentation */}
       <div
         className={`fixed inset-0 z-30 pointer-events-none bg-black transition-opacity duration-700 ease-in-out ${

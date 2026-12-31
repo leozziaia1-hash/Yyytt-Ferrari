@@ -234,7 +234,7 @@ export const TouchControls = React.memo<TouchControlsProps>(({
   if (trackside) return null;
   if (isFreeCamera) {
     return (
-      <div className="absolute inset-x-0 bottom-0 h-[65vh] flex justify-between items-end p-4 pointer-events-none select-none z-30 touch-none">
+      <div data-touch-pedals="" className="absolute inset-x-0 bottom-0 h-[65vh] flex justify-between items-end p-4 pointer-events-none select-none z-30 touch-none">
         {/* Left cluster: Directional Arrows (Forward, Backward, Left, Right) */}
         <div className="relative w-48 h-48 pointer-events-auto bg-neutral-950/70 backdrop-blur-md border border-cyan-500/40 rounded-3xl p-3 flex flex-col items-center justify-between shadow-2xl">
           <span className="text-[10px] font-black text-cyan-400 uppercase tracking-widest">MAPA · DIRECCIÓN</span>
@@ -303,7 +303,7 @@ export const TouchControls = React.memo<TouchControlsProps>(({
   }
 
   return (
-    <div className="absolute inset-x-0 bottom-0 h-[65vh] flex justify-between pointer-events-none select-none z-30 touch-none">
+    <div data-touch-pedals="" className="absolute inset-x-0 bottom-0 h-[65vh] flex justify-between pointer-events-none select-none z-30 touch-none">
       {/* =========================================================================
           LEFT FLANK: ERGONOMIC STEERING CONTROLS (Positioned at bottom-left below leaderboard)
           - Height: 34vh / 160px compact thumb sweep

@@ -94,7 +94,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onEnter }) => {
   };
 
   return (
-    <div
+    <div data-pad-scope=""
       className={`fixed inset-0 z-50 flex flex-col justify-center items-center select-none overflow-hidden transition-all duration-500 bg-[#05070B] ${
         isTransitioning ? 'scale-[1.02]' : 'opacity-100 scale-100'
       }`}
@@ -220,7 +220,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onEnter }) => {
 
         {/* --- F1 TELEMETRY CHAMFERED START BUTTON --- */}
         <div className="mt-10 sm:mt-14 flex flex-col items-center justify-center">
-          <button
+          <button data-pad-start=""
             onClick={handleStart}
             onMouseEnter={playUiHover}
             className="group relative w-72 sm:w-84 h-14 sm:h-16 active:scale-95 transition-transform duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"

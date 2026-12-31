@@ -78,7 +78,7 @@ export const SoundtrackModal: React.FC<SoundtrackModalProps> = ({ isOpen, onClos
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+    <div data-pad-scope="" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
       {/* Click outside backdrop */}
       <div className="absolute inset-0" onClick={onClose} />
 
@@ -109,7 +109,7 @@ export const SoundtrackModal: React.FC<SoundtrackModalProps> = ({ isOpen, onClos
             </div>
           </div>
 
-          <button
+          <button data-pad-back=""
             onClick={() => {
               playUiClick();
               onClose();

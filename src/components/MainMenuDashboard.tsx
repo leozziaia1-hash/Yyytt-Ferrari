@@ -13,6 +13,7 @@
  *   - Master Launch CTA button with audio feedback
  */
 
+import { GamepadButton } from './GamepadControls';
 import { TeamSelector } from './TeamSelector';
 import { carLabel, findTeam } from '../game/career/Teams';
 import React, { useState, useEffect } from 'react';
@@ -583,7 +584,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
   }, [activeScreen, selectedCardIndex, showControlsModal, activeOverlay, gt7Cards]);
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-between h-full h-[100dvh] max-h-[100dvh] w-full max-w-[100vw] overflow-hidden select-none text-white font-sans bg-neutral-950">
+    <div data-pad-scope="" className="fixed inset-0 z-50 flex flex-col justify-between h-full h-[100dvh] max-h-[100dvh] w-full max-w-[100vw] overflow-hidden select-none text-white font-sans bg-neutral-950">
       {/* ========================================================================= */}
       {/* BACKGROUND IMAGE: Root GT7 vs Screen 3 User Uploaded Background Image    */}
       {/* ========================================================================= */}
@@ -602,6 +603,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
       {activeScreen === 'root' ? (
         /* Screen 2: Top action cluster with unobtrusive Soundtrack button & fullscreen button */
         <div className="absolute top-2.5 sm:top-3.5 right-2.5 sm:right-3.5 z-30 flex items-center gap-2">
+          <GamepadButton />
           {/* Non-intrusive Soundtrack Button */}
           <button
             onClick={() => {
@@ -654,7 +656,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
           {/* Right: Back Button & Fullscreen Button (Interchanged so Fullscreen is at the far right) */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 flex-shrink-0">
             {/* Back Button to return to Screen 2 */}
-            <button
+            <button data-pad-back=""
               onClick={handleBackToGrid}
               onMouseEnter={playUiHover}
               className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full bg-red-600/30 hover:bg-red-600/50 border border-red-500/50 text-red-100 hover:text-white transition-all text-xs font-bold cursor-pointer shadow-md"
@@ -700,8 +702,9 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
               const isSelected = selectedCardIndex === idx;
               const isLeftColumn = idx % 2 === 0;
               return (
-                <button
+                <button data-pad-start={isSelected ? '' : undefined}
                   key={card.id}
+                  onFocus={() => setSelectedCardIndex(idx)}
                   onClick={() => {
                     setSelectedCardIndex(idx);
                     playUiClick(800);
@@ -932,7 +935,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
             {/* Right: 6 Selector Buttons (3 cols x 2 rows, 60% opacity) */}
             <div className="flex-1 min-h-0 grid grid-cols-3 grid-rows-2 gap-1.5 items-stretch h-full">
               {screen3Selectors.map((btn) => (
-                <button
+                <button data-pad-start={btn.id === 'circuit' ? '' : undefined}
                   key={btn.id}
                   onClick={btn.action}
                   onMouseEnter={playUiHover}
@@ -1073,7 +1076,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
             {/* 6 Selector Buttons Grid (2 cols x 3 rows, 60% opacity) */}
             <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-3 gap-1 sm:gap-1.5 items-stretch h-full w-full">
               {screen3Selectors.map((btn) => (
-                <button
+                <button data-pad-start={btn.id === 'circuit' ? '' : undefined}
                   key={btn.id}
                   onClick={btn.action}
                   onMouseEnter={playUiHover}
@@ -1110,7 +1113,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
       {/* OVERLAY 1: TIRES SELECTION MODAL - REDESIGNED IDENTICAL TO REFERENCE DESIGN */}
       {activeOverlay === 'tires' && (
-        <div className="fixed inset-0 z-50 h-[100dvh] max-h-[100dvh] w-full max-w-[100vw] overflow-hidden flex flex-col justify-between p-2 sm:p-3 md:p-4 landscape:p-2 landscape:py-1.5 animate-in fade-in duration-200 select-none bg-black">
+        <div data-pad-scope="" className="fixed inset-0 z-50 h-[100dvh] max-h-[100dvh] w-full max-w-[100vw] overflow-hidden flex flex-col justify-between p-2 sm:p-3 md:p-4 landscape:p-2 landscape:py-1.5 animate-in fade-in duration-200 select-none bg-black">
           {/* Cinema-grade F1 Garage Pitlane Background with floor reflections */}
           <div className="absolute inset-0 pointer-events-none overflow-hidden">
             <img
@@ -1142,7 +1145,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
               </div>
             </div>
 
-            <button
+            <button data-pad-back=""
               onClick={() => {
                 playUiClick(700);
                 setActiveOverlay('none');
@@ -1228,7 +1231,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
               ].map((tire) => {
                 const isSelected = startingCompound === tire.id;
                 return (
-                  <button
+                  <button data-pad-start={isSelected ? '' : undefined}
                     key={tire.id}
                     onClick={() => {
                       playUiClick(750);
@@ -1440,7 +1443,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
       {/* OVERLAY 2: CIRCUIT SELECTION MODAL */}
       {activeOverlay === 'circuit' && (
-        <div
+        <div data-pad-scope=""
           role="dialog"
           aria-label="Selección de circuito"
           className="fixed inset-0 z-50 max-h-[100dvh] overflow-y-auto flex justify-center p-2 sm:p-4 select-none animate-in fade-in duration-200"
@@ -1484,7 +1487,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                     </p>
                   </div>
                 </div>
-                <button
+                <button data-pad-back=""
                   onClick={() => {
                     playUiClick(700);
                     setActiveOverlay('none');
@@ -1502,7 +1505,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                   const card = circuitCards[c.id];
 
                   return (
-                    <button
+                    <button data-pad-start={isSelected ? '' : undefined}
                       key={c.id}
                       type="button"
                       aria-pressed={isSelected}
@@ -1632,7 +1635,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
       {/* OVERLAY 3: LAPS & DISTANCE MODAL */}
       {activeOverlay === 'laps' && (
-        <div
+        <div data-pad-scope=""
           className="fixed inset-0 z-50 max-h-[100dvh] overflow-hidden flex items-center justify-center p-2 sm:p-4 select-none animate-in fade-in duration-200 laps-modal-backdrop"
         >
           {/* Subtle dark ambient backdrop overlay for maximum readability while preserving the wet track & pit lights */}
@@ -1690,7 +1693,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                       </div>
                     </div>
 
-                    <button
+                    <button data-pad-back=""
                       onClick={() => {
                         playUiClick(700);
                         setActiveOverlay('none');
@@ -1777,7 +1780,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                 const timeFormatted = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 
                 return (
-                  <div
+                  <div data-pad-item="" tabIndex={0} role="button" aria-pressed={isSelected}
                     key={item.val}
                     onClick={() => {
                       playUiClick(700);
@@ -1958,12 +1961,12 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
 
       {activeOverlay === 'difficulty' && (
-        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3 animate-in fade-in duration-200">
+        <div data-pad-scope="" className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3 animate-in fade-in duration-200">
           <div role="dialog" aria-modal="true" aria-label="Configuración de rivales" className="w-full max-w-xl max-h-[94dvh] overflow-y-auto rounded-2xl bg-[#0b111c] border border-cyan-300/30 p-4 sm:p-5 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
               <div><p className="text-[10px] tracking-[.2em] text-cyan-300 font-bold">CONFIGURACIÓN DE CARRERA</p>
               <h2 className="text-white font-black text-xl italic">Parrilla y rivales</h2></div>
-              <button onClick={()=>setActiveOverlay('none')} aria-label="Cerrar" className="p-2 rounded-full hover:bg-white/10"><X size={20}/></button>
+              <button data-pad-back="" onClick={()=>setActiveOverlay('none')} aria-label="Cerrar" className="p-2 rounded-full hover:bg-white/10"><X size={20}/></button>
             </div>
             <div className="grid grid-cols-4 gap-1.5 mb-3">
               {gridSizes.map(size=><button key={size} type="button" aria-pressed={gridSize===size} onClick={()=>{playUiClick(650);setGridSize(size)}}
@@ -2048,7 +2051,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
       {/* OVERLAY 6: ASSISTS & SETUP MODAL - EXACT REPLICA OF REFERENCE DESIGN */}
       {activeOverlay === 'setup' && (
-        <div
+        <div data-pad-scope=""
           className="fixed inset-0 z-50 h-[100dvh] max-h-[100dvh] w-full max-w-[100vw] overflow-hidden flex items-center justify-center p-2 sm:p-4 select-none animate-in fade-in duration-200 assists-modal-backdrop"
         >
           {/* Subtle dark ambient backdrop overlay preserving the golden sunset and garage */}
@@ -2099,7 +2102,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                     </div>
                   </div>
 
-                  <button
+                  <button data-pad-back=""
                     onClick={() => {
                       playUiClick(700);
                       setActiveOverlay('none');
@@ -2163,7 +2166,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                     </div>
 
                     {/* Toggle Button */}
-                    <button
+                    <button data-pad-start=""
                       onClick={() => {
                         playUiClick(700);
                         setTractionControl(!tractionControl);
@@ -2588,7 +2591,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
       {/* OVERLAY 7: MULTIPLAYER LOBBY MODAL (GT7 / F1 MOTORSPORT REDESIGN) */}
       {activeOverlay === 'multiplayer_modal' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+        <div data-pad-scope="" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
           <div
             className="relative w-full max-w-lg transition-all"
             style={{
@@ -2641,7 +2644,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                     </div>
                   </div>
 
-                  <button
+                  <button data-pad-back=""
                     onClick={() => {
                       playUiClick(700);
                       setActiveOverlay('none');
@@ -3063,14 +3066,14 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
 
       {/* OVERLAY 8: CONTROLS GUIDE MODAL */}
       {showControlsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+        <div data-pad-scope="" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
           <div className="w-full max-w-lg rounded-3xl bg-neutral-900 border border-white/20 p-6 shadow-2xl relative">
             <div className="flex items-center justify-between mb-4 border-b border-white/10 pb-3">
               <div className="flex items-center gap-2.5">
                 <HelpCircle className="w-5 h-5 text-red-400" />
                 <h3 className="text-base font-black uppercase tracking-wider text-white font-mono">GUÍA DE CONTROLES</h3>
               </div>
-              <button
+              <button data-pad-back=""
                 onClick={() => {
                   playUiClick(700);
                   setShowControlsModal(false);

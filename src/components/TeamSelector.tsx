@@ -97,7 +97,7 @@ export function TeamSelector({ current, onClose, onSave }: Props) {
       }}
     >
       <header className="ts-bar">
-        <button onClick={onClose} aria-label="Volver sin guardar">
+        <button data-pad-back="" onClick={onClose} aria-label="Volver sin guardar">
           <ArrowLeft size={21} />
         </button>
         <h1>Escuderías</h1>
@@ -173,7 +173,7 @@ export function TeamSelector({ current, onClose, onSave }: Props) {
         </nav>
         <div className="ts-list">
           {TEAMS.map((t, i) => (
-            <button
+            <button data-pad-start={index === i ? '' : undefined}
               key={t.id}
               ref={index === i ? selected : null}
               aria-pressed={index === i}

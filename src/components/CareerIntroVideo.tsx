@@ -188,7 +188,7 @@ export const CareerIntroVideo: React.FC<CareerIntroVideoProps> = ({
           )}
 
           {/* Ultra-Subtle Skip Button */}
-          <button
+          <button data-pad-skip=""
             type="button"
             onClick={triggerExit}
             className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/40 hover:bg-black/70 text-white/70 hover:text-white backdrop-blur-md border border-white/10 hover:border-white/25 text-xs font-mono tracking-wider transition-all duration-300 opacity-60 hover:opacity-100 cursor-pointer shadow-md"

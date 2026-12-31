@@ -323,7 +323,7 @@ export const HUD = React.memo<HUDProps>(({
           
           {/* Left: Compact Circuit Mini-Map & Lap Chrono */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <button type="button" aria-label="Ampliar o reducir el minimapa" aria-expanded={bigMap} onClick={()=>setBigMap(v=>!v)}
+            <button data-pad-hud="map" type="button" aria-label="Ampliar o reducir el minimapa" aria-expanded={bigMap} onClick={()=>setBigMap(v=>!v)}
               className={`${bigMap ? 'fixed left-2 top-[11dvh] w-[min(93vw,78dvh)] aspect-square z-50' : 'relative w-9 h-9 sm:w-12 sm:h-12'} bg-neutral-900/95 rounded-xl border border-white/10 overflow-hidden shrink-0 flex items-center justify-center shadow-inner`}
               title={activeCircuit.name}>
               {/* Keep the map and live dot in the same square even in the wide Barcelona viewport. */}
@@ -740,7 +740,7 @@ export const HUD = React.memo<HUDProps>(({
       {/* Live timing */}
       {!telemetryData.isFreePractice && telemetryData.careerLeaderboard && telemetryData.careerLeaderboard.length > 0 && (
         <div className="pointer-events-auto z-10 flex flex-col gap-1 w-[min(45vw,190px)] sm:w-[230px] bg-neutral-950/90 border border-white/10 rounded-2xl p-2 shadow-2xl">
-          <button onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded||!!telemetryData.careerResultsFinal} className="flex items-center justify-between border-b border-white/10 py-1 text-[9px] uppercase font-bold">
+          <button data-pad-hud="positions" onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded||!!telemetryData.careerResultsFinal} className="flex items-center justify-between border-b border-white/10 py-1 text-[9px] uppercase font-bold">
             <span>{telemetryData.careerResultsFinal?'Resultado final':`P${playerIndex+1} / ${telemetryData.careerLeaderboard.length}`}</span>
             <span>{telemetryData.careerResultsFinal?'Tiempo':expanded?'Contraer −':'Clasificación +'}</span>
           </button>
@@ -820,7 +820,7 @@ export const HUD = React.memo<HUDProps>(({
       <div className="pointer-events-auto ml-auto z-20 flex flex-col items-end gap-1.5">
         <div className="bg-neutral-950/95 hover:bg-neutral-950 transition-colors border border-white/10 rounded-2xl p-2 shadow-2xl flex flex-col gap-1.5 w-[min(45vw,185px)] sm:w-[215px] max-h-[60dvh] overflow-y-auto touch-pan-y">
           
-          <button className="flex items-center justify-between gap-1 min-h-6 font-bold text-[10px]" aria-expanded={tyres} onClick={()=>{
+          <button data-pad-hud="tyres" className="flex items-center justify-between gap-1 min-h-6 font-bold text-[10px]" aria-expanded={tyres} onClick={()=>{
             try {localStorage.setItem('apex_tyres',tyres?'hidden':'visible')}catch{}
             showTyres(!tyres)
           }}>

@@ -67,7 +67,7 @@ export const CinematicOverlay: React.FC<CinematicOverlayProps> = ({
         </div>
 
         {/* Right: Skip Button (Interactive pointer-events-auto) */}
-        <button
+        <button data-pad-skip=""
           onClick={onSkip}
           className="pointer-events-auto group flex items-center gap-2.5 px-4 py-2 rounded-lg bg-neutral-900/80 hover:bg-neutral-800 text-white text-xs font-semibold tracking-wide border border-neutral-700/80 hover:border-amber-400/80 transition-all shadow-xl active:scale-95 cursor-pointer"
           title="Saltar presentación de circuito"
@@ -194,7 +194,7 @@ export const CinematicOverlay: React.FC<CinematicOverlayProps> = ({
                   <span className="text-[10px] text-neutral-400 uppercase tracking-widest block font-mono">SECUENCIA DE SALIDA</span>
                   <span className="text-xs font-bold text-amber-400 uppercase font-['Chakra_Petch']">5 Luces Rojas FIA</span>
                 </div>
-                <button
+                <button data-pad-skip=""
                   onClick={onSkip}
                   className="pointer-events-auto mt-2 px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-xs uppercase tracking-wider transition-all shadow-lg active:scale-95 cursor-pointer flex items-center gap-2"
                 >
