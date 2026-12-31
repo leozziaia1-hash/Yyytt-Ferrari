@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { panels, type Panel } from './CrewSuit';
+import { panels, trimUV, type Panel } from './CrewSuit';
 
 // Bind pose in metres, +Z is the face, +X is the mechanic's left.
 // Each arm has two joints per digit in addition to the carpal joint.
@@ -51,8 +51,8 @@ const textile: Finish = [0.8, 0],
 const black = 0x171b22,
   grey = 0x353942,
   ivory = 0xe6e5df,
-  alloy = 0xb7c1ca,
-  gold = 0xf3b91b;
+  alloy = 0xb7c1ca;
+type DetailColour = number | 'teamTrim';
 const whiteUV: [number, number] = [0.998, 0.002];
 
 export function knuckle(side: number, digit: number): Point {
@@ -130,12 +130,14 @@ class Tailor {
       if (!opt.arc) this.seams.push([start, start + n]);
     }
   }
-  detail(geo: THREE.BufferGeometry, skin: Skin, color: number, finish: Finish = rubber) {
+  detail(geo: THREE.BufferGeometry, skin: Skin, color: DetailColour, finish: Finish = rubber) {
+    const trim = color === 'teamTrim';
+    const uv = trim ? trimUV : whiteUV;
     const base = this.p.length / 3,
-      col = new THREE.Color(color),
+      col = new THREE.Color(trim ? 0xffffff : color),
       p = geo.attributes.position;
     for (let i = 0; i < p.count; i++) {
-      this.vertex(p.getX(i), p.getY(i), p.getZ(i), ...whiteUV, col, 1, skin, finish);
+      this.vertex(p.getX(i), p.getY(i), p.getZ(i), ...uv, col, 1, skin, finish);
     }
     const idx = geo.index;
     for (let i = 0; i < (idx?.count ?? p.count); i++) this.indices.push(base + (idx ? idx.getX(i) : i));
@@ -145,7 +147,7 @@ class Tailor {
     j: Skin,
     xyz: Point,
     scale: Point,
-    color: number,
+    color: DetailColour,
     finish: Finish = rubber,
     rotation: Point = [0, 0, 0]
   ) {
@@ -156,13 +158,13 @@ class Tailor {
     g.translate(...xyz);
     this.detail(g, j, color, finish);
   }
-  pad(j: Skin, xyz: Point, size: Point, color: number, finish: Finish = rubber) {
+  pad(j: Skin, xyz: Point, size: Point, color: DetailColour, finish: Finish = rubber) {
     const g = new THREE.SphereGeometry(1, this.fine ? 14 : 8, this.fine ? 9 : 5);
     g.scale(...size);
     g.translate(...xyz);
     this.detail(g, j, color, finish);
   }
-  cord(j: Skin, pts: Point[], radius: number, color: number, finish: Finish = rubber) {
+  cord(j: Skin, pts: Point[], radius: number, color: DetailColour, finish: Finish = rubber) {
     const path = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)));
     this.detail(
       new THREE.TubeGeometry(path, Math.max(5, pts.length * 2), radius, this.fine ? 6 : 4, false),
@@ -429,7 +431,7 @@ function leg(t: Tailor, s: number) {
         [x + a * 0.065, 0.084, -0.057],
       ],
       0.0035,
-      gold
+      'teamTrim'
     );
   }
   for (let i = 0; i < 6; i++) {
@@ -503,7 +505,7 @@ function arm(t: Tailor, s: number) {
   t.pad(hand, [x + s * 0.021, body.palm - 0.003, 0], [0.019, 0.044, 0.052], grey);
   if (t.fine) {
     t.box(hand, [x + s * 0.04, body.palm + 0.005, 0], [0.006, 0.011, 0.052], ivory);
-    t.box(hand, [x + s * 0.039, body.palm + 0.017, 0], [0.006, 0.005, 0.041], gold);
+    t.box(hand, [x + s * 0.039, body.palm + 0.017, 0], [0.006, 0.005, 0.041], 'teamTrim');
     t.box(hand, [x + s * 0.052, 0.846, 0], [0.013, 0.026, 0.057], grey);
     t.cord(
       j + 1,

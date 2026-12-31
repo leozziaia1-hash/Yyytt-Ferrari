@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import * as THREE from 'three';
+import { TEAMS } from '../career/Teams';
+import { makeCrewMaterial } from './CrewSuit';
 import { body, jointCount } from './CrewAnatomy';
 import { CrewModelRigFactory as Crew, OFFICIAL_TEAM_CONFIGS, curlFingers } from './CrewModelRigFactory';
 import { CrewMotion, animateStandby } from './CrewMotion';
@@ -12,7 +14,7 @@ describe('Procedural pit crew', () => {
   before(() => Crew.acquire());
   after(() => Crew.release());
 
-  it('shares indexed meshes and the red uniform across teams with separate rigs', () => {
+  it('shares indexed meshes across teams with separate uniforms and rigs', () => {
     const a = Crew.buildPhotorealisticMechanic('tyre_tech_fl');
     const b = Crew.buildPhotorealisticMechanic('front_jack', OFFICIAL_TEAM_CONFIGS.rival_p2);
     const meshes = (group: THREE.Group) =>
@@ -22,7 +24,9 @@ describe('Procedural pit crew', () => {
     assert.equal(main.length, 2);
     assert.notEqual(a.skeleton, b.skeleton);
     assert.equal(a.skeleton.bones.length, jointCount);
-    assert.equal(main[0].material, other[0].material);
+    assert.notEqual(main[0].material, other[0].material);
+    assert.equal(main[0].material, main[1].material);
+    assert.equal(other[0].material, other[1].material);
     assert.ok(main[0].geometry.index!.count > main[1].geometry.index!.count);
     for (const [lod, mesh] of main.entries()) {
       assert.equal(mesh.geometry, other[lod].geometry);
@@ -47,6 +51,44 @@ describe('Procedural pit crew', () => {
     curlFingers(a, 0, 1);
     assert.equal(b.fingers[0][1].rotation.z, before);
     assert.notEqual(a.fingers[0][1].rotation.z, before);
+  });
+
+  it('re-dresses the existing rig for either seat without recolouring another pit box', () => {
+    const rig = Crew.buildPhotorealisticMechanic('tyre_tech_fl', OFFICIAL_TEAM_CONFIGS.apex, true);
+    const skins = rig.proceduralBody.getObjectsByProperty('isSkinnedMesh', true) as THREE.SkinnedMesh[];
+    const geometry = skins.map((mesh) => mesh.geometry);
+    const visitor = Crew.buildPhotorealisticMechanic('front_jack');
+    const uniforms = new Set<string>();
+    for (const team of TEAMS) {
+      Crew.dress(visitor, team);
+      const shared = Crew.teamFabric(team);
+      const other = visitor.proceduralBody.getObjectByName('CrewSuit') as THREE.SkinnedMesh;
+      assert.equal(other.material, shared);
+      for (const [, , number] of team.drivers) {
+        const driver = makeCrewMaterial(team, number);
+        Crew.dress(rig, team, driver);
+        uniforms.add(driver.name);
+        assert.equal(other.material, shared);
+        assert.notEqual(other.material, driver);
+        for (const [i, mesh] of skins.entries()) {
+          assert.equal(mesh.material, driver);
+          assert.equal(mesh.skeleton, rig.skeleton);
+          assert.equal(mesh.geometry, geometry[i]);
+        }
+        let bands = 0;
+        rig.toolMesh!.traverse((node) => {
+          if (node instanceof THREE.Mesh && node.material.name === 'WheelGunTrim') {
+            assert.equal('#' + node.material.color.getHexString(), team.colors[2]);
+            bands++;
+          }
+        });
+        assert.ok(bands > 0);
+        driver.dispose();
+      }
+    }
+    assert.equal(uniforms.size, 2 * TEAMS.length);
+    rig.skeleton.dispose();
+    visitor.skeleton.dispose();
   });
 
   it('holds both wheel-gun grips through torque and opens the signalling glove', () => {

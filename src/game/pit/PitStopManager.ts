@@ -4,6 +4,9 @@
  */
 import * as THREE from 'three';
 import { animateStandby, CrewMotion } from './CrewMotion';
+import { makeCrewMaterial } from './CrewSuit';
+import { findTeam, TEAMS, type Team } from '../career/Teams';
+import type { CustomLiverySettings, TeamLiveryConfig } from '../career/CareerTypes';
 import { EngineSound } from '../audio/EngineSound';
 import { CarModel } from '../models/CarModel';
 import { setFerrariCompound } from '../models/Ferrari';
@@ -256,7 +259,11 @@ export class PitStopManager {
 
   // Custom User-Uploaded 3D Pit Crew Mechanics State
   public isCustomCrew: boolean = false;
-  public currentCrewName: string = 'Pit Crew Apex Scuderia';
+  private playerFabric?: THREE.MeshStandardMaterial;
+  private uniformKey = '';
+  private crewTeam: Team = TEAMS[0];
+  private adjacentTeam: Team = TEAMS[1];
+  public currentCrewName: string = this.crewTeam.name;
   private customCrewProto: THREE.Group | null = null;
   private crewLoadGeneration: number = 0;
 
@@ -495,6 +502,37 @@ export class PitStopManager {
         obj.receiveShadow = true;
       }
     });
+  }
+
+  public setCrewLivery(settings: CustomLiverySettings): void {
+    const team = findTeam(settings.teamId);
+    const number = settings.driverNumber || team.drivers[0][2];
+    const key = team.id + '-' + number;
+    if (key !== this.uniformKey) {
+      const previous = this.playerFabric;
+      this.playerFabric = makeCrewMaterial(team, number);
+      this.crewTeam = team;
+      this.uniformKey = key;
+      if (!this.isCustomCrew) this.currentCrewName = team.name;
+      for (const member of this.crewMembers) HumanCrewMeshBuilder.dress(member.rig, team, this.playerFabric);
+      previous?.map?.dispose();
+      previous?.dispose();
+    }
+    this.setAdjacentCrew(TEAMS.find((other) => other.id !== team.id)!);
+  }
+
+  // Paint shared visiting suits during loading, before the first live stop.
+  public prepareRivalUniforms(cars: readonly { team: TeamLiveryConfig }[]): void {
+    for (const { team } of cars) {
+      const entrant = findTeam(team.teamId);
+      HumanCrewMeshBuilder.teamFabric(entrant);
+      if (team.pitStallX === this.rivalPitBoxX) this.setAdjacentCrew(entrant);
+    }
+  }
+
+  public setAdjacentCrew(team: Team): void {
+    this.adjacentTeam = team;
+    for (const member of this.rivalMechanics) HumanCrewMeshBuilder.dress(member.built, team);
   }
 
   private buildPitStallEnvironment(): void {
@@ -4137,7 +4175,7 @@ export class PitStopManager {
   public restoreDefaultCrew(): void {
     this.crewLoadGeneration++;
     this.isCustomCrew = false;
-    this.currentCrewName = 'Pit Crew Apex Scuderia';
+    this.currentCrewName = this.crewTeam.name;
 
     this.crewMembers.forEach((m) => {
       if (m.customBody) {
@@ -4215,6 +4253,7 @@ export class PitStopManager {
           hasGun
         );
 
+        HumanCrewMeshBuilder.dress(built, this.adjacentTeam);
         HumanCrewMeshBuilder.poseStaticMechanic(built, role, isCrouched, hasGun);
 
         mech.add(built.proceduralBody);
@@ -4577,6 +4616,8 @@ export class PitStopManager {
     for (const m of this.rivalMechanics) m.built.skeleton.dispose();
     this.restoreDefaultCrew();
     this.crewShadows.dispose();
+    this.playerFabric?.map?.dispose();
+    this.playerFabric?.dispose();
     HumanCrewMeshBuilder.release();
 
     if (this.pitWallDisplayTex) {

@@ -2,6 +2,7 @@ import * as T from 'three';
 import type { AICarController } from '../ai/AICarController';
 import { CrewModelRigFactory, type BuiltMechanicRig } from './CrewModelRigFactory';
 import { CrewMotion } from './CrewMotion';
+import { findTeam } from '../career/Teams';
 
 const smooth = T.MathUtils.smoothstep;
 export function serviceLift(p: number) {
@@ -27,18 +28,19 @@ export function wheelExchange(p: number, i: number, old: boolean) {
   };
 }
 
-// All rigs share the suit, bone weights and fabric atlas. Tint only the cloth
-// for the visiting crews. The helmet visor keeps the original surface shader.
+// Marshals keep their independent safety tint. Pit workers share the
+// constructor's complete printed suit, including the helmet and visor.
 export class TrackWorker {
   rig: BuiltMechanicRig;
   root: T.Group;
   motion: CrewMotion;
   tint = new T.Color();
-  material!: T.MeshStandardMaterial;
-  constructor(seed: number, gun = false) {
+  material?: T.MeshStandardMaterial;
+  constructor(seed: number, gun = false, role: 'marshal' | 'mechanic' = 'marshal') {
     this.rig = CrewModelRigFactory.buildPhotorealisticMechanic('tyre_tech_fl', undefined, gun);
     this.root = this.rig.proceduralBody;
     this.motion = new CrewMotion(this.rig, seed);
+    if (role === 'mechanic') return;
     this.root.traverse((m) => {
       if (!(m instanceof T.SkinnedMesh)) return;
       if (!this.material) {
@@ -98,7 +100,7 @@ export class TrackWorker {
   }
   dispose() {
     this.rig.skeleton.dispose();
-    this.material.dispose();
+    this.material?.dispose();
     this.rig.toolMesh?.traverse((m) => {
       if (m instanceof T.Mesh) {
         m.geometry.dispose();
@@ -110,7 +112,7 @@ export class TrackWorker {
 
 export class RivalService {
   group = new T.Group();
-  workers = Array.from({ length: 14 }, (_, i) => new TrackWorker(i, i < 4));
+  workers = Array.from({ length: 14 }, (_, i) => new TrackWorker(i, i < 4, 'mechanic'));
   private jacks: T.Group[] = [];
   private paint = new T.MeshStandardMaterial({ metalness: 0.4, roughness: 0.37 });
   private metal = new T.MeshStandardMaterial({ color: 0x303641, metalness: 0.7, roughness: 0.22 });
@@ -147,6 +149,10 @@ export class RivalService {
   update(car: AICarController, dt: number, time: number, distant = false) {
     if (distant && this.lastCar === car && this.group.visible && time - this.lastTime < 1 / 15) return;
     if (this.lastCar === car) dt = Math.min(0.09, time - this.lastTime);
+    if (this.lastCar !== car) {
+      const team = findTeam(car.team.teamId);
+      for (const worker of this.workers) CrewModelRigFactory.dress(worker.rig, team);
+    }
     this.lastCar = car;
     this.lastTime = time;
     const p = car.pitProgress,
@@ -161,7 +167,6 @@ export class RivalService {
     this.group.visible = true;
     this.paint.color.set(car.team.teamColorCss);
     for (const w of this.workers) {
-      w.tint.copy(this.paint.color);
       // The wrench still drives both IK targets when its subpixel parts are culled.
       if (w.rig.toolMesh) w.rig.toolMesh.visible = !distant;
     }

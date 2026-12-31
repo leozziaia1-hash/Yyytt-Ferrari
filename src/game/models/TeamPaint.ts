@@ -76,7 +76,7 @@ function text(
 
 // Small vector marks instead of raster logos. Coordinates are local to the
 // printed panel, so the marks also work in the lower resolution grid atlas.
-function emblem(c: Ink, id: Team['id'], x: number, y: number, w: number, h: number, ink: string) {
+export function emblem(c: Ink, id: Team['id'], x: number, y: number, w: number, h: number, ink: string) {
   c.save();
   c.translate(x, y);
   c.scale(w / 200, h / 100);

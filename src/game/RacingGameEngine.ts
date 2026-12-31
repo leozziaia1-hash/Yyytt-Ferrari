@@ -1779,6 +1779,7 @@ export class RacingGameEngine {
   public updatePlayerLivery(settings: CustomLiverySettings): void {
     const teamConfig = liverySettingsToTeamConfig(settings);
     this.carModel.setLivery(teamConfig);
+    this.pitStop.setCrewLivery(settings);
     this.particles.setLiveryColor(settings.primaryColor);
     this.wallScuffs.setLiveryColor(settings.accentColor || settings.primaryColor);
   }
@@ -2016,6 +2017,7 @@ export class RacingGameEngine {
 
     this.careerRaceManager.setCircuit(this.activeCircuit);
     this.careerRaceManager.startRace(this.physics);
+    this.pitStop.prepareRivalUniforms(this.careerRaceManager.aiCars);
     sectorAt(this.activeCircuit, 0);
     this.operations=new RaceOperations(this.scene, Math.min(3,gridSize-1), this.debrisSystem);
     this.raceLoopManager.resetRaceState(1);
@@ -2149,7 +2151,10 @@ export class RacingGameEngine {
     const rival = this.ensureRivalCarModel();
     if (telemetry.driverCode && rival.liveryConfig.driverCode !== telemetry.driverCode) {
       const team = TEAMS.find(t => t.drivers.some(d => d[1] === telemetry.driverCode));
-      if (team) rival.setLivery(liverySettingsToTeamConfig(teamSettings(team, team.drivers.findIndex(d => d[1] === telemetry.driverCode))));
+      if (team) {
+        rival.setLivery(liverySettingsToTeamConfig(teamSettings(team, team.drivers.findIndex(d => d[1] === telemetry.driverCode))));
+        this.pitStop.setAdjacentCrew(team);
+      }
     }
     this.rivalTelemetry = telemetry;
     this.rivalLapCount = telemetry.lapCount;

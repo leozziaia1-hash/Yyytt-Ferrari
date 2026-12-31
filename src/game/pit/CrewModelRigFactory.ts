@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ArmIKJoints, CrewRoleType, LegJoints } from './PitStopManager';
 import { body, bone, buildCrewGeometry, jointCount, knuckle } from './CrewAnatomy';
 import { makeCrewMaterial } from './CrewSuit';
+import { TEAMS, type Team } from '../career/Teams';
 import { computeGroundedLegIK } from './CrewSkinningMath';
 
 export interface TeamCrewConfig {
@@ -64,6 +65,7 @@ function buildWheelGunTool(accentColor: number): THREE.Group {
     metalness: 0.55,
     roughness: 0.3,
   });
+  accentMat.name = 'WheelGunTrim';
   const gripRubberMat = new THREE.MeshStandardMaterial({
     color: 0x0f172a,
     metalness: 0.15,
@@ -147,10 +149,10 @@ let shared: ReturnType<typeof makeTemplate> | undefined;
 let users = 0;
 
 function makeTemplate() {
-  const fabric = makeCrewMaterial();
+  const fabrics = new Map<Team['id'], THREE.MeshStandardMaterial>();
   const close = buildCrewGeometry(true);
   const distant = buildCrewGeometry(false);
-  return { close, distant, fabric };
+  return { close, distant, fabrics };
 }
 
 export function curlFingers(rig: BuiltMechanicRig, side: number, grip: number) {
@@ -179,11 +181,35 @@ export class CrewModelRigFactory {
     if (!users && shared) {
       shared.close.dispose();
       shared.distant.dispose();
-      shared.fabric.map?.dispose();
-      shared.fabric.dispose();
+      for (const fabric of shared.fabrics.values()) {
+        fabric.map?.dispose();
+        fabric.dispose();
+      }
       shared = undefined;
     }
   }
+  static teamFabric(team: Team) {
+    const { fabrics } = (shared ??= makeTemplate());
+    let fabric = fabrics.get(team.id);
+    if (!fabric) {
+      fabric = makeCrewMaterial(team);
+      fabrics.set(team.id, fabric);
+    }
+    return fabric;
+  }
+
+  // Swap both levels of detail in place. Rig nodes, bind matrices, IK
+  // targets and animation state stay untouched when the driver changes.
+  static dress(rig: BuiltMechanicRig, team: Team, fabric = this.teamFabric(team)) {
+    rig.proceduralBody.traverse((mesh) => {
+      if (mesh instanceof THREE.SkinnedMesh && mesh.name === 'CrewSuit') mesh.material = fabric;
+    });
+    rig.toolMesh?.traverse((mesh) => {
+      if (mesh instanceof THREE.Mesh && mesh.material.name === 'WheelGunTrim')
+        mesh.material.color.set(team.colors[2]);
+    });
+  }
+
   static buildPhotorealisticMechanic(
     role: CrewRoleType,
     teamConfig = OFFICIAL_TEAM_CONFIGS.apex,
@@ -263,7 +289,7 @@ export class CrewModelRigFactory {
     proceduralBody.updateMatrixWorld(true);
     const skeleton = new THREE.Skeleton(bones);
     const lod = new THREE.LOD();
-    const fabric = template.fabric;
+    const fabric = this.teamFabric(teamConfig.id === 'rival_p2' ? TEAMS[1] : TEAMS[0]);
     for (const [geo, distance] of [
       [template.close, 0],
       [template.distant, 7.8],
