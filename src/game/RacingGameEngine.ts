@@ -55,11 +55,11 @@ export type { CameraViewMode, CameraDistanceMode, GraphicsQualityPreset, EngineA
 // Only the local driver in Grand Prix and Season receives this adjustment.
 // Keep the same performance throughout the race, independent of track position.
 const playerRacePerformance = {
-  easy:    { driveScale: 0.98, topSpeedReductionKmh: 2 },
-  amateur: { driveScale: 0.96, topSpeedReductionKmh: 4 },
-  medium:  { driveScale: 0.94, topSpeedReductionKmh: 6 },
-  expert:  { driveScale: 0.92, topSpeedReductionKmh: 8 },
-  hard:    { driveScale: 0.90, topSpeedReductionKmh: 10 },
+  easy:    { driveScale: 0.976, topSpeedReductionKmh: 2.4 },
+  amateur: { driveScale: 0.952, topSpeedReductionKmh: 4.8 },
+  medium:  { driveScale: 0.928, topSpeedReductionKmh: 7.2 },
+  expert:  { driveScale: 0.904, topSpeedReductionKmh: 9.6 },
+  hard:    { driveScale: 0.880, topSpeedReductionKmh: 12 },
 } satisfies Record<RaceDifficulty, ForwardPerformance>;
 
 export interface GameTelemetry {
