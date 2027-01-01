@@ -545,7 +545,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
 
           {/* Section: Quick Tools Grid */}
           <div className="grid grid-cols-2 gap-2.5">
-            <button disabled={!!telemetry.safety?.handover}
+            <button disabled={!!telemetry.safety?.handover || !!telemetry.safety?.impact}
               onClick={() => {
                 onRepair();
                 onResume();
@@ -556,7 +556,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
               <span>Reparar Coche (100%)</span>
             </button>
 
-            <button disabled={!!telemetry.safety?.handover}
+            <button disabled={!!telemetry.safety?.handover || !!telemetry.safety?.impact}
               onClick={() => {
                 onReset();
                 onResume();

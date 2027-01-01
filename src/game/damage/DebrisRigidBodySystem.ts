@@ -89,11 +89,11 @@ export class DebrisRigidBodySystem {
 
   // Follow the most substantial detached panel through flight. Associate by
   // break point as well as landing point, so a long slide isn't lost.
-  public focus(x: number, z: number) {
+  public focus(x: number, z: number, owner?: string) {
     let choice: ActiveDebrisEntry | undefined;
     let best = -Infinity;
     for (const e of this.active) {
-      if (e.reserved || e.collectedFrom) continue;
+      if (e.reserved || e.collectedFrom || (owner && e.ownerTag !== owner)) continue;
       const d = Math.min(Math.hypot(e.originX - x, e.originZ - z), Math.hypot(e.body.x - x, e.body.z - z));
       if (d > 12) continue;
       const score = e.body.mass + e.body.radius - 0.06 * d;
@@ -203,7 +203,8 @@ export class DebrisRigidBodySystem {
     worldPos: THREE.Vector3,
     worldQuat: THREE.Quaternion,
     carPhysics: VehiclePhysics,
-    ownerTag: string = 'player'
+    ownerTag: string = 'player',
+    origin = carPhysics.position
   ): void {
     const spec = DETACHABLE_PART_SPECS[partId];
 
@@ -261,8 +262,8 @@ export class DebrisRigidBodySystem {
     const rightX = cosY;
     const rightZ = -sinY;
 
-    const rX = worldPos.x - carPhysics.position.x;
-    const rZ = worldPos.z - carPhysics.position.z;
+    const rX = worldPos.x - origin.x;
+    const rZ = worldPos.z - origin.z;
 
     const baseVx = sinY * carPhysics.speed + cosY * carPhysics.lateralSpeed + carPhysics.angularVelocity * rZ;
     const baseVz = cosY * carPhysics.speed - sinY * carPhysics.lateralSpeed - carPhysics.angularVelocity * rX;

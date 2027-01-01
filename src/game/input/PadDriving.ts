@@ -32,7 +32,7 @@ export class PadDriving {
       this.car = game;
     }
     const { pressed, held } = pad;
-    if (game.careerRaceManager.safety.handover > 0) {
+    if (game.showingImpact || game.careerRaceManager.safety.handover > 0) {
       this.release();
       if (pressed & Key.A) game.chooseCrashRecovery(true);
       else if (pressed & Key.B) game.chooseCrashRecovery(false);

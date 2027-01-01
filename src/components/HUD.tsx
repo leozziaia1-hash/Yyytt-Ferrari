@@ -104,6 +104,7 @@ export const HUD = React.memo<HUDProps>(({
     lastUrgentFlagsRef.current.boxReq = initial.isBoxRequested;
     setLiveTelemetry({ ...initial });
 
+    let lastImpact = !!initial.safety?.impact;
     let lastRows=initial.careerLeaderboard;
     const unsubscribe = engine.subscribeTelemetry((t) => {
       // 1. Keep the lap clock and map in sync with the same telemetry sample.
@@ -171,7 +172,8 @@ export const HUD = React.memo<HUDProps>(({
         (t.penaltySeconds || 0) > 0
       );
       const timeElapsed = now - lastStateUpdateRef.current >= (t.safety ? 100 : 250);
-      const timingChanged = lastRows !== t.careerLeaderboard;
+      const timingChanged = lastRows !== t.careerLeaderboard || lastImpact !== !!t.safety?.impact;
+      lastImpact = !!t.safety?.impact;
       lastRows=t.careerLeaderboard;
       const minThrottlePassed = now - lastStateUpdateRef.current > 100;
 
@@ -299,6 +301,19 @@ export const HUD = React.memo<HUDProps>(({
     }
   };
 
+  if (telemetryData.safety?.impact) {
+    return (
+      <div className="absolute inset-0 z-40 pointer-events-none">
+        <button type="button" className="absolute top-3 right-3 pointer-events-auto p-2 rounded-lg bg-black/50 text-white" aria-label="Pausa" onClick={onOpenPause}>
+          <Pause className="w-5 h-5" />
+        </button>
+        <div className="absolute bottom-4 left-4 border-l-2 border-amber-300 bg-black/60 px-3 py-1 text-[10px] font-bold tracking-widest text-white">
+          REPETICIÓN · CÁMARA LENTA
+        </div>
+      </div>
+    );
+  }
+
   if (telemetryData.safety?.trackside) {
     const { handover: remaining = 0, repairSeconds, repaired } = telemetryData.safety;
     return (
@@ -320,12 +335,13 @@ export const HUD = React.memo<HUDProps>(({
                 className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-amber-300 text-black px-2">
                 Reparar y volver en última posición <span className="block text-[10px] opacity-70">A / Intro</span>
               </button>
-              {!telemetryData.isTotaled ? (
+              {!telemetryData.isTotaled && (
                 <button type="button" onClick={() => engine?.chooseCrashRecovery(false)}
                   className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-white/15 px-2">
                   Seguir con daños <span className="block text-[10px] opacity-70">B / N</span>
                 </button>
-              ) : onReturnToModes && (
+              )}
+              {onReturnToModes && (
                 <button type="button" className="pointer-events-auto rounded-lg bg-white/15 px-3" onClick={onReturnToModes}>Salir a modos</button>
               )}
             </div>

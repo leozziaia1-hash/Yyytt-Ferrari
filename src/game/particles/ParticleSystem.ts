@@ -144,7 +144,7 @@ export class ParticleSystem {
   private readonly _shardColorScratch = new THREE.Color();
 
   // --- 4. Dynamic Collision Flash Light ---
-  private impactLight!: THREE.PointLight;
+  public impactLight!: THREE.PointLight;
 
   // --- 5. Ground Contact Glow (Specular Asphalt Reflection) ---
   private groundGlowMesh!: THREE.Mesh;
@@ -449,6 +449,10 @@ export class ParticleSystem {
   /**
    * Module 4: Dynamic Specular Ground Contact Glow (Reflejo en Asfalto)
    */
+  public impactAssets() {
+    return [this.sparkMesh, this.smokeMesh, this.scorchMesh, this.groundGlowMesh, this.debrisMesh, this.flakeMesh, this.filamentMesh, this.honeycombMesh];
+  }
+
   private initGroundContactGlow(): void {
     const glowGeo = new THREE.PlaneGeometry(1.45, 1.45);
     glowGeo.rotateX(-Math.PI / 2);

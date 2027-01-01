@@ -37,7 +37,7 @@ export interface PhysicalCarSlot {
  * wall scraping audio synthesis and spark burst telemetry with 100% Zero-GC allocations.
  */
 export class CollisionSubsystem {
-  public onRaceIncident?: (x: number, z: number, impactKmh: number, first: VehiclePhysics, second?: VehiclePhysics) => void;
+  public onRaceIncident?: (x: number, z: number, impactKmh: number, first: VehiclePhysics, second?: VehiclePhysics, nx?: number, nz?: number) => void;
   private obstacleGrid = new Map<number, StaticObstacle[]>();
   private _queryObstacles: StaticObstacle[] = [];
   private _queryCounter: number = 0;
@@ -275,7 +275,7 @@ export class CollisionSubsystem {
             material,
             true
           );
-          this.onRaceIncident?.(contact.x, contact.z, impactKmh, physics);
+          this.onRaceIncident?.(contact.x, contact.z, impactKmh, physics, undefined, bestNormalX, bestNormalZ);
 
           // Tangential sliding velocity along barrier
           const dot = carVel.x * bestNormalX + carVel.z * bestNormalZ;
@@ -390,7 +390,7 @@ export class CollisionSubsystem {
             material,
             true
           );
-          this.onRaceIncident?.(contact.x, contact.z, impactKmh, physics);
+          this.onRaceIncident?.(contact.x, contact.z, impactKmh, physics, undefined, bestNormalX, bestNormalZ);
 
           const effectiveImpactKmh = impactKmh > 0 ? impactKmh : Math.abs(physics.speed) * 3.6;
           if (shouldEmitObstacleImpact(effectiveImpactKmh, bestPen)) {
@@ -773,13 +773,16 @@ export class CollisionSubsystem {
                 }
 
                 if (carA.isPlayer || carB.isPlayer) {
-                  if (audio) audio.triggerCrash(closingSpeed, 'carbon_f1', carA.isPlayer ? zoneIdA : zoneIdB);
+                  const player = carA.isPlayer ? carA.physics : carB.physics;
+                  const zone = carA.isPlayer ? zoneIdA : zoneIdB;
+                  if (player.onWallImpactAudio) player.onWallImpactAudio(closingSpeed, 'carbon_f1', zone);
+                  else audio?.triggerCrash(closingSpeed, 'carbon_f1', zone);
                   if (onAddTrauma) onAddTrauma(Math.min(0.45, ((impactKmh + 10) / 92) * carbonProps.traumaScale));
                 }
               }
             }
             // Report after damage so a terminal impact is known before the next timing tick.
-            this.onRaceIncident?.((pA.x + pB.x) * .5, (pA.z + pB.z) * .5, impactKmh, carA.physics, carB.physics);
+            this.onRaceIncident?.((pA.x + pB.x) * .5, (pA.z + pB.z) * .5, impactKmh, carA.physics, carB.physics, normalX, normalZ);
             if (carA.aiRef?.retired) break;
           }
         }

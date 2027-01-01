@@ -8,6 +8,7 @@ export const MAJOR_IMPACT_KMH = 70;
 export const RECOVERY_LIMIT = 24;
 const DECISION_SECONDS = 6;
 export type Neutralisation = {
+  impact?: boolean;
   repairSeconds?: number;
   repaired?: boolean;
   phase: 'deploy' | 'train' | 'in' | 'green';

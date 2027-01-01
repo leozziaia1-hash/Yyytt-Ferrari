@@ -163,7 +163,7 @@ export class CinematicPostEffect {
     this.sunDirection.copy(sunDir).normalize();
   }
 
-  public update(dt: number, speedKmh: number = 0, isPaused: boolean = false): void {
+  public update(dt: number, speedKmh: number = 0, isPaused: boolean = false, view = this.camera): void {
     if (isPaused) return;
     this.time += dt;
     this.postMaterial.uniforms.uTime.value = this.time;
@@ -172,7 +172,7 @@ export class CinematicPostEffect {
     this.postMaterial.uniforms.uSpeedFactor.value = normSpeed;
 
     // Optical sun alignment calculation (zero GC allocations)
-    this.camera.getWorldDirection(CinematicPostEffect._scratchCamDir);
+    view.getWorldDirection(CinematicPostEffect._scratchCamDir);
     const sunFacing = Math.max(0.0, CinematicPostEffect._scratchCamDir.dot(this.sunDirection));
     this.postMaterial.uniforms.uSunFacing.value = sunFacing;
   }

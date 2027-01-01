@@ -44,16 +44,23 @@ export class CareerRaceManager {
   get playerHeading() {
     return this.playerPose.tangent;
   }
+  public onPlayerImpact?: (x: number, z: number, speed: number, rival?: VehiclePhysics, nx?: number, nz?: number) => void;
   public onPlayerRepaired?: (lap: number) => void;
 
   // Associate the incident with its actual participants, never the nearest
   // car. Minor contacts still use normal damage, including in a pile-up.
-  reportImpact(player: VehiclePhysics, x: number, z: number, speed: number, first: VehiclePhysics, second?: VehiclePhysics) {
+  reportImpact(player: VehiclePhysics, x: number, z: number, speed: number, first: VehiclePhysics, second?: VehiclePhysics, nx = 0, nz = 0) {
     if (!this.isRaceStarted || this.isRaceFinished || this.isControlsLocked) return;
     const severe = speed >= MAJOR_IMPACT_KMH;
     if (!severe && !first.damage.isTotaled && !second?.damage.isTotaled) return;
     const involved = (ph: VehiclePhysics) => (first === ph || second === ph) && (severe || ph.damage.isTotaled);
     const playerCrash = !this.playerDone && !player.isManagedPitSequence && !player.isInPitStop && involved(player);
+    // Capture the impulse before disqualification zeroes the rival's velocity.
+    if (playerCrash && !this.safety.recoveringPlayer) {
+      const firstIsPlayer = first === player;
+      this.onPlayerImpact?.(x, z, speed, firstIsPlayer ? second : first,
+        firstIsPlayer ? nx : -nx, firstIsPlayer ? nz : -nz);
+    }
     let affected = playerCrash;
     for (const ai of this.aiCars) {
       if (ai.retired || ai.isFinished || !involved(ai.physics)) continue;

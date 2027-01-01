@@ -146,6 +146,7 @@ export class RacingGameEngine {
 
   // Primary Subsystems
   public audio: EngineSound;
+  private impactSound?: Parameters<EngineSound['triggerCrash']>;
   private spray?: BarcelonaSpray;
   private readonly asphaltSlip = [0, 0, 0, 0];
   public physics: VehiclePhysics;
@@ -439,9 +440,12 @@ export class RacingGameEngine {
     this.wallScuffs = new WallScuffSystem(48);
     const race=this.careerRaceManager;
     race.cleanSite=(x,z)=>this.debrisSystem.sweep(x,z);
-    this.collisionSubsystem.onRaceIncident = (x, z, impact, first, second) => {
+    this.collisionSubsystem.onRaceIncident = (x, z, impact, first, second, nx, nz) => {
       if (!this.isFreePractice && !this.isMultiplayer && !this.isControlsLocked)
-        race.reportImpact(this.physics, x, z, impact, first, second);
+        race.reportImpact(this.physics, x, z, impact, first, second, nx, nz);
+    };
+    race.onPlayerImpact = (x, z, speed, rival, nx, nz) => {
+      this.operations?.impact.begin(this.physics, race.aiCars, x, z, speed, rival, nx, nz);
     };
     race.onPlayerRepaired = (lap) => {
       this.raceLoopManager.lapCount = lap;
@@ -456,7 +460,7 @@ export class RacingGameEngine {
       this.audio.triggerPenaltyAlertTone();
     };
     this.carModel.onPartDetached = (partId, clone, worldPos, worldQuat) => {
-      this.debrisSystem.spawnDetachedPart(partId, clone, worldPos, worldQuat, this.physics, 'player');
+      this.debrisSystem.spawnDetachedPart(partId, clone, worldPos, worldQuat, this.physics, 'player', this.carModel.group.position);
       const sY = Math.sin(this.physics.yaw);
       const cY = Math.cos(this.physics.yaw);
       const v = MathPool.V0.set(
@@ -514,7 +518,10 @@ export class RacingGameEngine {
       this.audio.triggerCrash(force);
     };
     this.physics.onWallImpactAudio = (force, material, zoneId) => {
-      this.audio.triggerCrash(force, material, zoneId);
+      // Resolve the collision before deciding whether its sound belongs
+      // to this frame or to the contact frame of a slow-motion replay.
+      if (!this.operations) this.audio.triggerCrash(force, material, zoneId);
+      else if (!this.impactSound || force > this.impactSound[0]) this.impactSound = [force, material, zoneId];
     };
     this.physics.onPitFinish = () => {
       this.audio.triggerPitChime();
@@ -679,21 +686,39 @@ export class RacingGameEngine {
     }
 
     const dt = this.isPaused ? 0 : rawDt;
+    const replay = this.operations?.impact;
+    if (replay?.complete && !this.isPaused) {
+      replay.reset();
+      // A car-to-car hit arrives after the race-control tick. Commit its
+      // queued deployment before revealing the formation even above 120 Hz.
+      this.physicsAccumulator = Math.max(0, RacingGameEngine.FIXED_PHYSICS_DT - dt);
+    }
+    if (replay?.active && this.renderImpact(dt)) return;
 
     if (!this.isPaused) {
       // 1. Fixed Timestep Physics Integration (120 Hz deterministic lockstep)
       if (!this.isPilotPresentationPlaying) {
         this.physicsAccumulator += dt;
+        replay?.rememberDamage(this.physics);
         let substeps = 0;
 
         while (
           this.physicsAccumulator >= RacingGameEngine.FIXED_PHYSICS_DT &&
           substeps < RacingGameEngine.MAX_PHYSICS_SUB_STEPS
         ) {
+          replay?.record(this.physics, this.careerRaceManager.aiCars);
           this.stepPhysics(RacingGameEngine.FIXED_PHYSICS_DT);
+          if (this.impactSound && !replay?.active) this.playImpactSound();
           this.track.updateDynamicProps(RacingGameEngine.FIXED_PHYSICS_DT);
           this.physicsAccumulator -= RacingGameEngine.FIXED_PHYSICS_DT;
           substeps++;
+          if (replay?.active) {
+            // Complete the impact tick exactly once. Discard wall-clock debt
+            // so there is no burst of catch-up collisions at the cut.
+            this.physicsAccumulator = 0;
+            if (this.renderImpact(dt)) return;
+            break;
+          }
         }
 
         // Clamp excess accumulator to at most 1 fixed step to prevent accumulation debt
@@ -854,6 +879,55 @@ export class RacingGameEngine {
     playPenaltyVoiceAudio();
   }
 
+  private playImpactSound() {
+    const sound = this.impactSound;
+    this.impactSound = undefined;
+    if (sound) this.audio.triggerCrash(...sound);
+  }
+
+  private renderImpact(dt: number) {
+    const replay = this.operations!.impact;
+    try {
+      replay.update(dt, this.camera.aspect, this.activeCircuit, this.physics, this.carModel,
+        this.careerRaceManager.aiCars, this.debrisSystem, this.particles, this.collisionSubsystem);
+      // These effects draw in screen space even with a different camera.
+      // Avoid frozen speed lines and a sun flare tied to the driver's view.
+      this.speedEffect.update(dt, 0, this.isPaused);
+      this.cinematicOptics.update(dt, 0, this.isPaused, replay.camera);
+      const duringApproach = replay.time < 0;
+      const debris = this.debrisSystem.group, visible = debris.visible;
+      const flash = this.particles.impactLight.intensity;
+      const haze = this.heatHaze.group.visible;
+      try {
+        this.heatHaze.group.visible = false;
+        if (duringApproach) {
+          debris.visible = false;
+          this.particles.impactLight.intensity = 0;
+        } else if (this.impactSound) this.playImpactSound();
+        this.renderer.render(this.scene, replay.camera);
+      } finally {
+        debris.visible = visible;
+        this.particles.impactLight.intensity = flash;
+        this.heatHaze.group.visible = haze;
+      }
+    } catch (error) {
+      // A custom car with missing parts must never trap the player in replay.
+      console.warn('Se omite la repetición del impacto', error);
+      replay.reset();
+      this.playImpactSound();
+      return false;
+    }
+    const decay = Math.exp(-5 * Math.max(0, replay.time));
+    this.audio.update(this.isPaused ? 0 : this.physics.rpm * decay, 0, 0,
+      this.isPaused ? 0 : Math.abs(this.physics.speed) * decay,
+      this.physics.damage.engineHealth / 100, false, this.physics.gear, false);
+    this.audio.updateRunoff(0, 0, 0);
+    this.audio.updateFlatTireSound(false, 0);
+    if (!this._telemetryPayload.safety?.impact) this.dispatchTelemetry(Math.abs(this.physics.speed));
+    this.telemetryTimer = 0.05;
+    return true;
+  }
+
   private stepPhysics(fixedDt: number): void {
     const isPitAutomated =
       this.pitStop.phase === 'entry_autopilot' ||
@@ -906,7 +980,7 @@ export class RacingGameEngine {
     const sc = this.careerRaceManager.safety;
     const guided = sc.handover > 0 && !this.isControlsLocked && !isPitAutomated &&
       sc.formation.drive(this.activeCircuit, null, this.physics, sc.elapsed + fixedDt, fixedDt);
-    if (!isPitAutomated && !guided) {
+    if (!isPitAutomated && !guided && !sc.recoveringPlayer) {
       const playerTuning = !this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.isRaceStarted
         ? playerRacePerformance[this.careerRaceManager.config.difficulty]
         : undefined;
@@ -941,7 +1015,7 @@ export class RacingGameEngine {
       }
     }
 
-    if (!isPitAutomated && !guided) {
+    if (!isPitAutomated && !guided && !sc.recoveringPlayer) {
       this.collisionSubsystem.checkStaticCollisions(
         fixedDt,
         this.physics,
@@ -1481,7 +1555,10 @@ export class RacingGameEngine {
     t.careerLeaderboard = this.isFreePractice||this.isMultiplayer ? undefined : this.careerRaceManager.leaderboard;
     t.careerConfig = this.isFreePractice ? undefined : this.careerRaceManager.config;
     t.safety = this.careerRaceManager.safety.snapshot();
-    if (t.safety) {
+    if (this.operations?.impact.active) {
+      t.safety = { impact: true, trackside: true, phase: 'deploy', remaining: 0,
+        cleanup: false, warning: '', gap: 0 };
+    } else if (t.safety) {
       const sc = this.careerRaceManager.safety;
       // The recovery prompt is tied to race time, including if the director
       // has fallen back to the player's own camera.
@@ -1573,19 +1650,23 @@ export class RacingGameEngine {
     return this.cameraSystem.nextCameraMode();
   }
 
+  public get showingImpact() {
+    return !!this.operations?.impact.active;
+  }
+
   public chooseCrashRecovery(repair: boolean) {
-    if (this.isPaused || (!repair && this.physics.damage.isTotaled)) return;
+    if (this.isPaused || this.showingImpact || (!repair && this.physics.damage.isTotaled)) return;
     this.careerRaceManager.safety.chooseRepair(repair);
   }
 
   public repairCar(): void {
-    if (this.careerRaceManager.safety.handover) return;
+    if (this.showingImpact || this.careerRaceManager.safety.handover) return;
     this.physics.repairFull();
     this.audio.triggerPitChime();
   }
 
   public resetCarToTrack(): void {
-    if (this.careerRaceManager.safety.handover) return;
+    if (this.showingImpact || this.careerRaceManager.safety.handover) return;
     const pose = this.activeCircuit.gridSlots.player;
     this.physics.reset(pose.x, pose.z, pose.yaw);
     this.carModel.repairWingVisuals();
@@ -1974,7 +2055,10 @@ export class RacingGameEngine {
         this.dirLight.updateMatrixWorld();
       }
       this.renderer.compile(this.scene, this.camera);
-      this.operations?.warmup(this.renderer, this.scene);
+      this.operations?.warmup(this.renderer, this.scene, [
+        ...this.carModel.prepareImpactAssets(), ...this.particles.impactAssets(),
+        ...this.wallScuffs.group.children.slice(0, 1)
+      ]);
       this.renderer.render(this.scene, this.camera);
     } catch (e) {
       console.warn('Pre-warm completed with warning:', e);
@@ -1982,6 +2066,7 @@ export class RacingGameEngine {
   }
 
   private resetRunoffEffects() {
+    this.impactSound = undefined;
     this.operations?.dispose();
     this.operations = undefined;
     this.pitStop.rivalCrewGroup.visible=true;

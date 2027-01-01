@@ -3890,6 +3890,18 @@ export class CarModel {
     }
   }
 
+  // Prepare the same geometries used by live fractures during the loading pass.
+  public prepareImpactAssets(): THREE.Object3D[] {
+    for (const id of Object.keys(this._prevPartDetached) as DetachablePartId[]) {
+      this.getDetachableSourceObject(id)?.traverse((node) => {
+        if (node instanceof THREE.Mesh && !node.geometry.boundingBox) node.geometry.computeBoundingBox();
+      });
+    }
+    return [this.frayedNoseGroup, this.frayedFwLeftGroup, this.frayedFwRightGroup,
+      this.frayedRwLeftGroup, this.frayedRwRightGroup, this.frontWingLeftStubMesh,
+      this.frontWingRightStubMesh, ...this.cornerWishboneBroken, ...this.zylonTetherMeshes].filter(Boolean);
+  }
+
   /**
    * Creates a standalone visual clone of a detachable wing sub-assembly centered cleanly around
    * its exact 3D bounding-box center of mass so tumbling physics never orbits around the car origin.

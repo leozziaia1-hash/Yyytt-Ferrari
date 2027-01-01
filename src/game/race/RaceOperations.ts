@@ -1,5 +1,6 @@
 import * as T from 'three';
 import type { CareerRaceManager } from '../career/CareerRaceManager';
+import { ImpactReplay } from './ImpactReplay';
 import { RecoveryTeam } from './RecoveryTeam';
 import type { MarshalLoad, DebrisRigidBodySystem } from '../damage/DebrisRigidBodySystem';
 import { projectTrack, roadAttitude } from '../circuits/barcelona/BarcelonaLayout';
@@ -11,6 +12,7 @@ import type { SafetyCar } from './SafetyCar';
 import { road, FORMATION_SECONDS, CLEANUP_SHOT_SECONDS } from './Formation';
 
 export class RaceOperations {
+  readonly impact = new ImpactReplay();
   private car = buildCourseVehicle();
   vehicle = this.car.root;
   private shot = new T.PerspectiveCamera(43, 1, 0.1, 500);
@@ -21,7 +23,23 @@ export class RaceOperations {
   get trackside() {
     return this.intro > FORMATION_SECONDS - CLEANUP_SHOT_SECONDS;
   }
-  private hidden: T.Group[] = [];
+  private hidden: T.Object3D[] = [];
+  private lights: T.Light[] = [];
+  private intensities: number[] = [];
+  private hideBody = (node: T.Object3D) => {
+    if (
+      node instanceof T.Mesh ||
+      node instanceof T.Line ||
+      node instanceof T.Sprite ||
+      node instanceof T.Points
+    )
+      this.hidden.push(node);
+    if (node instanceof T.Light) {
+      this.lights.push(node);
+      this.intensities.push(node.intensity);
+      node.intensity = 0;
+    }
+  };
   private failedSite?: SafetyCar['incident'];
 
   renderRace(
@@ -68,7 +86,9 @@ export class RaceOperations {
     player: T.Group
   ) {
     const field = race.safety.formation;
-    if (field.has(null) && player.visible) this.hidden.push(player);
+    // Keep the exhaust light in the light list. Removing its parent changes
+    // NUM_POINT_LIGHTS and recompiles the entire circuit on the first cut.
+    if (field.has(null) && player.visible) player.traverseVisible(this.hideBody);
     for (const car of race.aiCars) {
       if (field.has(car) && car.carModel.group.visible) this.hidden.push(car.carModel.group);
     }
@@ -77,7 +97,8 @@ export class RaceOperations {
       renderer.render(scene, view);
     } finally {
       for (const root of this.hidden) root.visible = true;
-      this.hidden.length = 0;
+      for (let i = 0; i < this.lights.length; i++) this.lights[i].intensity = this.intensities[i];
+      this.hidden.length = this.lights.length = this.intensities.length = 0;
     }
   }
   private recovery: RecoveryTeam;
@@ -159,16 +180,39 @@ export class RaceOperations {
   }
   // Compile and upload the vehicle, crew skins and tools behind the loading
   // screen, with the same lighting and output colour space as a race frame.
-  warmup(renderer: T.WebGLRenderer, scene: T.Scene) {
+  warmup(renderer: T.WebGLRenderer, scene: T.Scene, impactAssets: T.Object3D[] = []) {
     const cam = new T.PerspectiveCamera(60, 1, 0.05, 14);
     cam.position.set(0, 1.5, -6);
     cam.lookAt(0, 0.9, 0);
     const clip = renderer.getScissor(new T.Vector4());
     const test = renderer.getScissorTest();
-    const hidden = scene.children.filter((o) => o.visible && o !== this.sceneRoot && !(o instanceof T.Light));
-    const roots = [this.vehicle, ...this.workers.map((worker) => worker.root)].filter((o) => !o.visible);
+    // Nested pit, impact and exhaust lights must match the live render pass.
+    const roots = [this.vehicle, ...this.workers.map((worker) => worker.root), ...impactAssets].filter(
+      (o) => !o.visible
+    );
+    const culled: T.Object3D[] = [];
+    const empty: T.InstancedMesh[] = [];
+    const streams: T.InstancedBufferGeometry[] = [];
     try {
-      for (const o of hidden) o.visible = false;
+      for (const root of impactAssets)
+        root.traverse((node) => {
+          if (node.frustumCulled) {
+            culled.push(node);
+            node.frustumCulled = false;
+          }
+          if (
+            node instanceof T.Mesh &&
+            node.geometry instanceof T.InstancedBufferGeometry &&
+            node.geometry.instanceCount === 0
+          ) {
+            streams.push(node.geometry);
+            node.geometry.instanceCount = 1;
+          }
+          if (node instanceof T.InstancedMesh && node.count === 0) {
+            empty.push(node);
+            node.count = 1;
+          }
+        });
       for (const o of roots) o.visible = true;
       this.recovery.groundShadows();
       renderer.setScissorTest(true);
@@ -176,7 +220,9 @@ export class RaceOperations {
       renderer.render(scene, cam);
     } finally {
       for (const o of roots) o.visible = false;
-      for (const o of hidden) o.visible = true;
+      for (const o of culled) o.frustumCulled = true;
+      for (const o of empty) o.count = 0;
+      for (const stream of streams) stream.instanceCount = 0;
       this.recovery.groundShadows();
       renderer.setScissor(clip);
       renderer.setScissorTest(test);
@@ -473,6 +519,7 @@ export class RaceOperations {
     return this.shot;
   }
   dispose() {
+    this.impact.reset();
     this.recovery.dispose();
     this.releasePrimary();
     this.sceneRoot.removeFromParent();
