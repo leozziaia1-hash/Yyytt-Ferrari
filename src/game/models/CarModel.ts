@@ -4187,7 +4187,8 @@ export class CarModel {
     tireWear?: number[],
     dt: number = 0.016,
     throttle: number = 0,
-    cameraDistanceMeters: number = 0
+    cameraDistanceMeters: number = 0,
+    replayExposure?: number
   ): void {
     const lodTier = selectCarDamageLod(cameraDistanceMeters, this.isAi);
 
@@ -4234,7 +4235,9 @@ export class CarModel {
           ? suspensionCompression[i]
           : 0;
 
-        this.currentWheelCompression[i] += (targetComp - this.currentWheelCompression[i]) * Math.min(1.0, 24.0 * dt);
+        // Replay samples already include the damped suspension response.
+        if (replayExposure !== undefined) this.currentWheelCompression[i] = targetComp;
+        else this.currentWheelCompression[i] += (targetComp - this.currentWheelCompression[i]) * Math.min(1.0, 24.0 * dt);
         const comp = this.currentWheelCompression[i];
 
         const punctureDrop = punctured ? -0.075 : 0;
@@ -4286,7 +4289,7 @@ export class CarModel {
         this.wheelMeshes[i].rotation.x = wheelRotations[i];
 
         if (this.ferrari) {
-          this.ferrari.updateWheelBlur(i, wheelRotations[i], dt);
+          this.ferrari.updateWheelBlur(i, wheelRotations[i], replayExposure ?? dt);
           // The contact patch stays down while the rim spins about the hub.
           this.ferrari.wheelCarriers[i].scale.set(punctured ? 1.06 : 1,
             punctured ? .79 + .009*Math.sin(wheelRotations[i]*2) : 1, 1);

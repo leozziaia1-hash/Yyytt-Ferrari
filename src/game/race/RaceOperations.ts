@@ -1,5 +1,6 @@
 import * as T from 'three';
 import type { CareerRaceManager } from '../career/CareerRaceManager';
+import { ImpactBlend } from './ImpactBlend';
 import { ImpactReplay } from './ImpactReplay';
 import { projectTrack, roadAttitude } from '../circuits/barcelona/BarcelonaLayout';
 import { RivalService } from '../pit/RivalService';
@@ -7,6 +8,7 @@ import { buildCourseVehicle } from './CourseVehicle';
 import { road } from './Formation';
 
 export class RaceOperations {
+  readonly blend = new ImpactBlend();
   readonly impact = new ImpactReplay();
   private car = buildCourseVehicle();
   vehicle = this.car.root;
@@ -15,6 +17,7 @@ export class RaceOperations {
   private clock = 0;
   private sceneRoot = new T.Group();
   private lastShot = false;
+  get holdingImpact() { return this.lastShot; }
 
   // Keep the wreck framed while the repair prompt is up. A failed or
   // skipped replay must fall back to the driving camera.
@@ -36,7 +39,7 @@ export class RaceOperations {
 
   constructor(scene: T.Scene, boxes: number) {
     this.vehicle.visible = false;
-    this.sceneRoot.add(this.vehicle);
+    this.sceneRoot.add(this.vehicle, this.blend.quad);
     for (let i = 0; i < boxes; i++) {
       const bay = new RivalService();
       this.services.push(bay);
@@ -53,7 +56,8 @@ export class RaceOperations {
     const clip = renderer.getScissor(new T.Vector4());
     const test = renderer.getScissorTest();
     // Nested pit, impact and exhaust lights must match the live render pass.
-    const assets = [this.vehicle, ...impactAssets];
+    this.blend.prepare(renderer);
+    const assets = [this.vehicle, this.blend.quad, ...impactAssets];
     const roots = assets.filter((o) => !o.visible);
     const culled: T.Object3D[] = [];
     const empty: T.InstancedMesh[] = [];
@@ -163,6 +167,7 @@ export class RaceOperations {
     this.car.update(this.clock, this.wheelTravel, sc.leaving > 0, sc.braking, steer);
   }
   dispose() {
+    this.blend.dispose();
     this.impact.reset();
     this.sceneRoot.removeFromParent();
     for (const b of this.services) {

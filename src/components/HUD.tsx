@@ -308,7 +308,7 @@ export const HUD = React.memo<HUDProps>(({
         <button type="button" className="absolute top-3 right-3 pointer-events-auto p-2 rounded-lg bg-black/50 text-white" aria-label="Pausa" onClick={onOpenPause}>
           <Pause className="w-5 h-5" />
         </button>
-        <div className="absolute bottom-4 left-4 border-l-2 border-amber-300 bg-black/60 px-3 py-1 text-[10px] font-bold tracking-widest text-white">
+        <div className="impact-caption absolute bottom-4 left-4 border-l-2 border-amber-300 bg-black/60 px-3 py-1 text-[10px] font-bold tracking-widest text-white">
           REPETICIÓN · CÁMARA LENTA
         </div>
       </div>
@@ -322,7 +322,7 @@ export const HUD = React.memo<HUDProps>(({
         <button type="button" className="absolute top-3 right-3 pointer-events-auto p-2 rounded-lg bg-black/70" aria-label="Pausa" onClick={onOpenPause}>
           <Pause className="w-5 h-5" />
         </button>
-        <section aria-label="Asistencia tras el accidente" className="absolute bottom-3 inset-x-3 mx-auto max-w-md rounded-xl bg-neutral-950/95 border border-white/15 p-3 text-center text-xs font-bold">
+        <section aria-label="Asistencia tras el accidente" className="impact-choice absolute bottom-3 inset-x-3 mx-auto max-w-md rounded-xl bg-neutral-950/95 border border-white/15 p-3 text-center text-xs font-bold">
           <p className="mb-2 tabular-nums">{telemetryData.isTotaled ? 'Daño crítico' : 'Accidente'} · Reparación automática en {Math.ceil(repairSeconds)} s</p>
           <div className="flex items-stretch justify-center gap-2">
             <button type="button" onClick={() => engine?.chooseCrashRecovery(true)}

@@ -139,7 +139,7 @@ for (const [id, fps, aspect, pair] of [
       assert.ok(Math.max(Math.abs(pos.x), Math.abs(pos.y), Math.abs(pos.z)) < 1);
       frames++;
     }
-    assert.ok(replay.complete && Math.abs(frames / fps - 2.806) < 0.04);
+    assert.ok(replay.complete && Math.abs(frames / fps - 3.556) < 0.04);
     assert.ok(replay.camera.position.distanceTo(start) > 2);
     assert.deepEqual(stages, [0, 1, 2, 3]);
     assert.equal(crumple, 0.9);
@@ -371,4 +371,136 @@ test('protected panels cannot puncture tyres while the incident is active', () =
   assert.ok(!vehicle.isPunctured.some(Boolean));
   assert.equal(debris.manageIncident(site, true), false);
   assert.equal(panel.parent, null);
+});
+
+test('side impact propagates across the car, retains wheel inertia and settles at normal debris speed', () => {
+  const { player, replay, race, circuit, particles } = setup('square_apex');
+  const group = new Group(),
+    collisions = new CollisionSubsystem(),
+    debris = new DebrisRigidBodySystem();
+  let split = false,
+    loaded = false,
+    angleAtHit = 0,
+    angleAfter = 0,
+    speedBefore = 0;
+  const model = {
+    group,
+    update(
+      _steer: number,
+      wheels: number[],
+      _b: number,
+      speed: number,
+      d: DamageState,
+      _f: boolean,
+      _r: number,
+      compression: number[]
+    ) {
+      if (replay.time < -0.02) speedBefore = speed;
+      if (replay.time <= 0) angleAtHit = wheels[0];
+      if (replay.time > 0.035 && replay.time < 0.06) angleAfter = wheels[0];
+      if (replay.time < 0.018) assert.ok(!d.endplateLeftDetached && d.frontWingLeftDamage <= 0.35);
+      if (replay.time < 0.048)
+        assert.ok(!d.frontWingRightUpperFlapDetached && d.frontWingRightDamage <= 0.55);
+      if (d.endplateLeftDetached && !d.endplateRightDetached) split = true;
+      if (replay.time > 0 && Math.abs(compression[0] - compression[1]) > 0.03) loaded = true;
+    },
+  } as unknown as CarModel;
+  player.speed = 52;
+  replay.rememberDamage(player);
+  for (let i = 0; i < 16; i++) {
+    replay.record(player, race.aiCars);
+    player.position.x += 52 * tick;
+    player.wheelRotations[0] += (52 * tick) / player.rollingRadius;
+  }
+  const saved = player.wheelRotations.slice();
+  Object.assign(player.damage, {
+    endplateLeftDetached: true,
+    endplateRightDetached: true,
+    frontWingLeftDamage: 1,
+    frontWingRightDamage: 1,
+    frontWingLeftUpperFlapDetached: true,
+    frontWingRightUpperFlapDetached: true,
+  });
+  player.speed = 0;
+  player.lateralSpeed = 6;
+  replay.begin(player, race.aiCars, player.position.x, player.position.z + 1, 155, undefined, 0, -1);
+  const step = (dt: number) =>
+    replay.update(dt, 16 / 9, circuit, player, model, race.aiCars, debris, particles, collisions);
+  const lead = (15 * tick) / 0.225;
+  step(0.2);
+  step(lead - 0.2);
+  const start = replay.time;
+  step(0.001);
+  assert.ok(Math.abs((replay.time - start) * 1000 - 0.065) < 0.001);
+  const v = replay.playerLaunch(player, group.position);
+  assert.ok(v.lateralSpeed > 5 && v.lateralSpeed < 6);
+  for (let i = 0; i < 359; i++) step(tick);
+  assert.ok(split && loaded);
+  assert.ok(angleAfter > angleAtHit + 1);
+  assert.ok(Math.abs(speedBefore - 52 * 3.6) < 1e-5);
+  const before = replay.time;
+  step(tick - 0.001);
+  assert.ok(Math.abs((replay.time - before) / (tick - 0.001) - 1) < 0.001);
+  const last = replay.camera.position.clone();
+  step(0.01);
+  assert.ok(replay.complete);
+  assert.ok(replay.camera.position.distanceTo(last) < 0.0001);
+  assert.ok(Math.abs(replay.playerLaunch(player, group.position).lateralSpeed) < 1e-6);
+  assert.deepEqual(player.wheelRotations, saved);
+  assert.deepEqual(player.wheelSuspensionCompression, [0, 0, 0, 0]);
+  replay.reset();
+  assert.equal(replay.playerLaunch(player, group.position), player);
+});
+
+test('camera dissolve pauses, reuses its GPU texture and disposes it on resize and shutdown', () => {
+  const scene = new Scene(),
+    main = new PerspectiveCamera(),
+    ops = new RaceOperations(scene, 0),
+    blend = ops.blend;
+  let width = 640,
+    frames = 0,
+    copies = 0,
+    allocated = 0,
+    disposed = 0;
+  const renderer = {
+    getDrawingBufferSize(v: { set: (x: number, y: number) => unknown }) {
+      return v.set(width, 360);
+    },
+    initTexture(t: { addEventListener: (s: string, cb: () => void) => void }) {
+      allocated++;
+      t.addEventListener('dispose', () => disposed++);
+    },
+    render() {
+      frames++;
+    },
+    copyFramebufferToTexture() {
+      copies++;
+    },
+  } as unknown as WebGLRenderer;
+  assert.equal(blend.cut(renderer, 0.16), false);
+  blend.prepare(renderer);
+  blend.prepare(renderer);
+  assert.equal(allocated, 1);
+  assert.ok(blend.cut(renderer, 0.16, { scene, camera: main }));
+  blend.advance(0.08);
+  const progress = blend.quad.material.uniforms.progress;
+  assert.equal(progress.value, 0.5);
+  blend.advance(0);
+  assert.equal(progress.value, 0.5);
+  assert.ok(blend.quad.visible);
+  blend.advance(0.08);
+  assert.ok(!blend.quad.visible);
+  assert.ok(blend.cut(renderer, 0.19));
+  assert.equal(copies, 2);
+  assert.equal(frames, 1);
+  blend.advance(0.2);
+  width = 960;
+  assert.equal(blend.cut(renderer, 0.29), false);
+  blend.prepare(renderer);
+  assert.equal(allocated, 2);
+  assert.equal(disposed, 1);
+  ops.dispose();
+  assert.equal(disposed, 2);
+  assert.equal(blend.quad.parent, null);
+  assert.equal(blend.quad.material.uniforms.previous.value, null);
 });
