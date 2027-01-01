@@ -2044,7 +2044,6 @@ export class PitStopManager {
       this.elapsedTime += dt;
       const frame = this.getPitBoxFrame();
       const approach = computePitApproachStep(frame, physics.position, physics.speed, dt);
-      const pitLimitSpeed = 16.67; // 60 km/h FIA speed limit
 
       if (!this.hasCrossedPitEntryLine) {
         this.evaluatePitLineCrossing(this.isBoxNotified);
@@ -2075,8 +2074,7 @@ export class PitStopManager {
       const prevSpeed = physics.speed;
       physics.speed = approach.targetSpeed;
       if (inputs) inputs.brake = approach.targetSpeed < prevSpeed - 0.1 || approach.remainingFwd < 10.0 ? 1.0 : 0.0;
-      physics.gear = physics.speed > 10 ? 2 : 1;
-      physics.rpm = (approach.remainingFwd > 10.0 ? 1200 : 1000) + (physics.speed / pitLimitSpeed) * 2400;
+      physics.matchGearToSpeed();
 
       // Jack & lollipop operators roll cleanly into servicePos with stepping gait
       if (distToStop < 6.5) {

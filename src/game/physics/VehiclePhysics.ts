@@ -31,6 +31,13 @@ import {
   evaluateAeroDynamics,
 } from './AeroDynamicsMath';
 
+// Shared by powered driving and scripted sections. Seventh leaves room for
+// DRS up to 373 km/h at the 9,500 rpm simulation redline.
+const ratios = [3.25, 2.48, 2.025, 1.697, 1.45, 1.265, 1.01] as const;
+const finalDrive = 3.10;
+const rpmPerMps = (finalDrive * 60) / 2.05;
+const shiftRpm = 9350;
+
 export interface ForwardPerformance {
   readonly driveScale: number;
   readonly topSpeedReductionKmh: number;
@@ -105,14 +112,11 @@ export class VehiclePhysics {
   // Engine & Transmission
   public rpm: number = 1000;
   public engineTemp: number = 85.0;    // Engine core temperature in °C (85°C to 135°C)
-  public gear: number = 1;             // -1 = R, 0 = N, 1..6 = D
+  public gear: number = 1;             // -1 = R, 0 = N, 1..7 = D
   public isShifting: boolean = false;
   private shiftTimer: number = 0;
 
-  // Gear ratios & parameters (Calibrated for 0-100 km/h in 1.5s and 350 km/h top speed)
-  private readonly gearRatios = [3.25, 2.25, 1.68, 1.32, 1.08, 0.90];
   private readonly reverseRatio = 2.80;
-  private readonly finalDrive = 3.10;
   private readonly maxRpm = 9500;
   private readonly idleRpm = 1000;
 
@@ -646,8 +650,8 @@ export class VehiclePhysics {
     // --- 3. LONGITUDINAL DRIVE & BRAKING (EXTREME HYPERCAR ACCELERATION OR LIMP MODE) ---
     let drivingForce = 0;
     let brakeForce = 0;
-    const currentRatio = this.gear === -1 ? this.reverseRatio : (this.gearRatios[this.gear - 1] || 1.0);
-    const totalGearRatio = currentRatio * this.finalDrive;
+    const currentRatio = this.gear === -1 ? this.reverseRatio : (ratios[this.gear - 1] || 1.0);
+    const totalGearRatio = currentRatio * finalDrive;
 
     // Smooth C1-continuous shift torque taper (eliminates discrete jerk/rubber-banding during gear changes)
     let shiftTorqueFactor = 1.0;
@@ -686,7 +690,7 @@ export class VehiclePhysics {
         }
       }
     } else {
-      // IN FORWARD GEARS (1..6):
+      // IN FORWARD GEARS (1..7):
       if (inputs.throttle > 0 && !inputs.handbrake) {
         const normalizedRpm = Math.max(0, (this.rpm - this.idleRpm) / (this.maxRpm - this.idleRpm));
         const torqueEfficiency = Math.sin(normalizedRpm * Math.PI * 0.82 + 0.18) * 0.28 + 0.72;
@@ -1069,6 +1073,17 @@ export class VehiclePhysics {
     }
   }
 
+  // Autopilot moves the chassis directly in the pit lane and behind the
+  // safety car. Rejoin normal physics in a gear compatible with that speed.
+  public matchGearToSpeed(): void {
+    const shaft = Math.abs(this.speed) * rpmPerMps;
+    this.gear = 1;
+    while (this.gear < ratios.length && shaft * ratios[this.gear - 1] > shiftRpm) this.gear++;
+    this.rpm = THREE.MathUtils.clamp(shaft * ratios[this.gear - 1], this.idleRpm, this.maxRpm);
+    this.shiftTimer = 0;
+    this.isShifting = false;
+  }
+
   private updateTransmission(dt: number, throttle: number, powerFactor: number, structuralIntegrity: number = 1.0): void {
     if (this.shiftTimer > 0) {
       this.shiftTimer -= dt;
@@ -1088,8 +1103,8 @@ export class VehiclePhysics {
       return;
     }
 
-    const currentRatio = this.gearRatios[this.gear - 1] || 1.0;
-    const speedRatioRpm = (Math.abs(this.speed) * currentRatio * this.finalDrive * 60) / 2.05;
+    const currentRatio = ratios[this.gear - 1] || 1.0;
+    const speedRatioRpm = Math.abs(this.speed) * currentRatio * rpmPerMps;
 
     // Progressive Launch Clutch Model (eliminates RPM collapse and acceleration jolt)
     // In 1st gear, clutch smoothly locks up from 0 to 4.5 m/s (~16.2 km/h)
@@ -1115,17 +1130,17 @@ export class VehiclePhysics {
     this.rpm += (targetRpm - this.rpm) * (1.0 - Math.exp(-rpmResponseRate * dt));
     this.rpm = THREE.MathUtils.clamp(this.rpm + misfireOffset, this.idleRpm, effectiveMaxRpm);
 
-    // Upshift with calibrated racing speed gates per gear (screams up to 9350 RPM right at redline cusp)
-    const minUpshiftSpeed = this.gear === 1 ? 23.5 : (this.gear === 2 ? 39.0 : (this.gear === 3 ? 54.0 : (this.gear === 4 ? 68.0 : 80.0)));
-    const shiftRpmThreshold = Math.min(effectiveMaxRpm - 120, 9350 * powerFactor);
-    if (!this.isShifting && this.gear < 6 && this.rpm > shiftRpmThreshold && this.speed > minUpshiftSpeed) {
+    // Use wheel speed as well as revs so a slipping launch clutch cannot
+    // cause a false upshift. Leave a speed gap before selecting a lower gear.
+    const threshold = Math.min(effectiveMaxRpm - 120, shiftRpm * Math.max(0.78, powerFactor));
+    const lowerRpm = this.gear > 1 ? Math.abs(this.speed) * ratios[this.gear - 2] * rpmPerMps : Infinity;
+    if (!this.isShifting && this.gear > 0 && this.gear < ratios.length &&
+        this.rpm > threshold && speedRatioRpm > threshold && this.speed > 0) {
       this.gear++;
       this.isShifting = true;
       this.shiftTimer = 0.055;
       if (this.onBackfire) this.onBackfire(false);
-    }
-    // Downshift below 2800 RPM with wide hysteresis
-    else if (!this.isShifting && this.gear > 1 && this.rpm < 2800 && this.speed < minUpshiftSpeed * 0.82) {
+    } else if (!this.isShifting && lowerRpm < threshold * 0.91) {
       this.gear--;
       this.isShifting = true;
       this.shiftTimer = 0.055;

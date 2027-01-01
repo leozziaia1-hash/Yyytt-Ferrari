@@ -211,8 +211,7 @@ export class Formation {
     car.roll = car.pitch = car.lateralSpeed = car.slipRatio = 0;
     car.isDrsOpen = car.isDrsAvailable = car.isDrifting = car.isShifting = false;
     car.speed = this.pace;
-    car.gear = Math.min(6, 1 + Math.floor(car.speed / 16));
-    car.rpm = 2600 + (car.speed * 240) / car.gear;
+    car.matchGearToSpeed();
     car.steerAngle = car.visualSteerAngle = Math.atan((car.angularVelocity * car.wheelbase) / car.speed);
     for (let i = 0; i < 4; i++) car.wheelRotations[i] += (car.speed * dt) / car.rollingRadius;
     if (t <= IMPACT_HOLD + dt * 2.1) car.runoff?.reset();

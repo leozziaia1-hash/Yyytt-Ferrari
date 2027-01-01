@@ -1350,8 +1350,7 @@ export class AICarController {
     for (let i = 0; i < 4; i++) car.wheelRotations[i] += travelled / car.rollingRadius;
     this.currentInputs.brake = car.speed < prevSpeed || this.isStationaryInBox ? 0.65 : 0;
     this.currentInputs.throttle = car.speed > prevSpeed ? 0.7 : 0;
-    car.gear = Math.max(1, Math.min(6, Math.floor(car.speed / 16)));
-    car.rpm = 1700 + (130 * car.speed) / car.gear;
+    car.matchGearToSpeed();
     if (barcelona) pos.y = projectTrack(pos.x, pos.z).y + 0.35;
     this.position.set(pos.x, pos.y, pos.z);
     this.pose.locate(this.waypoints, pos.x, pos.z, car.yaw, car.speed);

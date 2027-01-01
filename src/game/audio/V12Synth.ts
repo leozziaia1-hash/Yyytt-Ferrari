@@ -119,7 +119,22 @@ export function createV12(rate: number, seed = 42012) {
     filter = 0;
   const space = new Float32Array(Math.round(rate * 0.0147));
   let delayIndex = 0;
-  function render(l: Float32Array, r: Float32Array, frame: EngineFrame) {
+  // Nine phase-aligned PCM16 loops extracted from the approved seven-speed
+  // cockpit take. Each spans a whole number of exhaust bank cycles, so the
+  // same crank angle can read adjacent layers without beating or phase resets.
+  const cycles = [32, 64, 64, 64, 128, 128, 256, 256, 512];
+  let bankPhase = 0,
+    bankGain = 0,
+    tallGear = 0;
+  function sample(data: Int16Array, band: number) {
+    const position = bankPhase * (16384 / cycles[band]);
+    const index = Math.floor(position);
+    const start = band * 16384;
+    const a = data[start + (index & 16383)];
+    const b = data[start + ((index + 1) & 16383)];
+    return (a + (b - a) * (position - index)) / 32768;
+  }
+  function render(l: Float32Array, r: Float32Array, frame: EngineFrame, bank?: Int16Array) {
     const throttle = Math.max(0, Math.min(1, frame.throttle)),
       mix = frame.mix;
     const health = Math.max(0, Math.min(1, frame.health));
@@ -134,7 +149,7 @@ export function createV12(rate: number, seed = 42012) {
     const gear = frame.gear;
     if (prevGear > 0 && gear > 0 && gear !== prevGear) {
       if (gear > prevGear) {
-        cut = 0.058;
+        cut = 0.043;
         afterfire = 0.46;
       } else {
         blip = 0.112;
@@ -233,9 +248,26 @@ export function createV12(rate: number, seed = 42012) {
         (0.012 + 0.023 * load) *
         (Math.sin(transPhase + flutter * 0.4) + 0.24 * Math.sin(2 * transPhase));
       const loudness = (0.47 + 0.28 * load + 0.15 * power) * (frame.braking ? 0.83 : 1);
-      const combustion = engine * loudness;
-      // Throttle-dependent high-frequency loss at the outlet, then a short
-      // asymmetrical first reflection. No samples repeat at a fixed gear speed.
+      let combustion = engine;
+      if (bank) {
+        bankPhase += delta * 0.5;
+        if (bankPhase >= 512) bankPhase -= 512;
+        const band = Math.max(0, Math.min(7, rpm / 2000 - 1));
+        const lower = Math.min(6, Math.floor(band));
+        const a = sample(bank, lower);
+        let tone = a + (sample(bank, lower + 1) - a) * (band - lower);
+        // The long pull in seventh has a stronger upper exhaust harmonic.
+        const resonance = gear >= 7 ? 0.76 : gear === 6 ? 0.32 : 0;
+        tallGear += (resonance * power * load - tallGear) * loadResponse;
+        if (tallGear > 0.001) tone += (sample(bank, 8) - tone) * tallGear;
+        // Keep the live misfires, induction and gearbox. The V12 layer
+        // follows the ignition cut, throttle blip and exhaust solo switch.
+        bankGain += (exhaust * (0.46 + 0.54 * health) - bankGain) * response;
+        const pressure = (0.59 + 0.73 * load) * cutLevel;
+        combustion += bankGain * (tone * pressure - engine * (0.53 + 0.27 * load) * cutLevel);
+      }
+      combustion *= loudness;
+      // Throttle-dependent high-frequency loss and an early cabin reflection.
       wet += (combustion - wet) * (0.29 + 0.3 * load + 0.16 * power);
       let v = (1 - filter) * combustion + filter * wet + whine;
       dc += (v - dc) * low;

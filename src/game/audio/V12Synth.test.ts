@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { acousticRpm, createV12, type EngineFrame } from './V12Synth';
@@ -77,4 +78,32 @@ test('Sound is independent of audio buffer length', () => {
   for (let i = 0; i < c.length; i += 128) chunked(c.subarray(i, i + 128), d.subarray(i, i + 128), frame);
   assert.deepEqual(c, a);
   assert.deepEqual(d, b);
+});
+
+test('the cockpit bank tracks live revs, responds to shifts, and respects the V12 mute', () => {
+  const bytes = readFileSync(new URL('./V12Cockpit.pcm', import.meta.url));
+  const bank = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+  assert.equal(bank.length, 9 * 16384);
+  const play = createV12(48000);
+  const left = new Float32Array(9600),
+    right = left.slice();
+  const voice = { ...frame, rpm: 14500, gear: 6, mix: 2 };
+  play(left, right, voice, bank);
+  play(left, right, voice, bank);
+  function magnitude(hz: number) {
+    let x = 0,
+      y = 0;
+    for (let i = 0; i < left.length; i++) {
+      const angle = (Math.PI * 2 * hz * i) / 48000;
+      x += left[i] * Math.cos(angle);
+      y += left[i] * Math.sin(angle);
+    }
+    return Math.hypot(x, y);
+  }
+  assert.ok(magnitude(725) > 5 * magnitude(600));
+  play(left, right, { ...voice, gear: 7, rpm: 12600 }, bank);
+  assert.ok(rms(left.subarray(900, 1700)) < rms(left.subarray(-1600)));
+  assert.ok(magnitude(630) > 3 * magnitude(725));
+  play(left, right, { ...voice, mix: 0 }, bank);
+  assert.ok(rms(left.subarray(-512)) < 0.0001);
 });

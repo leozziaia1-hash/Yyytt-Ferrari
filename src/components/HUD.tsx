@@ -12,6 +12,7 @@ import React, { useRef, useCallback, useState, useEffect } from 'react';
 import { Camera, Flame, Pause, Trophy, Disc, Maximize, Minimize, Check, Wind, LayoutGrid, Lock, Radio } from 'lucide-react';
 import { GameTelemetry, RacingGameEngine } from '../game/RacingGameEngine';
 import { TIRE_COMPOUNDS, TireCompoundType } from '../game/physics/TireCompound';
+import { acousticRpm } from '../game/audio/V12Synth';
 import { getCircuit } from '../game/circuits/CircuitRegistry';
 import { sampleTrack } from '../game/circuits/barcelona/BarcelonaLayout';
 import { computeMinimapPoint } from '../game/circuits/square/squareCircuitHelpers';
@@ -125,7 +126,7 @@ export const HUD = React.memo<HUDProps>(({
         rpmBarRef.current.style.width = `${pct}%`;
       }
       if (rpmValRef.current) {
-        rpmValRef.current.textContent = `${(t.rpm / 1000).toFixed(1)}k`;
+        rpmValRef.current.textContent = `${(acousticRpm(t.rpm) / 1000).toFixed(1)}k`;
       }
       if (practiceClock.current) practiceClock.current.textContent = formatTime(t.lapTime);
       if (radarDotRef.current) {
@@ -192,7 +193,7 @@ export const HUD = React.memo<HUDProps>(({
     };
   }, [engine]);
 
-  // RPM percentage (0% at 1000, 100% at 9500)
+  // The bar uses the simulation range. The readout shows the V12 crank speed.
   const rpmPercent = Math.min(100, Math.max(0, ((telemetryData.rpm - 1000) / 8500) * 100));
   const isRedline = telemetryData.rpm > 8700;
 
@@ -509,7 +510,7 @@ export const HUD = React.memo<HUDProps>(({
                 />
               </div>
               <span ref={rpmValRef} className={`text-[8.5px] font-mono font-bold tabular-nums ${isRedline ? 'text-red-400 animate-pulse' : 'text-neutral-400'}`}>
-                {(telemetryData.rpm / 1000).toFixed(1)}k
+                {(acousticRpm(telemetryData.rpm) / 1000).toFixed(1)}k
               </span>
             </div>
           </div>
