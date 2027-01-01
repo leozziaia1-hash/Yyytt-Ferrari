@@ -12,10 +12,57 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,400;0,600;0,700;1,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+      #gate{position:fixed;inset:0;z-index:99999;background:#0a0a0b;display:flex;align-items:center;justify-content:center;font-family:'Chakra Petch',system-ui,sans-serif;padding:24px;box-sizing:border-box}
+      #gate .box{text-align:center;max-width:340px;width:100%}
+      #gate h1{color:#fff;font-size:42px;font-weight:700;font-style:italic;letter-spacing:.04em;margin:0 0 6px}
+      #gate h1 span{color:#e10600}
+      #gate p{color:#a3a3a3;font-size:15px;margin:0 0 22px;font-family:'Plus Jakarta Sans',system-ui,sans-serif}
+      #gate input{width:100%;box-sizing:border-box;background:#17171a;border:1px solid #2e2e33;color:#fff;font-size:22px;text-align:center;letter-spacing:.35em;padding:14px 10px;border-radius:12px;outline:none;font-family:'Chakra Petch',monospace}
+      #gate input:focus{border-color:#e10600}
+      #gate button{width:100%;margin-top:14px;background:#e10600;color:#fff;border:0;font-size:17px;font-weight:700;letter-spacing:.12em;padding:14px 10px;border-radius:12px;cursor:pointer;font-family:'Chakra Petch',sans-serif}
+      #gate button:active{transform:scale(.98)}
+      #gate .err{color:#ff5a52;font-size:14px;min-height:20px;margin-top:12px;font-family:'Plus Jakarta Sans',system-ui,sans-serif}
+    </style>
   </head>
   <body class="h-full w-full bg-neutral-950 text-white overflow-hidden m-0 p-0 overscroll-none touch-none">
+    <div id="gate" role="dialog" aria-label="Acceso al juego">
+      <div class="box">
+        <h1>APEX <span>GT</span></h1>
+        <p>Introduce la contraseña para jugar</p>
+        <form id="gate-form" autocomplete="off">
+          <input id="gate-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" placeholder="••••••" aria-label="Contraseña" />
+          <button type="submit">ENTRAR</button>
+          <div class="err" id="gate-err"></div>
+        </form>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var CODE = '131028';
+        var gate = document.getElementById('gate');
+        if (sessionStorage.getItem('apexgt_unlocked') === '1') {
+          gate.style.display = 'none';
+          return;
+        }
+        document.getElementById('gate-form').addEventListener('submit', function (e) {
+          e.preventDefault();
+          var v = document.getElementById('gate-input').value.trim();
+          if (v === CODE) {
+            sessionStorage.setItem('apexgt_unlocked', '1');
+            gate.style.transition = 'opacity .35s';
+            gate.style.opacity = '0';
+            setTimeout(function () { gate.style.display = 'none'; }, 360);
+          } else {
+            document.getElementById('gate-err').textContent = 'Contraseña incorrecta. Inténtalo otra vez.';
+            document.getElementById('gate-input').value = '';
+            document.getElementById('gate-input').focus();
+          }
+        });
+        setTimeout(function () { document.getElementById('gate-input').focus(); }, 300);
+      })();
+    </script>
     <div id="root" class="h-full w-full overflow-hidden"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
