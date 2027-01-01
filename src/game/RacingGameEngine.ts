@@ -665,6 +665,7 @@ export class RacingGameEngine {
     rawDt = Math.min(Math.max(rawDt, 0.001), 0.050);
 
     if (this.isFreeCamera) {
+      this.audio.silenceRunoff();
       const moveSpeed = 65.0 * rawDt;
       const fwd = this.freeCameraInputs.forward;
       const rt = this.freeCameraInputs.right;
@@ -828,8 +829,13 @@ export class RacingGameEngine {
         this.inputs.brake > 0.1 || this.inputs.handbrake
       );
       const surface = this.physics.runoff;
-      this.audio.updateRunoff(surface?.gravel ?? 0, surface ? surface.loose - surface.gravel : 0,
-        this.isPaused ? 0 : speedMs + 12 * (surface?.wheels[2].spin ?? 0));
+      const safety = this.careerRaceManager.safety;
+      if (surface && !this.isPaused && !this.isControlsLocked && !this.physics.isManagedPitSequence &&
+          !safety.handover && !safety.recoveringPlayer && !this.operations?.intro) {
+        this.audio.updateRunoff(surface, Math.hypot(speedMs, this.physics.lateralSpeed));
+      } else {
+        this.audio.silenceRunoff();
+      }
       this.audio.updateFlatTireSound(this.physics.hasAnyPuncture, speedMs);
     }
 
@@ -926,7 +932,7 @@ export class RacingGameEngine {
     this.audio.update(this.isPaused ? 0 : this.physics.rpm * decay, 0, 0,
       this.isPaused ? 0 : Math.abs(this.physics.speed) * decay,
       this.physics.damage.engineHealth / 100, false, this.physics.gear, false);
-    this.audio.updateRunoff(0, 0, 0);
+    this.audio.silenceRunoff();
     this.audio.updateFlatTireSound(false, 0);
     if (!this._telemetryPayload.safety?.impact) this.dispatchTelemetry(Math.abs(this.physics.speed));
     this.telemetryTimer = 0.05;
@@ -2071,6 +2077,7 @@ export class RacingGameEngine {
   }
 
   private resetRunoffEffects() {
+    this.audio.silenceRunoff();
     this.impactSound = undefined;
     this.operations?.dispose();
     this.operations = undefined;

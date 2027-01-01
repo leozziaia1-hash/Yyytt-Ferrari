@@ -1,6 +1,8 @@
 import { RivalVoice, rivalGain } from './RivalVoice';
 import type { AICarController } from '../ai/AICarController';
 import type { VehiclePhysics } from '../physics/VehiclePhysics';
+import type { BarcelonaRunoff } from '../circuits/barcelona/BarcelonaRunoff';
+import { GravelAudio, GravelMix } from './GravelAudio';
 import { V12Audio } from './V12Audio';
 import { acousticRpm } from './V12Synth';
 import { loadAuthenticSkidBuffer } from './skidAudioData';
@@ -728,12 +730,66 @@ export class EngineSound {
 
   private runoffSound?: { source: AudioBufferSourceNode; gain: GainNode; tone: BiquadFilterNode };
 
-  // A low rolling bed and short, irregular impacts on the carbon floor.
-  public updateRunoff(gravel: number, grass: number, speed: number) {
+  private gravelLoad?: AbortController;
+  private gravelBuffer?: AudioBuffer;
+  private gravelAudio?: GravelAudio;
+  private gravelRelease = 0;
+  private readonly gravelMix = new GravelMix();
+  private rolling = false;
+
+  // Preload once on entering a circuit with loose surfaces, outside the
+  // physics loop. The procedural rolling sound also covers offline loads.
+  private async preloadGravel(ctx: AudioContext) {
+    const request = new AbortController();
+    this.gravelLoad = request;
+    try {
+      const response = await fetch(new URL('./gravel.wav', import.meta.url), { signal: request.signal });
+      if (!response.ok) return;
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      if (!request.signal.aborted && this.ctx === ctx) this.gravelBuffer = buffer;
+    } catch {
+      // The rolling sound retains wheelspin if the sample is unavailable.
+    }
+  }
+
+  public silenceRunoff() {
+    this.gravelAudio?.dispose();
+    this.gravelAudio = undefined;
+    this.gravelRelease = 0;
+    if (this.rolling && this.ctx) this.runoffSound?.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.015);
+    this.rolling = false;
+  }
+
+  public updateRunoff(surface: BarcelonaRunoff, speed: number) {
     const ctx = this.ctx;
-    if (!ctx || !this.masterGain) return;
+    if (!ctx || !this.masterGain || this.isMuted || !this.isEngineSoundEnabled) return;
+    if (!this.gravelLoad) void this.preloadGravel(ctx);
+    const gravel = surface.gravel;
+    const grass = surface.loose - gravel;
+    const left = surface.wheels[2], right = surface.wheels[3];
+    const spin = 0.5 * (left.spin + right.spin);
+    if (speed < 0.01) speed = 0;
+    const mix = this.gravelBuffer && gravel ? this.gravelMix : undefined;
+    mix?.read(surface, speed);
+    if (this.gravelBuffer && mix?.churn) {
+      this.gravelAudio ??= new GravelAudio(this.masterGain, this.gravelBuffer);
+      this.gravelAudio.update(mix);
+      this.gravelRelease = ctx.currentTime + 0.65;
+    } else if (this.gravelAudio) {
+      this.gravelAudio.release();
+      if (ctx.currentTime >= this.gravelRelease) {
+        this.gravelAudio.dispose();
+        this.gravelAudio = undefined;
+      }
+    }
+
+    // Keep the original bed for rolling and grass. Avoid counting rear
+    // wheelspin twice when the dedicated low-speed gravel mix is audible.
+    speed += 12 * spin * (1 - (mix?.blend ?? 0));
     const intensity = Math.min(1, speed / 32) * (gravel + grass * 0.34);
-    if (!this.runoffSound && intensity > 0 && !this.isMuted && this.isEngineSoundEnabled) {
+    if (!intensity && !this.rolling) return;
+    this.rolling = intensity > 0;
+    if (!this.runoffSound && this.rolling) {
       const source = ctx.createBufferSource(), gain = ctx.createGain(), tone = ctx.createBiquadFilter();
       const rate = ctx.sampleRate, buffer = ctx.createBuffer(1, rate * 3, rate);
       const data = buffer.getChannelData(0);
@@ -759,7 +815,7 @@ export class EngineSound {
     }
     if (!this.runoffSound) return;
     const { source, gain, tone } = this.runoffSound;
-    gain.gain.setTargetAtTime(this.isEngineSoundEnabled && !this.isMuted ? 0.75 * Math.sqrt(intensity) : 0, ctx.currentTime, 0.065);
+    gain.gain.setTargetAtTime(0.75 * Math.sqrt(intensity), ctx.currentTime, 0.065);
     tone.frequency.setTargetAtTime(470 + gravel * 6100, ctx.currentTime, 0.06);
     source.playbackRate.setTargetAtTime(0.52 + Math.min(1.18, speed / 53), ctx.currentTime, 0.08);
   }
@@ -904,6 +960,7 @@ export class EngineSound {
 
   public setEngineSoundEnabled(enabled: boolean): void {
     this.isEngineSoundEnabled = enabled;
+    if (!enabled) this.silenceRunoff();
     if (this.ctx && this.engineBusGain) {
       const t = this.ctx.currentTime;
       this.engineBusGain.gain.setTargetAtTime(enabled ? 1.0 : 0.0, t + 0.005, 0.020);
@@ -964,6 +1021,7 @@ export class EngineSound {
 
   public toggleMute(): boolean {
     this.isMuted = !this.isMuted;
+    if (this.isMuted) this.silenceRunoff();
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.masterGain.gain.linearRampToValueAtTime(this.isMuted ? 0 : 1.0, this.ctx.currentTime + 0.020);
@@ -976,6 +1034,7 @@ export class EngineSound {
   }
 
   public pause(): void {
+    this.silenceRunoff();
     if (this.engineBusGain && this.ctx) {
       try {
         this.engineBusGain.gain.setValueAtTime(0.0, this.ctx.currentTime);
@@ -990,6 +1049,10 @@ export class EngineSound {
 
   public dispose(): void {
     try {
+      this.gravelLoad?.abort();
+      this.gravelLoad = undefined;
+      this.gravelBuffer = undefined;
+      this.silenceRunoff();
       this.runoffSound?.source.stop();
       this.runoffSound?.source.disconnect();
       this.runoffSound?.gain.disconnect();
