@@ -28,42 +28,14 @@ export function wheelExchange(p: number, i: number, old: boolean) {
   };
 }
 
-// Marshals keep their independent safety tint. Pit workers share the
-// constructor's complete printed suit, including the helmet and visor.
-export class TrackWorker {
+class PitWorker {
   rig: BuiltMechanicRig;
   root: T.Group;
   motion: CrewMotion;
-  tint = new T.Color();
-  material?: T.MeshStandardMaterial;
-  constructor(seed: number, gun = false, role: 'marshal' | 'mechanic' = 'marshal') {
+  constructor(seed: number, gun = false) {
     this.rig = CrewModelRigFactory.buildPhotorealisticMechanic('tyre_tech_fl', undefined, gun);
     this.root = this.rig.proceduralBody;
     this.motion = new CrewMotion(this.rig, seed);
-    if (role === 'mechanic') return;
-    this.root.traverse((m) => {
-      if (!(m instanceof T.SkinnedMesh)) return;
-      if (!this.material) {
-        const src = m.material as T.MeshStandardMaterial;
-        const suit = (this.material = src.clone());
-        suit.customProgramCacheKey = () => 'race-personnel-v1';
-        suit.onBeforeCompile = (shader, renderer) => {
-          src.onBeforeCompile(shader, renderer);
-          shader.uniforms.uniformColour = { value: this.tint };
-          shader.fragmentShader =
-            'uniform vec3 uniformColour;\n' +
-            shader.fragmentShader.replace(
-              '#include <color_fragment>',
-              `
-            #include <color_fragment>
-            if(vSurface.x>.25 && diffuseColor.r>diffuseColor.g*1.35)
-              diffuseColor.rgb=uniformColour*(.18+diffuseColor.r*1.25);
-          `
-            );
-        };
-      }
-      m.material = this.material;
-    });
   }
   pose(
     x: number,
@@ -100,7 +72,6 @@ export class TrackWorker {
   }
   dispose() {
     this.rig.skeleton.dispose();
-    this.material?.dispose();
     this.rig.toolMesh?.traverse((m) => {
       if (m instanceof T.Mesh) {
         m.geometry.dispose();
@@ -112,7 +83,7 @@ export class TrackWorker {
 
 export class RivalService {
   group = new T.Group();
-  workers = Array.from({ length: 14 }, (_, i) => new TrackWorker(i, i < 4, 'mechanic'));
+  workers = Array.from({ length: 14 }, (_, i) => new PitWorker(i, i < 4));
   private jacks: T.Group[] = [];
   private paint = new T.MeshStandardMaterial({ metalness: 0.4, roughness: 0.37 });
   private metal = new T.MeshStandardMaterial({ color: 0x303641, metalness: 0.7, roughness: 0.22 });

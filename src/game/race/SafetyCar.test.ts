@@ -24,7 +24,7 @@ import type { ParticleSystem } from '../particles/ParticleSystem';
 
 const square = getCircuit('square_apex'),
   dt = 1 / 120;
-const far = new Vector3(-500, 0, -500);
+
 function rival(circuit = square, index = 1) {
   const ai = new AICarController(RACE_TEAMS[index], 'hard', 'medium', 9, {
     group: new Group(),
@@ -40,6 +40,7 @@ function rival(circuit = square, index = 1) {
   ai.hasReactedToLights = true;
   return ai;
 }
+const far = new Vector3(-500, 0, -500);
 function drive(a: AICarController) {
   a.update(dt, far, 0, [a], null as unknown as ParticleSystem, true, false);
 }
@@ -50,6 +51,12 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
       pose = new TrackPose(),
       car = rival(circuit);
     const removed: number[] = [];
+    sc.debris = {
+      manageIncident(site, expired) {
+        if (expired) removed.push(site.x);
+        return !expired;
+      },
+    };
     const phases = new Set<string>();
     sc.report(0, -130, 69);
     sc.step(dt, circuit, pose, 0, true, [car]);
@@ -58,7 +65,7 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
     sc.report(2, -131, 85);
     let minimum = Infinity;
     for (let i = 0; i < 120 * 195; i++) {
-      const fault = sc.step(dt, circuit, pose, 0, true, [car], (x) => removed.push(x));
+      const fault = sc.step(dt, circuit, pose, 0, true, [car]);
       assert.equal(fault, undefined);
       phases.add(sc.phase);
       if (!sc.active) break;
@@ -178,7 +185,7 @@ test('the contact patch stays on terrain across heave, pitch, roll, runoff and c
   assert.ok(Math.abs(shadow.geometry.attributes.position.getY(0)) < 1e-6);
 });
 
-test('director shows a moving course car, hands back the camera and clears the crew on reset', () => {
+test('a rival crash leaves the driving camera in place and the pit crew still services cars', () => {
   const scene = new Scene(),
     cam = new PerspectiveCamera(),
     pose = new TrackPose();
@@ -190,21 +197,23 @@ test('director shows a moving course car, hands back the camera and clears the c
   const sc = race.safety;
   sc.report(0, -130, 85);
   sc.step(dt, square, pose, 0, false, [ai]);
-  assert.notEqual(ops.update(race, 0.02, cam, far, false), cam);
+  ops.update(race, 0.02);
   const start = ops.vehicle.position.clone();
-  assert.ok(ops.trackside);
-  const remaining = ops.intro;
-  ops.update(race, 0, cam, far, false);
-  assert.equal(ops.intro, remaining);
+  const uniforms: string[] = [];
+  scene.traverseVisible((object) => {
+    if (object.name === 'CrewSuit') uniforms.push(object.name);
+  });
+  assert.deepEqual(uniforms, []);
+  assert.equal(ops.decisionCamera(sc.repairPending, cam), cam);
+  assert.ok(ops.vehicle.visible);
   for (let i = 1; i <= 240; i++) {
     sc.step(1 / 30, square, pose, 0, false, [ai]);
-    const view = ops.update(race, 1 / 30, cam, far, false);
-    if (i < 240) assert.notEqual(view, cam);
-    assert.ok(view.position.toArray().every(Number.isFinite));
+    ops.update(race, 1 / 30);
+    assert.equal(ops.decisionCamera(sc.repairPending, cam), cam);
     if (i === 210) assert.equal(sc.handover > 0, true);
   }
   assert.ok(sc.travel < 0.01);
-  assert.equal(ops.update(race, 0.02, cam, far, false), cam);
+  ops.update(race, 0.02);
   assert.ok(ops.vehicle.visible);
   assert.ok(ops.vehicle.position.distanceTo(start) > 40);
   ai.isInPitLane = ai.isStationaryInBox = true;
@@ -229,7 +238,7 @@ test('director shows a moving course car, hands back the camera and clears the c
   });
   assert.ok(crew >= 14);
   race.safety = new SafetyCar();
-  assert.equal(ops.update(race, 0.02, cam, far, false), cam);
+  ops.update(race, 0.02);
   assert.ok(!ops.vehicle.visible);
   ops.dispose();
   assert.equal(scene.children.length, 0);
@@ -477,15 +486,20 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
   }
 }
 
-test('overlapping incidents age concurrently and a stuck crew cannot hold the safety car forever', () => {
+test('overlapping incidents clear once on the race clock without rendering', () => {
   const sc = new SafetyCar(),
     pose = new TrackPose();
   const cleaned: number[] = [];
+  sc.debris = {
+    manageIncident(site, expired) {
+      if (expired) cleaned.push(site.x);
+      return !expired;
+    },
+  };
   sc.report(0, -130, 90);
   sc.report(82, -130, 90);
   for (let i = 0; i < 12000; i++) {
-    sc.recoveryPending = true;
-    sc.step(dt, square, pose, 0, true, [], (x) => cleaned.push(x));
+    sc.step(dt, square, pose, 0, true, []);
     if (i === 970) assert.deepEqual(cleaned, [0, 82]);
     if (!sc.active) break;
   }
@@ -493,7 +507,7 @@ test('overlapping incidents age concurrently and a stuck crew cannot hold the sa
   assert.deepEqual(cleaned, [0, 82]);
 });
 
-test('a second collision during the train gets a fresh decision and a fresh camera clock', () => {
+test('a second collision during the train gets a fresh decision without a camera cut', () => {
   const race = new CareerRaceManager(new Scene(), { gridSize: 2, totalLaps: 9 });
   race.setCircuit(square);
   const ops = new RaceOperations(new Scene(), 0);
@@ -502,13 +516,13 @@ test('a second collision during the train gets a fresh decision and a fresh came
     cam = new PerspectiveCamera();
   sc.report(0, -130, 85);
   sc.step(9, square, pose, 0, false, []);
-  ops.update(race, dt, cam, far, false);
-  assert.ok(!ops.trackside);
+  ops.update(race, dt);
+  assert.equal(ops.decisionCamera(sc.repairPending, cam), cam);
   sc.report(80, -130, 95, true);
   sc.step(dt, square, pose, 0, false, []);
-  const view = ops.update(race, dt, cam, far, false);
-  assert.ok(ops.trackside && sc.repairPending && view !== cam);
-  assert.ok(view.position.toArray().every(Number.isFinite));
+  ops.update(race, dt);
+  assert.ok(sc.repairPending);
+  assert.equal(ops.decisionCamera(sc.repairPending, cam), cam);
   assert.equal(sc.sites.length, 1);
   assert.equal(sc.incident?.x, 80);
   ops.dispose();
@@ -545,14 +559,14 @@ for (const aspect of [0.48, 2.1])
     [850, -71],
     [1010, 27],
   ])
-    test('cleanup tracks a real endplate at ' + at + ' m and aspect ' + aspect, () => {
+    test('a detached endplate clears without changing camera at ' + at + ' m and aspect ' + aspect, () => {
       const scene = new Scene(),
         cam = new PerspectiveCamera(60, aspect, 0.1, 500);
       const debris = new DebrisRigidBodySystem();
       const race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
       const circuit = getCircuit('barcelona_catalunya');
       race.setCircuit(circuit);
-      const ops = new RaceOperations(scene, 0, debris),
+      const ops = new RaceOperations(scene, 0),
         pose = new TrackPose();
       const pos = sampleTrack(at),
         x = pos.x - lateral * pos.dz,
@@ -571,23 +585,16 @@ for (const aspect of [0.48, 2.1])
       scene.add(debris.group);
       const sc = race.safety;
       sc.report(x, z, 92);
-      let peak = 0;
+      sc.debris = debris;
+      const original = piece.position.clone();
       for (let i = 0; i < 241; i++) {
-        sc.step(1 / 30, circuit, pose, 0, false, [], (sx, sz) => debris.sweep(sx, sz));
-        const view = ops.update(race, 1 / 30, cam, far, false);
-        if (i >= 87 && i <= 171) {
-          view.updateMatrixWorld(true);
-          const screen = piece.position.clone().project(view);
-          assert.ok(
-            Math.max(Math.abs(screen.x), Math.abs(screen.y)) < 0.9 && Math.abs(screen.z) < 1,
-            screen.toArray().join(',')
-          );
-          assert.ok(piece.parent, 'the panel stays attached through the entire lift');
-          peak = Math.max(peak, piece.position.y - ground);
-        }
+        sc.step(1 / 30, circuit, pose, 0, false, []);
+        ops.update(race, 1 / 30);
+        assert.equal(ops.decisionCamera(sc.repairPending, cam), cam);
+        assert.deepEqual(piece.position, original);
+        if (i < 239) assert.equal(piece.parent, debris.group);
       }
       assert.equal(piece.parent, null);
-      assert.ok(peak > 0.53);
       assert.equal(debris.getActiveCount(), 0);
       ops.dispose();
     });
@@ -704,7 +711,7 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
       for (let i = 0; i < 8000; i++) {
         sc.step(1 / 30, circuit, pose, 0, false, []);
         if (sc.remaining > 650) continue;
-        ops.update(race, 1 / 30, cam, far, false);
+        ops.update(race, 1 / 30);
         const p = ops.vehicle.position;
         if (sc.leaving) {
           if (previous) assert.ok(p.distanceTo(previous) < 1.4, 'continuous pit route');
@@ -746,10 +753,10 @@ test('penalties survive the green flag and a returned position stays legal', () 
   }
 });
 
-test('scattered pieces require physical pickup and unrelated debris survives', () => {
+test('clearing debris uses the incident radius and leaves unrelated hazards in play', () => {
   const scene = new Scene(),
     debris = new DebrisRigidBodySystem(),
-    ops = new RaceOperations(scene, 0, debris);
+    ops = new RaceOperations(scene, 0);
   const race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
   race.setCircuit(square);
   const sc = race.safety,
@@ -766,18 +773,13 @@ test('scattered pieces require physical pickup and unrelated debris survives', (
     );
     return mesh;
   });
-  const lifted = new Set<Group>();
-  debris.sweep(0, -130);
-  assert.equal(debris.getActiveCount(), 5);
+  sc.debris = debris;
   sc.report(0, -130, 85);
-  for (let i = 0; i < 520; i++) {
-    sc.step(1 / 30, square, pose, 0, false, [], (x, z) => debris.sweep(x, z));
-    ops.update(race, 1 / 30, cam, far, false);
-    if (i === 247) assert.equal(sc.snapshot()?.cleanup, true);
-    for (const part of parts) if (part.position.y > 0.6) lifted.add(part);
+  for (let i = 0; i < 241; i++) {
+    sc.step(1 / 30, square, pose, 0, false, []);
+    if (i === 200) assert.equal(sc.snapshot()?.cleanup, true);
   }
   assert.equal(sc.snapshot()?.cleanup, false);
-  assert.equal(lifted.size, 4);
   assert.equal(debris.getActiveCount(), 1);
   assert.equal(parts[4].parent, debris.group);
   ops.dispose();
@@ -811,72 +813,27 @@ test('a disputed pass is settled at the chequered flag and not charged twice', (
   sc.step(dt, square, pose, 0, false, [car]);
   car.distanceAlongTrack = square.totalLength - 6;
   assert.equal(sc.step(dt, square, pose, 0, false, [car]), undefined);
-  assert.equal(
-    sc.step(dt, square, pose, 0, false, [car], undefined, undefined, 9, true),
-    'Adelantamiento bajo SC'
-  );
-  assert.equal(sc.step(dt, square, pose, 0, false, [car], undefined, undefined, 9, true), undefined);
+  assert.equal(sc.step(dt, square, pose, 0, false, [car], undefined, 9, true), 'Adelantamiento bajo SC');
+  assert.equal(sc.step(dt, square, pose, 0, false, [car], undefined, 9, true), undefined);
 });
 
-test('a failed trackside draw restores visibility, keeps the prompt and falls back once per incident', (t) => {
-  const scene = new Scene(),
-    cam = new PerspectiveCamera(),
-    pose = new TrackPose();
-  const ops = new RaceOperations(scene, 0),
-    player = new Group();
-  const race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
-  race.setCircuit(square);
-  const ai = rival();
-  race.aiCars = [ai];
-  race.safety.report(0, -130, 92, true);
-  race.safety.step(dt, square, pose, 0, false, [ai]);
-  const log = t.mock.method(console, 'error', () => {});
-  let failed = 0,
-    rendered = 0;
-  const renderer = {
-    render(_scene: Scene, view: PerspectiveCamera) {
-      if (view !== cam) {
-        failed++;
-        throw new Error('test cutaway error');
-      }
-      assert.ok(ai.carModel.group.visible && player.visible);
-      rendered++;
-    },
-  } as unknown as import('three').WebGLRenderer;
-  for (let i = 0; i < 5; i++) ops.renderRace(renderer, scene, race, dt, cam, player, false);
-  assert.equal(failed, 1);
-  assert.equal(log.mock.callCount(), 1);
-  assert.equal(rendered, 5);
-  assert.ok(race.safety.repairPending && !race.safety.recoveryPending);
-  race.safety.step(8, square, pose, 0, false, [ai]);
-  ops.renderRace(renderer, scene, race, dt, cam, player, false);
-  assert.ok(ops.vehicle.visible);
-  ops.dispose();
-});
-
-test('debris pressure preserves a carried panel until unloading, then invalidates an abandoned load', () => {
+test('debris pressure evicts the oldest fragments without leaving any attached at reset', () => {
   const debris = new DebrisRigidBodySystem(8);
-  const add = (x: number) =>
+  const pieces = Array.from({ length: 15 }, (_, x) => {
+    const part = new Group();
     debris.spawnDetachedPart(
       'fw_main_l',
-      new Group(),
+      part,
       new Vector3(x, 0.06, -130),
       new Quaternion(),
       new VehiclePhysics(x, -130, 0)
     );
-  add(0);
-  const first = debris.reserve(0, -130)!;
-  debris.carry(first, new Vector3(0, 0.6, -130), 1, 0);
-  for (let i = 0; i < 14; i++) add(42 + i);
-  debris.sweep(0, -130);
-  assert.ok(debris.hasLoad(first));
+    return part;
+  });
   assert.equal(debris.getActiveCount(), 8);
-  debris.unload(first);
-  assert.ok(!debris.hasLoad(first));
-  assert.equal(debris.getActiveCount(), 7);
-  const other = debris.reserve(50, -130)!;
+  assert.ok(pieces.slice(0, 7).every((p) => !p.parent));
   debris.clear();
-  assert.ok(!debris.hasLoad(other));
+  assert.ok(pieces.every((p) => !p.parent));
 });
 
 test('a terminal wall strike opens the repair decision even below the usual closing-speed threshold', () => {

@@ -39,7 +39,7 @@ export const TouchControls = React.memo<TouchControlsProps>(({
   engine,
   isFreeCamera = false,
 }) => {
-  const [trackside, setTrackside] = useState(false);
+  const [controlsLocked, setControlsLocked] = useState(false);
   const [steerState, setSteerState] = useState<'left' | 'right' | 'none'>('none');
   const [isGasActive, setIsGasActive] = useState(false);
   const [isBrakeActive, setIsBrakeActive] = useState(false);
@@ -52,12 +52,12 @@ export const TouchControls = React.memo<TouchControlsProps>(({
   useEffect(() => {
     if (!engine) return;
     const initial = engine.getTelemetry();
-    setTrackside(!!initial.safety?.trackside);
+    setControlsLocked(!!(initial.safety?.impact || initial.safety?.handover || initial.safety?.repairSeconds !== undefined));
     setInternalDrsOpen(initial.isDrsOpen);
     setInternalDrsAvailable(initial.isDrsAvailable);
     setInternalBoxRequested(initial.isBoxRequested);
     const unsub = engine.subscribeTelemetry((t) => {
-      setTrackside(!!t.safety?.trackside);
+      setControlsLocked(!!(t.safety?.impact || t.safety?.handover || t.safety?.repairSeconds !== undefined));
       setInternalDrsOpen((prev) => (prev !== t.isDrsOpen ? t.isDrsOpen : prev));
       setInternalDrsAvailable((prev) => (prev !== t.isDrsAvailable ? t.isDrsAvailable : prev));
       setInternalBoxRequested((prev) => (prev !== t.isBoxRequested ? t.isBoxRequested : prev));
@@ -221,7 +221,7 @@ export const TouchControls = React.memo<TouchControlsProps>(({
 
   // A cutaway unmounts the pedals, so no pointer-up event is guaranteed.
   useEffect(() => {
-    if (!trackside) return;
+    if (!controlsLocked) return;
     steerPointerIdRef.current = null;
     rightPointerMap.current.clear();
     setSteerState('none');
@@ -229,9 +229,9 @@ export const TouchControls = React.memo<TouchControlsProps>(({
     setIsGasActive(false);
     setIsDriftActive(false);
     onInputChangeRef.current({ steering: 0, throttle: 0, brake: 0, handbrake: false });
-  }, [trackside]);
+  }, [controlsLocked]);
 
-  if (trackside) return null;
+  if (controlsLocked) return null;
   if (isFreeCamera) {
     return (
       <div data-touch-pedals="" className="absolute inset-x-0 bottom-0 h-[65vh] flex justify-between items-end p-4 pointer-events-none select-none z-30 touch-none">

@@ -315,41 +315,31 @@ export const HUD = React.memo<HUDProps>(({
     );
   }
 
-  if (telemetryData.safety?.trackside) {
-    const { handover: remaining = 0, repairSeconds, repaired } = telemetryData.safety;
+  if (telemetryData.safety?.repairSeconds !== undefined) {
+    const { repairSeconds } = telemetryData.safety;
     return (
       <div className="absolute inset-0 z-40 pointer-events-none text-white">
-        <div className="absolute top-3 inset-x-3 flex items-start justify-between">
-          <div className="rounded-md overflow-hidden bg-neutral-950/85 text-[11px] font-bold">
-            <div className="bg-amber-300 text-black px-3 py-1 tracking-wider">SAFETY CAR · {remaining > 2.2 ? 'LIMPIEZA EN PISTA' : 'REAGRUPAMIENTO'}</div>
-            <div className="px-3 py-1 tabular-nums">Retomas el control en {Math.ceil(remaining)} s</div>
-          </div>
-          <button type="button" className="pointer-events-auto p-2 rounded-lg bg-black/70" aria-label="Pausa" onClick={onOpenPause}>
-            <Pause className="w-5 h-5" />
-          </button>
-        </div>
-        {repairSeconds !== undefined ? (
-          <section aria-label="Asistencia tras el accidente" className="absolute bottom-3 inset-x-3 mx-auto max-w-md rounded-xl bg-neutral-950/95 border border-white/15 p-3 text-center text-xs font-bold">
-            <p className="mb-2 tabular-nums">{telemetryData.isTotaled ? 'Daño crítico' : 'Accidente'} · Reparación automática en {Math.ceil(repairSeconds)} s</p>
-            <div className="flex items-stretch justify-center gap-2">
-              <button type="button" onClick={() => engine?.chooseCrashRecovery(true)}
-                className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-amber-300 text-black px-2">
-                Reparar y volver en última posición <span className="block text-[10px] opacity-70">A / Intro</span>
+        <button type="button" className="absolute top-3 right-3 pointer-events-auto p-2 rounded-lg bg-black/70" aria-label="Pausa" onClick={onOpenPause}>
+          <Pause className="w-5 h-5" />
+        </button>
+        <section aria-label="Asistencia tras el accidente" className="absolute bottom-3 inset-x-3 mx-auto max-w-md rounded-xl bg-neutral-950/95 border border-white/15 p-3 text-center text-xs font-bold">
+          <p className="mb-2 tabular-nums">{telemetryData.isTotaled ? 'Daño crítico' : 'Accidente'} · Reparación automática en {Math.ceil(repairSeconds)} s</p>
+          <div className="flex items-stretch justify-center gap-2">
+            <button type="button" onClick={() => engine?.chooseCrashRecovery(true)}
+              className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-amber-300 text-black px-2">
+              Reparar y volver en última posición <span className="block text-[10px] opacity-70">A / Intro</span>
+            </button>
+            {!telemetryData.isTotaled && (
+              <button type="button" onClick={() => engine?.chooseCrashRecovery(false)}
+                className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-white/15 px-2">
+                Seguir con daños <span className="block text-[10px] opacity-70">B / N</span>
               </button>
-              {!telemetryData.isTotaled && (
-                <button type="button" onClick={() => engine?.chooseCrashRecovery(false)}
-                  className="pointer-events-auto flex-1 min-h-12 rounded-lg bg-white/15 px-2">
-                  Seguir con daños <span className="block text-[10px] opacity-70">B / N</span>
-                </button>
-              )}
-              {onReturnToModes && (
-                <button type="button" className="pointer-events-auto rounded-lg bg-white/15 px-3" onClick={onReturnToModes}>Salir a modos</button>
-              )}
-            </div>
-          </section>
-        ) : repaired && (
-          <div role="status" className="absolute bottom-4 inset-x-3 mx-auto w-fit rounded-lg bg-black/85 px-4 py-2 text-xs font-bold">Coche reparado · Al final de la fila</div>
-        )}
+            )}
+            {onReturnToModes && (
+              <button type="button" className="pointer-events-auto rounded-lg bg-white/15 px-3" onClick={onReturnToModes}>Salir a modos</button>
+            )}
+          </div>
+        </section>
       </div>
     );
   }
@@ -669,8 +659,8 @@ export const HUD = React.memo<HUDProps>(({
         <div className="self-center empty:hidden flex flex-col gap-1 items-center text-[10px] sm:text-xs font-semibold max-w-[92vw] min-[740px]:max-w-[calc(100vw-510px)] min-[740px]:absolute min-[740px]:top-[calc(100%+6px)] z-30" role="status">
           {telemetryData.safety && <div className={`rounded px-2 py-1 text-center font-bold tabular-nums text-black ${telemetryData.safety.phase==='green'?'bg-emerald-400':'bg-amber-300'}`}>
             {telemetryData.safety.phase==='green' ? 'BANDERA VERDE · RELANZAMIENTO' : <>
-              <div>{telemetryData.safety.phase==='in'?'SC SE RETIRA':'SAFETY CAR'} · {telemetryData.safety.handover?'REAGRUPAMIENTO':'SIN ADELANTAR'}</div>
-              <div>{telemetryData.safety.handover ? 'Retomas el control en '+Math.ceil(telemetryData.safety.handover)+' s' : telemetryData.safety.warning || (telemetryData.safety.cleanup?'Comisarios en pista':telemetryData.safety.phase==='in'?'Espera la bandera verde':telemetryData.safety.gap>0&&telemetryData.safety.gap<110?'A '+telemetryData.safety.gap+' m del SC':'Sigue al coche de delante')} · {telemetryData.safety.remaining} m</div>
+              <div>{telemetryData.safety.phase==='in'?'SC SE RETIRA':'SAFETY CAR'} · {telemetryData.safety.repaired?'REPARADO · AL FINAL DE LA FILA':telemetryData.safety.handover?'REAGRUPAMIENTO':'SIN ADELANTAR'}</div>
+              <div>{telemetryData.safety.handover ? 'Retomas el control en '+Math.ceil(telemetryData.safety.handover)+' s' : telemetryData.safety.warning || (telemetryData.safety.cleanup?'Precaución en pista':telemetryData.safety.phase==='in'?'Espera la bandera verde':telemetryData.safety.gap>0&&telemetryData.safety.gap<110?'A '+telemetryData.safety.gap+' m del SC':'Sigue al coche de delante')} · {telemetryData.safety.remaining} m</div>
             </>}
           </div>}
           {telemetryData.penaltyAlert&&<span className="rounded border-l-2 border-rose-500 bg-black/85 px-2 py-1 text-white">+5 s · {telemetryData.penaltyAlert.subtext}</span>}

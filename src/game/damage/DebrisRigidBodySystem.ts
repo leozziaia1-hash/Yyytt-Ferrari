@@ -42,20 +42,10 @@ interface ActiveDebrisEntry {
   punctureRisk: number;
   originX: number;
   originZ: number;
-  reserved?: MarshalLoad;
-  collectedFrom?: THREE.Vector3;
-  restRotation?: THREE.Quaternion;
-  stowed?: boolean;
   lastKickTime: number;
   lastSlideFxTime: number;
   ownerTag: string;
 }
-
-export type MarshalLoad = {
-  parts: ActiveDebrisEntry[];
-  centre: THREE.Vector3;
-  large: boolean;
-};
 
 export class DebrisRigidBodySystem {
   public readonly group = new THREE.Group();
@@ -86,9 +76,7 @@ export class DebrisRigidBodySystem {
   }
 
   private evict() {
-    // A second impact must not steal a piece from a marshal's hands.
-    const free = this.active.findIndex((e) => !e.reserved);
-    const [entry] = this.active.splice(Math.max(0, free), 1);
+    const entry = this.active.shift()!;
     this.removeEntry(entry);
   }
 
@@ -109,37 +97,15 @@ export class DebrisRigidBodySystem {
     return pending;
   }
 
-  // After the last safe departure time, clear stranded pieces outside
-  // the shot. Leave every load still in a worker's hands alone.
-  clearOffCamera(site: RecoverySite, view: THREE.Frustum) {
-    for (let i = this.active.length - 1; i >= 0; i--) {
-      const e = this.active[i];
-      if (e.site !== site || e.reserved) continue;
-      this.bounds.center.copy(e.root.position);
-      this.bounds.radius = Math.hypot(e.halfX, e.halfY, e.halfZ) + 1;
-      if (view.intersectsSphere(this.bounds)) continue;
-      this.removeEntry(e);
-      this.active.splice(i, 1);
-    }
-  }
-  private readonly bounds = new THREE.Sphere();
-
   // Follow the most substantial detached panel through flight. Associate by
   // break point as well as landing point, so a long slide isn't lost.
-  public focus(
-    x: number,
-    z: number,
-    owner?: string,
-    site?: RecoverySite,
-    blocked?: (x: number, z: number) => boolean
-  ) {
+  public focus(x: number, z: number, owner?: string) {
     let choice: ActiveDebrisEntry | undefined;
     let best = -Infinity;
     for (const e of this.active) {
-      if (e.reserved || e.collectedFrom || (owner && e.ownerTag !== owner)) continue;
+      if (owner && e.ownerTag !== owner) continue;
       const d = Math.min(Math.hypot(e.originX - x, e.originZ - z), Math.hypot(e.body.x - x, e.body.z - z));
-      if (site ? e.site !== site : d > 12) continue;
-      if (blocked?.(e.body.x, e.body.z)) continue;
+      if (d > 12) continue;
       const score = e.body.mass + e.body.radius - 0.06 * d;
       if (score > best) {
         choice = e;
@@ -147,98 +113,6 @@ export class DebrisRigidBodySystem {
       }
     }
     return choice?.root;
-  }
-
-  public reserve(
-    x: number,
-    z: number,
-    site?: RecoverySite,
-    blocked?: (x: number, z: number) => boolean
-  ): MarshalLoad | undefined {
-    const lead = this.focus(x, z, undefined, site, blocked);
-    if (!lead) return;
-    const first = this.active.find((e) => e.root === lead)!;
-    const parts = [first];
-
-    const large = Math.max(first.halfX, first.halfY, first.halfZ) > 0.35;
-    for (const e of this.active) {
-      if (large || parts.length >= 4) break;
-      if (
-        e === first ||
-        e.site !== first.site ||
-        blocked?.(e.body.x, e.body.z) ||
-        e.reserved ||
-        e.collectedFrom ||
-        e.root.position.distanceToSquared(lead.position) > 1.15 ** 2 ||
-        Math.max(e.halfX, e.halfY, e.halfZ) > 0.35
-      )
-        continue;
-
-      parts.push(e);
-    }
-    const load = { parts, centre: lead.position.clone(), large };
-    for (const e of parts) e.reserved = load;
-    return load;
-  }
-
-  public carry(load: MarshalLoad, grip: THREE.Vector3, progress: number, yaw: number) {
-    if (progress <= 0) return;
-    let height = 0;
-    for (const e of load.parts) {
-      if (e.root.parent !== this.group || e.reserved !== load) continue;
-      if (!e.collectedFrom) {
-        // A bouncing panel can escape the bundle between dispatch and pickup.
-        // Leave it available for another marshal instead of pulling it through air.
-        if (e.root.position.distanceToSquared(grip) > 1.85 ** 2) {
-          e.reserved = undefined;
-          continue;
-        }
-        e.collectedFrom = e.root.position.clone();
-        e.restRotation = e.root.quaternion.clone();
-      }
-      const thickness = Math.min(e.halfX, e.halfY, e.halfZ);
-      this._scratchPos.copy(grip);
-      this._scratchPos.y += height + thickness;
-      height += 2 * thickness + 0.008;
-      e.root.position.lerpVectors(e.collectedFrom, this._scratchPos, progress);
-      e.root.position.y += (load.large ? 0.11 : 0.055) * Math.sin(Math.PI * progress);
-      this._scratchAxis.set(0, 0, 0).setComponent(e.thinAxis, 1);
-      this._scratchAlignQuat.setFromUnitVectors(this._scratchAxis, this._scratchWorldUp);
-      this._scratchEuler.set(0, yaw + (e.halfZ > e.halfX ? Math.PI / 2 : 0), 0);
-      this._scratchAlignQuat.premultiply(this._scratchDeltaEuler.setFromEuler(this._scratchEuler));
-      e.root.quaternion.slerpQuaternions(e.restRotation!, this._scratchAlignQuat, progress);
-      e.stowed = progress >= 1;
-    }
-  }
-
-  public hasLoad(load: MarshalLoad) {
-    return load.parts.some((e) => e.reserved === load && e.root.parent === this.group);
-  }
-
-  public unload(load: MarshalLoad) {
-    for (const e of load.parts) {
-      const i = this.active.indexOf(e);
-      if (i < 0 || e.reserved !== load) continue;
-      e.reserved = undefined;
-      if (!e.stowed) {
-        if (e.collectedFrom) e.root.position.copy(e.collectedFrom);
-        if (e.restRotation) e.root.quaternion.copy(e.restRotation);
-        e.collectedFrom = e.restRotation = undefined;
-        continue;
-      }
-      this.removeEntry(e);
-      this.active.splice(i, 1);
-    }
-  }
-
-  // Never delete an uncollected part based only on its spawn coordinates.
-  public sweep(x: number, z: number, radius = 12) {
-    for (let i = this.active.length - 1; i >= 0; i--) {
-      const e = this.active[i];
-      if (e.reserved || !e.stowed || Math.hypot(e.originX - x, e.originZ - z) > radius) continue;
-      this.removeEntry(e);
-      this.active.splice(i, 1);
-    }
   }
 
   public getActiveCount(): number {
@@ -379,7 +253,6 @@ export class DebrisRigidBodySystem {
     for (let i = 0; i < count; i++) {
       const entry = this.active[i];
       const b = entry.body;
-      if (entry.collectedFrom) continue;
       if (b.isSleeping) continue;
       const groundY = typeof floor === 'function' ? floor(b.x, b.z) : floor;
 
@@ -523,7 +396,7 @@ export class DebrisRigidBodySystem {
 
     for (let i = 0; i < count; i++) {
       const entry = this.active[i];
-      if (entry.site || entry.collectedFrom || now - entry.lastKickTime < 0.75) continue;
+      if (entry.site || now - entry.lastKickTime < 0.75) continue;
 
       const b = entry.body;
       for (let w = 0; w < wheelWorldPositions.length; w++) {

@@ -5,8 +5,6 @@ import {
   BoxGeometry,
   Vector3,
   Quaternion,
-  Frustum,
-  Matrix4,
   Mesh,
   InstancedMesh,
   InstancedBufferGeometry,
@@ -28,10 +26,9 @@ import { RaceOperations } from './RaceOperations';
 import { ImpactReplay } from './ImpactReplay';
 import { GridCar, type GridTemplate } from '../models/GridCar';
 import { TrackPose } from '../ai/Racecraft';
-import { RECOVERY_LIMIT } from './SafetyCar';
 
 const tick = 1 / 120;
-function setup(id: string) {
+function setup(id: string, replay = new ImpactReplay()) {
   const circuit = getCircuit(id);
   const scene = new Scene(),
     race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
@@ -50,7 +47,6 @@ function setup(id: string) {
   race.aiCars = [rival];
   race.startRace(player);
   race.onLightsOut();
-  const replay = new ImpactReplay();
   race.onPlayerImpact = (...args) => replay.begin(player, race.aiCars, ...args);
   let particleSeconds = 0;
   const particles = {
@@ -77,7 +73,8 @@ for (const [id, fps, aspect, pair] of [
   ['barcelona_catalunya', 120, 9 / 16, true],
 ] as const) {
   test(id + ' plays a single staged impact before the repair clock runs', () => {
-    const { player, rival, race, replay, circuit, particles, step, particleTime } = setup(id);
+    const ops = new RaceOperations(new Scene(), 0);
+    const { player, rival, race, replay, circuit, particles, step, particleTime } = setup(id, ops.impact);
     const collisions = new CollisionSubsystem(),
       debris = new DebrisRigidBodySystem();
     const group = new Group(),
@@ -149,15 +146,24 @@ for (const [id, fps, aspect, pair] of [
     assert.ok(Math.abs(particleTime() - replay.time) < 1e-6);
     assert.deepEqual(player.position, atImpact);
     assert.equal(race.totalRaceTime, time);
-    replay.reset();
+    const main = new PerspectiveCamera(60, aspect);
+    const lastView = replay.camera.position.clone();
+    ops.finishImpact();
     if (pair) assert.equal(rival.carModel.group.visible, false);
     step();
     assert.ok(!race.playerDone && race.safety.repairPending);
     assert.ok(race.safety.snapshot()!.repairSeconds! > 5.95);
+    assert.equal(ops.decisionCamera(race.safety.repairPending, main), replay.camera);
+    assert.deepEqual(replay.camera.position, lastView);
+    race.safety.chooseRepair(true);
+    for (let i = 0; i < 20; i++) step();
+    assert.ok(race.safety.repaired && !race.safety.repairPending);
+    assert.equal(ops.decisionCamera(race.safety.repairPending, main), main);
+    ops.dispose();
   });
 }
 
-test('marshal cut and warmup preserve the exhaust light and restore scene state after failed rendering', () => {
+test('impact warmup preserves the exhaust light and restores scene state after failed rendering', () => {
   const { scene, race, player, step } = setup('square_apex');
   race.reportImpact(player, 0, -130, 110, player);
   step();
@@ -174,7 +180,7 @@ test('marshal cut and warmup preserve the exhaust light and restore scene state 
   const smoke = new Mesh(new InstancedBufferGeometry());
   smoke.geometry.instanceCount = 0;
   scene.add(body, sparks, smoke);
-  let warming = true;
+
   const renderer = {
     getScissor() {},
     getScissorTest() {
@@ -188,21 +194,16 @@ test('marshal cut and warmup preserve the exhaust light and restore scene state 
         if (node === exhaust) seen = true;
       });
       assert.ok(seen);
-      assert.equal(exhaust.intensity, warming ? 7 : 0);
-      assert.equal(mesh.visible, warming);
-      assert.equal(sparks.visible, warming);
-      assert.equal(sparks.count, warming ? 1 : 0);
-      assert.equal(smoke.geometry.instanceCount, warming ? 1 : 0);
-      assert.equal(sparks.frustumCulled, !warming);
+      assert.equal(exhaust.intensity, 7);
+      assert.equal(mesh.visible, true);
+      assert.equal(sparks.visible, true);
+      assert.equal(sparks.count, 1);
+      assert.equal(smoke.geometry.instanceCount, 1);
+      assert.equal(sparks.frustumCulled, false);
       throw Error('interrupted draw');
     },
   } as unknown as WebGLRenderer;
   assert.throws(() => ops.warmup(renderer, scene, [sparks, smoke]), /interrupted draw/);
-  warming = false;
-  assert.throws(
-    () => ops.renderCleanup(renderer, scene, new PerspectiveCamera(), race, body),
-    /interrupted draw/
-  );
   assert.equal(exhaust.intensity, 7);
   assert.ok(mesh.visible && body.visible && !sparks.visible && sparks.count === 0);
   ops.dispose();
@@ -315,90 +316,59 @@ function scattered(debris: DebrisRigidBodySystem, x: number, count: number) {
     return piece;
   });
 }
-test('eight dispersed panels are all carried, while unrelated debris stays on track', () => {
-  const { scene, race, circuit } = setup('square_apex');
+test('dispersed panels clear automatically at handover without lifting them or removing unrelated parts', () => {
+  const { race, circuit } = setup('square_apex');
   const debris = new DebrisRigidBodySystem(),
-    ops = new RaceOperations(scene, 0, debris);
-  const sc = race.safety,
-    pose = new TrackPose(),
-    cam = new PerspectiveCamera(),
-    far = new Vector3(200, 0, 200);
+    sc = race.safety,
+    pose = new TrackPose();
   sc.debris = debris;
   const pieces = scattered(debris, 0, 8),
     [other] = scattered(debris, 60, 1);
   sc.report(0, -130, 110);
-  const lifted = new Set<Group>();
-  for (let i = 0; i < 23 * 30; i++) {
-    sc.step(1 / 30, circuit, pose, 0, false, []);
-    ops.update(race, 1 / 30, cam, far, false);
-    for (const piece of pieces) if (piece.position.y > 0.6) lifted.add(piece);
+  for (let i = 0; i < 960; i++) {
+    sc.step(tick, circuit, pose, 0, false, []);
+    if (i < 959) assert.ok(pieces.every((p) => p.parent && p.position.y < 0.1));
   }
-  assert.equal(lifted.size, 8);
   assert.ok(pieces.every((p) => !p.parent));
   assert.equal(debris.getActiveCount(), 1);
   assert.equal(other.parent, debris.group);
   assert.equal(sc.snapshot()?.cleanup, false);
-  ops.dispose();
 });
-test('a second deployment preserves the older job, even at the same corner and without a render frame', () => {
+test('a second incident clears on its own clock even without rendering', () => {
   const { race, circuit } = setup('square_apex');
   const sc = race.safety,
     pose = new TrackPose(),
     debris = new DebrisRigidBodySystem();
   sc.debris = debris;
-  const [first] = scattered(debris, 0, 1);
-  sc.report(0, -130, 105, true);
   const advance = (seconds: number) => {
     for (let i = 0; i < seconds * 120; i++) sc.step(tick, circuit, pose, 0, false, []);
   };
-  advance(10);
-  const site = sc.sites[0];
-  assert.ok(sc.recoveryPending);
+  const [first] = scattered(debris, 0, 1);
+  sc.report(0, -130, 105);
+  advance(3);
   const [second] = scattered(debris, 0, 1);
-  sc.report(0, -130, 90, true);
-  advance(1);
-  assert.equal(sc.sites.length, 2);
-  assert.notEqual(sc.incident, site);
-  assert.equal(debris.focus(0, -130, undefined, sc.incident), second);
-  advance(RECOVERY_LIMIT - 11);
+  sc.report(0, -130, 95);
+  advance(5);
   assert.equal(first.parent, null);
   assert.equal(second.parent, debris.group);
-  assert.ok(sc.recoveryPending);
-  advance(10);
+  assert.equal(sc.snapshot()?.cleanup, true);
+  advance(3);
   assert.equal(debris.getActiveCount(), 0);
-  assert.equal(sc.recoveryPending, false);
+  assert.equal(sc.snapshot()?.cleanup, false);
 });
 
-test('the fallback clears only unattended off-camera fragments and protected panels cannot puncture tyres', () => {
+test('protected panels cannot puncture tyres while the incident is active', () => {
   const debris = new DebrisRigidBodySystem();
   const site = { x: 0, z: -130, age: 0 };
-  const [visible] = scattered(debris, 0, 1),
-    [off] = scattered(debris, 9, 1),
-    [carried] = scattered(debris, -9, 1),
-    [other] = scattered(debris, 60, 1);
+  const [panel] = scattered(debris, 0, 1);
   assert.ok(debris.manageIncident(site, false));
-  site.age = 19;
-  const load = debris.reserve(-9, -130, site)!;
-  assert.equal(load.parts[0].root, carried);
-  const camera = new PerspectiveCamera(35, 1, 0.1, 100);
-  camera.position.set(0, 1, -125);
-  camera.lookAt(0, 0, -130);
-  camera.updateMatrixWorld();
-  const view = new Frustum().setFromProjectionMatrix(
-    new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-  );
-  debris.clearOffCamera(site, view);
-  assert.equal(off.parent, null);
-  for (const part of [visible, carried, other]) assert.equal(part.parent, debris.group);
   const vehicle = new VehiclePhysics();
   vehicle.speed = 70;
-  const entry = load.parts[0];
+  const entry = debris['active'][0];
   entry.lastKickTime = -10;
-  debris.checkVehicleTireHazards(vehicle, Array(4).fill(new Vector3(-9.1, 0.35, -130)));
+  debris.checkVehicleTireHazards(vehicle, Array(4).fill(new Vector3(-0.1, 0.35, -130)));
   assert.equal(entry.lastKickTime, -10);
   assert.ok(!vehicle.isPunctured.some(Boolean));
-  debris.unload(load);
   assert.equal(debris.manageIncident(site, true), false);
-  assert.equal(debris.getActiveCount(), 1);
-  assert.equal(other.parent, debris.group);
+  assert.equal(panel.parent, null);
 });

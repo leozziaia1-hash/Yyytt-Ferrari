@@ -38,12 +38,6 @@ import { TireCompoundType } from '../physics/TireCompound';
 
 export class CareerRaceManager {
   public safety = new SafetyCar();
-  get playerMoving() {
-    return Math.hypot(this.playerPose.speed, this.playerPose.lateral) > 2;
-  }
-  get playerHeading() {
-    return this.playerPose.tangent;
-  }
   public onPlayerImpact?: (x: number, z: number, speed: number, rival?: VehiclePhysics, nx?: number, nz?: number) => void;
   public onPlayerRepaired?: (lap: number) => void;
 
@@ -72,7 +66,6 @@ export class CareerRaceManager {
     this.safety.report(x, z, Math.max(MAJOR_IMPACT_KMH, speed), playerCrash);
   }
 
-  public cleanSite?: (x: number, z: number) => void;
   public penalise?: (reason: string) => void;
   public scene: THREE.Scene;
   public config: CareerRaceConfig;
@@ -345,7 +338,6 @@ export class CareerRaceManager {
         raceDistance(playerLapCount, playerCurrentSector, pose.s, trackLen, square),
         this.playerDone || playerIsInPit || (!!playerPhysics.damage.isTotaled && !this.safety.recoveringPlayer),
         this.aiCars,
-        this.cleanSite,
         (speed) => {
           playerPhysics.speed = Math.min(playerPhysics.speed, speed);
         },
@@ -676,9 +668,8 @@ export class CareerRaceManager {
   /**
    * Synchronizes AI car 3D mesh transforms, wheels, suspension, and visuals once per render frame
    */
-  public updateVisuals(frameDt: number, alpha: number = 1.0, cameraPos?: THREE.Vector3, detail = 1, hiddenTrain = false): void {
+  public updateVisuals(frameDt: number, alpha: number = 1.0, cameraPos?: THREE.Vector3, detail = 1): void {
     for (let i = 0; i < this.aiCars.length; i++) {
-      if (hiddenTrain && this.safety.formation.has(this.aiCars[i])) continue;
       this.aiCars[i].syncVisuals(frameDt, alpha, cameraPos, detail);
     }
   }

@@ -6,7 +6,6 @@ import type { VehiclePhysics } from '../physics/VehiclePhysics';
 import { raceDistance, type TrackPose } from '../ai/Racecraft';
 
 export const FORMATION_SECONDS = 8;
-export const CLEANUP_SHOT_SECONDS = 6.85;
 // Mesh fracture is committed in the first visual update after contact.
 // Retain the impact pose for at least one render even with five physics ticks.
 const IMPACT_HOLD = 0.1;
@@ -186,7 +185,7 @@ export class Formation {
       car.isDrsOpen = car.isDrsAvailable = false;
       return true;
     }
-    // One staging cut while the car is hidden. Never feed an interpolated
+    // Snap to the assigned slot once. Never feed an interpolated
     // multi-kilometre shortcut to timing, suspension or vehicle telemetry.
     const s = slot.start + this.pace * t;
     const point = road(circuit, s);

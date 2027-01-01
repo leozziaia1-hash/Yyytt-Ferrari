@@ -33,7 +33,7 @@ import { CarInputs, type ForwardPerformance, VehiclePhysics } from './physics/Ve
 import { RivalTelemetryData } from './multiplayer/MultiplayerClient';
 import { RivalCarInterpolator } from './multiplayer/RivalCarInterpolator';
 import { TireCompoundType } from './physics/TireCompound';
-import { sectorAt, CLEANUP_SHOT_SECONDS } from './race/Formation';
+import { sectorAt } from './race/Formation';
 import { RaceOperations } from './race/RaceOperations';
 import type {Neutralisation} from './race/SafetyCar';
 import { CareerRaceManager } from './career/CareerRaceManager';
@@ -439,7 +439,6 @@ export class RacingGameEngine {
     this.debrisSystem = new DebrisRigidBodySystem(28);
     this.wallScuffs = new WallScuffSystem(48);
     const race=this.careerRaceManager;
-    race.cleanSite=(x,z)=>this.debrisSystem.sweep(x,z);
     this.collisionSubsystem.onRaceIncident = (x, z, impact, first, second, nx, nz) => {
       if (!this.isFreePractice && !this.isMultiplayer && !this.isControlsLocked)
         race.reportImpact(this.physics, x, z, impact, first, second, nx, nz);
@@ -694,7 +693,7 @@ export class RacingGameEngine {
     const dt = this.isPaused ? 0 : rawDt;
     const replay = this.operations?.impact;
     if (replay?.complete && !this.isPaused) {
-      replay.reset();
+      this.operations?.finishImpact();
       // A car-to-car hit arrives after the race-control tick. Commit its
       // queued deployment before revealing the formation even above 120 Hz.
       this.physicsAccumulator = Math.max(0, RacingGameEngine.FIXED_PHYSICS_DT - dt);
@@ -734,7 +733,12 @@ export class RacingGameEngine {
       } else {
         this.physicsAccumulator = 0;
       }
+    }
 
+    const safety = this.careerRaceManager.safety;
+    const view = this.operations?.decisionCamera(safety.repairPending, this.camera) ?? this.camera;
+    const viewingWreck = view !== this.camera;
+    if (!this.isPaused) {
       const alpha = Math.min(1.0, Math.max(0.0, this.physicsAccumulator / RacingGameEngine.FIXED_PHYSICS_DT));
 
       // 2. Multiplayer Rival Car Interpolation
@@ -743,11 +747,17 @@ export class RacingGameEngine {
       }
 
       // 3. Sync 3D Car Model transforms with sub-frame visual interpolation
-      this.syncCarModel(dt, alpha);
+      if (!viewingWreck) {
+        const { x, y, z } = this.physics.position;
+        const pos = this.carModel.group.position;
+        // The formation can be hundreds of metres away. Never pan through
+        // the infield from the wreck to the player's assigned slot.
+        if (safety.handover && Math.hypot(pos.x - x, pos.z - z) > 5)
+          this.cameraSystem.resetToPose(x, y, z, this.physics.yaw);
+        this.syncCarModel(dt, alpha);
+      }
       if (!this.isFreePractice && !this.isMultiplayer) {
-        const sc = this.careerRaceManager.safety;
-        const hiddenTrain = !!this.operations?.trackside && sc.elapsed < CLEANUP_SHOT_SECONDS && sc.elapsed > 0.1;
-        this.careerRaceManager.updateVisuals(dt, alpha, this.camera.position, this.qualityManager.gridDetail, hiddenTrain);
+        this.careerRaceManager.updateVisuals(dt, alpha, view.position, this.qualityManager.gridDetail);
         this.pitStop.rivalCrewGroup.visible = !this.operations?.service(this.careerRaceManager,dt,this.camera.position);
         this.audio.updateGrid(this.careerRaceManager.aiCars, this.physics, dt, this.careerRaceManager.rivalLevel);
       }
@@ -761,16 +771,22 @@ export class RacingGameEngine {
       }
 
       // 5. Particle System updates
-      this.updateParticles(dt);
+      if (viewingWreck) {
+        // Keep settling debris and smoke in the final impact frame while the
+        // simulation regroups the field. Do not emit new driving effects.
+        this.debrisSystem.update(dt, this.collisionSubsystem, this.particles, undefined, this.particles.elevationAt ?? 0);
+        const body = this.carModel.group;
+        this.particles.update(dt, body.position, body.getWorldDirection(MathPool.V0), MathPool.V1.set(0, 0, 0));
+      } else this.updateParticles(dt);
     }
 
     // 5.5 Adaptive Frame Pacer Tick (tracks rolling frametime for 60/120 FPS target)
     this.qualityManager.tick(rawDt);
 
-    const currentSpeedKmh = Math.abs(this.physics.speed) * 3.6;
+    const currentSpeedKmh = viewingWreck ? 0 : Math.abs(this.physics.speed) * 3.6;
 
     // 6. Atmospheric Heat Haze & Thermal Refraction Simulation
-    if (this.qualityManager.getProfile().heatHazeEnabled) {
+    if (!viewingWreck && this.qualityManager.getProfile().heatHazeEnabled) {
       this.heatHaze.group.visible = true;
       const carPosScratch = MathPool.V0.set(this.physics.position.x, this.physics.position.y, this.physics.position.z);
       this.heatHaze.update(rawDt, {
@@ -787,7 +803,7 @@ export class RacingGameEngine {
 
     // 7. High-Speed Optical Motion Streaks & Cinematic Broadcast Optics
     this.speedEffect.update(rawDt, currentSpeedKmh, this.isPaused);
-    this.cinematicOptics.update(rawDt, currentSpeedKmh, this.isPaused);
+    this.cinematicOptics.update(rawDt, currentSpeedKmh, this.isPaused, view);
 
     // 8. Camera Choreography (delegated to PilotWalkManager, CinematicDirector, or CameraSystem)
     if (this.isPilotPresentationPlaying) {
@@ -812,26 +828,25 @@ export class RacingGameEngine {
     }
 
     // 9. Audio update (strictly silenced during pilot presentation so voice narration is 100% crystal clear)
-    const speedMs = this.isPaused ? 0 : Math.abs(this.physics.speed);
+    const speedMs = this.isPaused || viewingWreck ? 0 : Math.abs(this.physics.speed);
     if (this.isPilotPresentationPlaying || this.isCinematicPlaying) {
       this.audio.pause();
     } else {
-      const audioRpm = this.isPaused ? 0 : this.physics.rpm;
-      const audioThrottle = this.isPaused ? 0 : this.operations?.intro ? .12 : this.inputs.throttle;
+      const audioRpm = this.isPaused || viewingWreck ? 0 : this.physics.rpm;
+      const audioThrottle = this.isPaused || viewingWreck ? 0 : safety.handover ? .12 : this.inputs.throttle;
       this.audio.update(
         audioRpm,
         audioThrottle,
-        this.isPaused ? 0 : this.physics.slipRatio * (1 - (this.physics.runoff?.loose ?? 0)),
+        this.isPaused || viewingWreck ? 0 : this.physics.slipRatio * (1 - (this.physics.runoff?.loose ?? 0)),
         speedMs,
         this.physics.damage.engineHealth / 100,
-        !this.isPaused && this.physics.isDrifting && (this.physics.runoff?.loose ?? 0) < 0.5,
+        !this.isPaused && !viewingWreck && this.physics.isDrifting && (this.physics.runoff?.loose ?? 0) < 0.5,
         this.physics.gear,
         this.inputs.brake > 0.1 || this.inputs.handbrake
       );
       const surface = this.physics.runoff;
-      const safety = this.careerRaceManager.safety;
       if (surface && !this.isPaused && !this.isControlsLocked && !this.physics.isManagedPitSequence &&
-          !safety.handover && !safety.recoveringPlayer && !this.operations?.intro) {
+          !safety.handover && !safety.recoveringPlayer) {
         this.audio.updateRunoff(surface, Math.hypot(speedMs, this.physics.lateralSpeed));
       } else {
         this.audio.silenceRunoff();
@@ -852,13 +867,8 @@ export class RacingGameEngine {
       }
     }
 
-    // The broadcast camera and formation share the fixed race clock.
-    if (this.operations) {
-      this.operations.renderRace(this.renderer, this.scene, this.careerRaceManager, dt,
-        this.camera, this.carModel.group, this.physics.isManagedPitSequence);
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    this.operations?.update(this.careerRaceManager, dt);
+    this.renderer.render(this.scene, view);
 
     // 12. Dispatch Telemetry (Throttled to 20Hz / 50ms without allocations)
     this.telemetryTimer += rawDt;
@@ -1567,14 +1577,13 @@ export class RacingGameEngine {
     t.careerConfig = this.isFreePractice ? undefined : this.careerRaceManager.config;
     t.safety = this.careerRaceManager.safety.snapshot();
     if (this.operations?.impact.active) {
-      t.safety = { impact: true, trackside: true, phase: 'deploy', remaining: 0,
+      t.safety = { impact: true, phase: 'deploy', remaining: 0,
         cleanup: false, warning: '', gap: 0 };
     } else if (t.safety) {
       const sc = this.careerRaceManager.safety;
       // The recovery prompt is tied to race time, including if the director
       // has fallen back to the player's own camera.
       t.safety.handover = sc.formation.has(null) ? sc.handover : 0;
-      t.safety.trackside = !!this.operations?.trackside || sc.repairPending;
     }
     t.penaltySeconds = this.totalPenaltySeconds;
     t.penaltyAlert = this.penaltyAlert ? { ...this.penaltyAlert } : null;
@@ -2117,7 +2126,7 @@ export class RacingGameEngine {
     this.pitStop.prepareRivalUniforms(this.careerRaceManager.aiCars);
     sectorAt(this.activeCircuit, 0);
     this.careerRaceManager.safety.debris = this.debrisSystem;
-    this.operations=new RaceOperations(this.scene, Math.min(3,gridSize-1), this.debrisSystem);
+    this.operations=new RaceOperations(this.scene, Math.min(3,gridSize-1));
     this.raceLoopManager.resetRaceState(1);
     this.totalRaceLaps = laps;
     this.totalPenaltySeconds = 0;
