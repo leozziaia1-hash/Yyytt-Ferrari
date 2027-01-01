@@ -1,7 +1,7 @@
 import * as T from 'three';
 import type { RivalModel } from '../ai/AICarController';
 import type { TeamLiveryConfig } from '../career/CareerTypes';
-import type { DetachablePartId } from '../damage/DebrisMath';
+import { FRACTURE_TIME, type DetachablePartId } from '../damage/DebrisMath';
 import { TIRE_COMPOUNDS, type TireCompoundType } from '../physics/TireCompound';
 import type { DamageState } from '../physics/VehiclePhysics';
 import type { CarModel } from './CarModel';
@@ -178,6 +178,7 @@ export class GridTemplate {
           ? pivots.get(id)!
           : geometry.boundingSphere!.center.clone();
       geometry.translate(-origin.x, -origin.y, -origin.z);
+      if (id.startsWith('fw_') || id.startsWith('rw_')) geometry.computeBoundingBox();
       this.parts.set(id, { geometry, origin });
     }
     far.simplify(0.065);
@@ -302,7 +303,18 @@ export class GridCar implements RivalModel {
     this.travel = T.MathUtils.clamp(this.travel + (open ? 5 : -7.5) * dt, 0, 1);
     this.meshes.flap.rotation.x = -0.287 * T.MathUtils.smoothstep(this.travel, 0, 1);
   }
+  // Race control can retire this driver immediately. Keep the attached
+  // meshes intact until the replay reaches the corresponding fracture.
+  private impactTime?: number;
+  setImpactTime(seconds?: number, damage?: DamageState, rotation?: number) {
+    this.impactTime = seconds;
+    if (rotation !== undefined) {
+      for (let i = 0; i < 4; i++) this.meshes['wheel' + i].rotation.x = rotation;
+    }
+    if (damage) this.damage(damage);
+  }
   repairWingVisuals() {
+    this.impactTime = undefined;
     for (const mesh of Object.values(this.meshes)) mesh.visible = true;
     this.broken = false;
   }
@@ -315,7 +327,7 @@ export class GridCar implements RivalModel {
         wrapper = new T.Group();
       clone.position.set(0, 0, 0);
       wrapper.add(clone);
-      m.geometry.computeBoundingBox();
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
       wrapper.userData.halfExtents = m.geometry.boundingBox!.getSize(new T.Vector3()).multiplyScalar(0.5);
       this.onPartDetached(
         id,
@@ -331,14 +343,21 @@ export class GridCar implements RivalModel {
       r = d.frontWingRightDamage;
     const left = d.frontWingLeftDetached || l > 0.88,
       right = d.frontWingRightDetached || r > 0.88;
-    if (left || l > 0.35 || d.endplateLeftDetached) this.detach('fw_endplate_l');
-    if (left || l > 0.55 || d.frontWingLeftUpperFlapDetached) this.detach('fw_upper_l');
-    if (left) this.detach('fw_main_l');
-    if (right || r > 0.35 || d.endplateRightDetached) this.detach('fw_endplate_r');
-    if (right || r > 0.55 || d.frontWingRightUpperFlapDetached) this.detach('fw_upper_r');
-    if (right) this.detach('fw_main_r');
-    if (d.rearWingLeftDetached) this.detach('rw_endplate_l');
-    if (d.rearWingRightDetached) this.detach('rw_endplate_r');
+    const t = this.impactTime ?? Infinity;
+    if (t >= FRACTURE_TIME.endplate) {
+      if (left || l > 0.35 || d.endplateLeftDetached) this.detach('fw_endplate_l');
+      if (right || r > 0.35 || d.endplateRightDetached) this.detach('fw_endplate_r');
+    }
+    if (t >= FRACTURE_TIME.flap) {
+      if (left || l > 0.55 || d.frontWingLeftUpperFlapDetached) this.detach('fw_upper_l');
+      if (right || r > 0.55 || d.frontWingRightUpperFlapDetached) this.detach('fw_upper_r');
+      if (d.rearWingLeftDetached) this.detach('rw_endplate_l');
+      if (d.rearWingRightDetached) this.detach('rw_endplate_r');
+    }
+    if (t >= FRACTURE_TIME.main) {
+      if (left) this.detach('fw_main_l');
+      if (right) this.detach('fw_main_r');
+    }
   }
   update(
     steer: number,

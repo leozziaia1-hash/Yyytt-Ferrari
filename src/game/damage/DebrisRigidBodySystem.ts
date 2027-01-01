@@ -25,7 +25,12 @@ import {
   stepRigidDebris,
 } from './DebrisMath';
 
+// Shared by identity with race control. A panel stays with the incident
+// that created it even if it skids into a different marshal sector.
+export type RecoverySite = { x: number; z: number; age: number };
+
 interface ActiveDebrisEntry {
+  site?: RecoverySite;
   partId: DetachablePartId;
   root: THREE.Group;
   body: RigidDebrisKinematics;
@@ -87,15 +92,54 @@ export class DebrisRigidBodySystem {
     this.removeEntry(entry);
   }
 
+  // Called on the race clock so a skipped camera frame or a failed draw
+  // cannot leave an invisible tyre hazard. Only claim fresh breakages.
+  manageIncident(site: RecoverySite, expired: boolean) {
+    let pending = false;
+    for (let i = this.active.length - 1; i >= 0; i--) {
+      const e = this.active[i];
+      if (!e.site && site.age <= 1.5 && Math.hypot(e.originX - site.x, e.originZ - site.z) <= 12)
+        e.site = site;
+      if (e.site !== site) continue;
+      if (expired) {
+        this.removeEntry(e);
+        this.active.splice(i, 1);
+      } else pending = true;
+    }
+    return pending;
+  }
+
+  // After the last safe departure time, clear stranded pieces outside
+  // the shot. Leave every load still in a worker's hands alone.
+  clearOffCamera(site: RecoverySite, view: THREE.Frustum) {
+    for (let i = this.active.length - 1; i >= 0; i--) {
+      const e = this.active[i];
+      if (e.site !== site || e.reserved) continue;
+      this.bounds.center.copy(e.root.position);
+      this.bounds.radius = Math.hypot(e.halfX, e.halfY, e.halfZ) + 1;
+      if (view.intersectsSphere(this.bounds)) continue;
+      this.removeEntry(e);
+      this.active.splice(i, 1);
+    }
+  }
+  private readonly bounds = new THREE.Sphere();
+
   // Follow the most substantial detached panel through flight. Associate by
   // break point as well as landing point, so a long slide isn't lost.
-  public focus(x: number, z: number, owner?: string) {
+  public focus(
+    x: number,
+    z: number,
+    owner?: string,
+    site?: RecoverySite,
+    blocked?: (x: number, z: number) => boolean
+  ) {
     let choice: ActiveDebrisEntry | undefined;
     let best = -Infinity;
     for (const e of this.active) {
       if (e.reserved || e.collectedFrom || (owner && e.ownerTag !== owner)) continue;
       const d = Math.min(Math.hypot(e.originX - x, e.originZ - z), Math.hypot(e.body.x - x, e.body.z - z));
-      if (d > 12) continue;
+      if (site ? e.site !== site : d > 12) continue;
+      if (blocked?.(e.body.x, e.body.z)) continue;
       const score = e.body.mass + e.body.radius - 0.06 * d;
       if (score > best) {
         choice = e;
@@ -105,8 +149,13 @@ export class DebrisRigidBodySystem {
     return choice?.root;
   }
 
-  public reserve(x: number, z: number): MarshalLoad | undefined {
-    const lead = this.focus(x, z);
+  public reserve(
+    x: number,
+    z: number,
+    site?: RecoverySite,
+    blocked?: (x: number, z: number) => boolean
+  ): MarshalLoad | undefined {
+    const lead = this.focus(x, z, undefined, site, blocked);
     if (!lead) return;
     const first = this.active.find((e) => e.root === lead)!;
     const parts = [first];
@@ -116,6 +165,8 @@ export class DebrisRigidBodySystem {
       if (large || parts.length >= 4) break;
       if (
         e === first ||
+        e.site !== first.site ||
+        blocked?.(e.body.x, e.body.z) ||
         e.reserved ||
         e.collectedFrom ||
         e.root.position.distanceToSquared(lead.position) > 1.15 ** 2 ||
@@ -202,7 +253,7 @@ export class DebrisRigidBodySystem {
     meshClone: THREE.Group,
     worldPos: THREE.Vector3,
     worldQuat: THREE.Quaternion,
-    carPhysics: VehiclePhysics,
+    carPhysics: Pick<VehiclePhysics, 'position' | 'yaw' | 'speed' | 'lateralSpeed' | 'angularVelocity'>,
     ownerTag: string = 'player',
     origin = carPhysics.position
   ): void {
@@ -472,7 +523,7 @@ export class DebrisRigidBodySystem {
 
     for (let i = 0; i < count; i++) {
       const entry = this.active[i];
-      if (entry.collectedFrom || now - entry.lastKickTime < 0.75) continue;
+      if (entry.site || entry.collectedFrom || now - entry.lastKickTime < 0.75) continue;
 
       const b = entry.body;
       for (let w = 0; w < wheelWorldPositions.length; w++) {

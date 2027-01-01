@@ -45,7 +45,10 @@ export type RivalModel = Pick<
   | 'setDRS'
   | 'update'
   | 'dispose'
-> & { service?: (progress: number, detail: number) => void };
+> & {
+  service?: (progress: number, detail: number) => void;
+  setImpactTime?: (seconds?: number, damage?: DamageState, rotation?: number) => void;
+};
 
 export class AICarController {
   public team: TeamLiveryConfig;

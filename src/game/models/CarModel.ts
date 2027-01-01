@@ -3897,7 +3897,9 @@ export class CarModel {
         if (node instanceof THREE.Mesh && !node.geometry.boundingBox) node.geometry.computeBoundingBox();
       });
     }
-    return [this.frayedNoseGroup, this.frayedFwLeftGroup, this.frayedFwRightGroup,
+    // Force a loading-screen draw of all chassis shadow variants, even
+    // when the starting camera or the light clips the back of the grid.
+    return [this.group, this.frayedNoseGroup, this.frayedFwLeftGroup, this.frayedFwRightGroup,
       this.frayedRwLeftGroup, this.frayedRwRightGroup, this.frontWingLeftStubMesh,
       this.frontWingRightStubMesh, ...this.cornerWishboneBroken, ...this.zylonTetherMeshes].filter(Boolean);
   }

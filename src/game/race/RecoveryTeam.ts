@@ -1,5 +1,9 @@
 import * as T from 'three';
-import type { DebrisRigidBodySystem, MarshalLoad } from '../damage/DebrisRigidBodySystem';
+import type {
+  DebrisRigidBodySystem,
+  MarshalLoad,
+  RecoverySite as Site,
+} from '../damage/DebrisRigidBodySystem';
 import { projectTrack } from '../circuits/barcelona/BarcelonaLayout';
 import type { ICircuitDefinition } from '../circuits/ICircuit';
 import { TrackWorker } from '../pit/RivalService';
@@ -7,13 +11,17 @@ import { TrackPose } from '../ai/Racecraft';
 import { RECOVERY_LIMIT } from './SafetyCar';
 import { road } from './Formation';
 
-type Site = { x: number; z: number; age: number };
+const TRIP = 5.4;
+const LAST_DISPATCH = RECOVERY_LIMIT - TRIP - 0.1;
 const smooth = T.MathUtils.smootherstep;
 
 // Additional collectors work concurrently, then take another assignment if
 // debris landed in several groups. Reuse the same rigs throughout the race.
 export class RecoveryTeam {
-  private crews = [15, 16].map((seed) => ({
+  private clip = new T.Matrix4();
+  private view = new T.Frustum();
+  private crews = [15, 16, 17].map((seed, index) => ({
+    index,
     worker: new TrackWorker(seed),
     time: 0,
     retry: 0,
@@ -55,31 +63,48 @@ export class RecoveryTeam {
     this.shadow.count = 0;
     root.add(this.shadow);
   }
+  get warmupRoots() {
+    return this.crews.map((c) => c.worker.root);
+  }
   update(
     circuit: ICircuitDefinition,
     sites: Site[],
     dt: number,
     clock: number,
-    blocked: (x: number, z: number) => boolean
+    blocked: (x: number, z: number) => boolean,
+    camera: T.PerspectiveCamera
   ) {
     if (!this.debris) return;
+    let viewReady = false;
+    for (const site of sites) {
+      if (site.age < LAST_DISPATCH || site.age >= RECOVERY_LIMIT) continue;
+      if (!viewReady) {
+        camera.updateMatrixWorld();
+        this.view.setFromProjectionMatrix(
+          this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+        );
+        viewReady = true;
+      }
+      this.debris.clearOffCamera(site, this.view);
+    }
     const floor = (x: number, z: number) => (circuit.id === 'barcelona_catalunya' ? projectTrack(x, z).y : 0);
     for (const c of this.crews) {
       const worker = c.worker;
       c.retry = Math.max(0, c.retry - dt);
       if (
         c.load &&
-        (c.time >= 5.4 || !this.debris.hasLoad(c.load) || !c.site || c.site.age >= RECOVERY_LIMIT)
+        (c.time >= TRIP || !this.debris.hasLoad(c.load) || !c.site || c.site.age >= RECOVERY_LIMIT)
       ) {
         this.debris.unload(c.load);
         c.load = undefined;
+        c.site = undefined;
       }
       if (!c.load) {
         worker.root.visible = false;
         if (c.retry > 0) continue;
         for (const site of sites) {
-          if (site.age < 2.35 || site.age >= RECOVERY_LIMIT - 5.5) continue;
-          c.load = this.debris.reserve(site.x, site.z);
+          if (site.age < 2.35 + c.index * 0.34 || site.age >= LAST_DISPATCH) continue;
+          c.load = this.debris.reserve(site.x, site.z, site, blocked);
           if (c.load) {
             c.site = site;
             break;
@@ -95,6 +120,7 @@ export class RecoveryTeam {
       if (c.time < 2.34 && blocked(x, z)) {
         this.debris.unload(load);
         c.load = undefined;
+        c.site = undefined;
         c.retry = 0.6;
         worker.root.visible = false;
         c.time = 0;
@@ -106,10 +132,15 @@ export class RecoveryTeam {
       const lane = road(circuit, p.s);
       const side = p.d < 0 ? -1 : 1;
       const run = 1 - smooth(t, 0, 2.1) + smooth(t, 3.55, 5.4);
-      const reach = 0.56 + run * 3.35;
-      const d = side * Math.min(4.4, Math.max(0, lane.halfWidth - Math.abs(p.d))) * run;
-      const wx = x - reach * lane.dx - d * lane.dz,
-        wz = z - reach * lane.dz + d * lane.dx;
+      // Approach along staggered paths instead of stacking several rigs
+      // on the same side of a shattered wing.
+      const reach = c.index === 2 ? 0 : (c.index ? 1 : -1) * (0.56 + run * 3.35);
+      const d =
+        side *
+        (Math.min(4.4, Math.max(0, lane.halfWidth - Math.abs(p.d))) * run +
+          (c.index === 2 ? 0.56 + run * 1.6 : 0));
+      const wx = x + reach * lane.dx - d * lane.dz,
+        wz = z + reach * lane.dz + d * lane.dx;
       const y = floor(wx, wz);
       const yaw = Math.atan2(x - wx, z - wz) + Math.PI * smooth(t, 3.08, 3.91);
       const crouch = smooth(t, 1.42, 2.25) * (1 - smooth(t, 2.64, 3.37));

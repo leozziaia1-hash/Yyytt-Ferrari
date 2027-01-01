@@ -1,4 +1,5 @@
 import { MathUtils } from 'three';
+import type { DebrisRigidBodySystem, RecoverySite } from '../damage/DebrisRigidBodySystem';
 import { Formation, FORMATION_SECONDS } from './Formation';
 import { deltaS, type TrackPose } from '../ai/Racecraft';
 import type { AICarController } from '../ai/AICarController';
@@ -19,7 +20,7 @@ export type Neutralisation = {
   handover?: number;
   trackside?: boolean;
 };
-type Incident = { x: number; z: number; age: number; removed: boolean };
+type Incident = RecoverySite & { removed: boolean; pending?: boolean };
 const wrap = (s: number, length: number) => ((s % length) + length) % length;
 
 // The course car occupies physical metres on the circuit, independent of lap
@@ -40,6 +41,7 @@ export class SafetyCar {
   warning = '';
   gap = 0;
   sites: Incident[] = [];
+  debris?: Pick<DebrisRigidBodySystem, 'manageIncident'>;
   private cooldown = 0;
   private playerCrash = false;
   private decision?: 'repair' | 'continue';
@@ -130,7 +132,7 @@ export class SafetyCar {
       this.cooldown = 0;
     }
     if (!this.active && this.cooldown > 0) return;
-    if (this.queue.some((p) => Math.hypot(x - p.x, z - p.z) < 15)) return;
+    if (this.queue.some((p) => Math.hypot(x - p.x, z - p.z) < 6)) return;
     this.queue.push({ x, z });
   }
   get recoveringPlayer() {
@@ -183,7 +185,10 @@ export class SafetyCar {
     this.active = true;
     this.targets.clear();
     this.passed.clear();
-    this.sites.length = this.train.length = 0;
+    // A second deployment resets the procession, never the deadline or
+    // ownership of pieces from the previous collision.
+    this.sites = this.sites.filter((site) => site.pending);
+    this.train.length = 0;
     this.travel = this.elapsed = this.leaving = this.green = this.gap = 0;
     this.contact = this.passedSC = false;
     this.warning = '';
@@ -218,7 +223,7 @@ export class SafetyCar {
       return;
     }
     for (const point of this.queue) {
-      const site = this.sites.find((p) => Math.hypot(p.x - point.x, p.z - point.z) < 40 && p.age < 5);
+      const site = this.sites.find((p) => Math.hypot(p.x - point.x, p.z - point.z) < 6 && p.age < 1);
       if (!site) this.sites.push({ ...point, age: 0, removed: false });
     }
     this.queue.length = 0;
@@ -228,8 +233,13 @@ export class SafetyCar {
     if (!assembling) this.formation.clear();
     // Parallel sites share a race clock. An unavailable render frame or a
     // blocked collector must not hold race control in yellow indefinitely.
+    let outstanding = false;
     for (const incident of this.sites) {
       incident.age += dt;
+      if (this.debris && (incident.age <= 1.5 || incident.pending)) {
+        incident.pending = this.debris.manageIncident(incident, incident.age >= RECOVERY_LIMIT - 1e-8);
+        outstanding ||= incident.pending;
+      }
       if (incident.age >= FORMATION_SECONDS - 0.02 && !incident.removed) {
         clean?.(incident.x, incident.z);
         incident.removed = true;
@@ -238,6 +248,7 @@ export class SafetyCar {
     const length = this.length;
     const approach = square ? 155 : 610;
     if (this.recoveryPending && !this.sites.some((p) => p.age < RECOVERY_LIMIT)) this.recoveryPending = false;
+    if (this.debris) this.recoveryPending = outstanding;
     const busy = !!this.incident || this.recoveryPending;
     if (busy && this.remaining <= approach && !this.leaving) this.restartDistance += length;
     if (!assembling && this.remaining < approach) this.leaving = Math.min(1, this.leaving + dt / 3.3);

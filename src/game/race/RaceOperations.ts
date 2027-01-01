@@ -187,14 +187,18 @@ export class RaceOperations {
     const clip = renderer.getScissor(new T.Vector4());
     const test = renderer.getScissorTest();
     // Nested pit, impact and exhaust lights must match the live render pass.
-    const roots = [this.vehicle, ...this.workers.map((worker) => worker.root), ...impactAssets].filter(
-      (o) => !o.visible
-    );
+    const assets = [
+      this.vehicle,
+      ...this.workers.map((worker) => worker.root),
+      ...this.recovery.warmupRoots,
+      ...impactAssets,
+    ];
+    const roots = assets.filter((o) => !o.visible);
     const culled: T.Object3D[] = [];
     const empty: T.InstancedMesh[] = [];
     const streams: T.InstancedBufferGeometry[] = [];
     try {
-      for (const root of impactAssets)
+      for (const root of assets)
         root.traverse((node) => {
           if (node.frustumCulled) {
             culled.push(node);
@@ -283,7 +287,17 @@ export class RaceOperations {
   update(race: CareerRaceManager, dt: number, main: T.PerspectiveCamera, player: T.Vector3, inPit: boolean) {
     const sc = race.safety;
     const circuit = race.activeCircuit;
-    if (sc !== this.previous || sc.elapsed < this.lastElapsed) {
+    if (this.debris && sc.debris !== this.debris) {
+      sc.debris = this.debris;
+      for (const site of sc.sites) site.pending = this.debris.manageIncident(site, false);
+    }
+    if (sc === this.previous && sc.elapsed < this.lastElapsed) {
+      // Preserve the collectors already dispatched to older sites.
+      this.releasePrimary();
+      this.broadcast = false;
+      this.lastElapsed = 0;
+    }
+    if (sc !== this.previous) {
       if (this.previous) this.reset();
       this.previous = sc;
     }
@@ -350,7 +364,7 @@ export class RaceOperations {
       this.currentSite = site;
       this.stoppedForTraffic = false;
       if (site) this.hazard.set(site.x, barcelona ? projectTrack(site.x, site.z).y : 0, site.z);
-      this.leadPiece = site && this.debris?.focus(site.x, site.z);
+      this.leadPiece = site && this.debris?.focus(site.x, site.z, undefined, site);
       if (site) {
         // The flag post stays on the verge even when the part skids away.
         const impact = this.pose.locate(circuit.waypoints, site.x, site.z, 0, 0);
@@ -370,9 +384,9 @@ export class RaceOperations {
         this.primary = this.leadPiece = undefined;
       }
       if (this.leadPiece && this.leadPiece.parent !== this.debris?.group) this.leadPiece = undefined;
-      if (t < 1.6) this.leadPiece ??= this.debris?.focus(site.x, site.z);
+      if (t < 1.6) this.leadPiece ??= this.debris?.focus(site.x, site.z, undefined, site);
       if (!this.stoppedForTraffic && t >= 1.6 && !this.primary && t < 3.25)
-        this.primary = this.debris?.reserve(site.x, site.z);
+        this.primary = this.debris?.reserve(site.x, site.z, site);
       const part = this.primary?.parts[0]?.root ?? this.leadPiece;
       if (t < 3.52) {
         this.hazard.set(part?.position.x ?? site.x, 0, part?.position.z ?? site.z);
@@ -452,8 +466,8 @@ export class RaceOperations {
     } else {
       for (const w of this.workers) w.root.visible = false;
     }
-    this.recovery.update(circuit, sc.sites, elapsed, this.clock, traffic);
-    sc.recoveryPending = this.recovery.busy;
+    this.recovery.update(circuit, sc.sites, elapsed, this.clock, traffic, this.intro ? this.shot : main);
+    sc.recoveryPending = this.recovery.busy || sc.sites.some((site) => site.pending);
     this.recovery.groundShadows();
     if (!this.intro) return main;
     const time = FORMATION_SECONDS - this.intro;

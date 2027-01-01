@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { FRACTURE_TIME } from '../damage/DebrisMath';
 import type { VehiclePhysics, DamageState } from '../physics/VehiclePhysics';
 import type { AICarController } from '../ai/AICarController';
 import type { CarModel } from '../models/CarModel';
@@ -11,7 +12,7 @@ import type { ParticleSystem } from '../particles/ParticleSystem';
 
 const { lerp, clamp, smootherstep } = T.MathUtils;
 const SAMPLES = 16;
-const STRIDE = 4;
+const STRIDE = 5;
 const TICK = 1 / 120;
 const AFTER = 2.25;
 const deformation = [
@@ -40,6 +41,7 @@ class Motion {
   vz = 0;
   spin = 0;
   speed = 0;
+  wheel = 0;
   record(i: number, ph: VehiclePhysics) {
     const k = i * STRIDE,
       a = this.samples;
@@ -47,6 +49,7 @@ class Motion {
     a[k + 1] = ph.position.y;
     a[k + 2] = ph.position.z;
     a[k + 3] = ph.yaw;
+    a[k + 4] = ph.wheelRotations[0];
   }
   capture(ph: VehiclePhysics) {
     const s = Math.sin(ph.yaw),
@@ -64,6 +67,7 @@ class Motion {
       j = (i + STRIDE) % a.length;
     const u = sub - whole;
     const step = t <= 0 ? 0 : -Math.expm1(-drag * t) / drag;
+    this.wheel = lerp(a[i + 4], a[j + 4], u);
     this.x = lerp(a[i], a[j], u) + this.vx * step;
     this.z = lerp(a[i + 2], a[j + 2], u) + this.vz * step;
     const diff = a[j + 3] - a[i + 3];
@@ -96,6 +100,23 @@ export class ImpactReplay {
   private side = 1;
   private strength = 0;
   private struck?: AICarController;
+  private struckMotion?: Motion;
+  // The retired driver's physics are already stopped. Use the pose and
+  // damped velocity at release, without writing back into the race.
+  rivalLaunch(ph: VehiclePhysics) {
+    const m = this.struckMotion;
+    if (!m || this.struck?.physics !== ph) return ph;
+    const s = Math.sin(m.yaw),
+      c = Math.cos(m.yaw),
+      k = Math.exp(-1.8 * Math.max(0, this.time));
+    return {
+      position: this.struck.carModel.group.position,
+      yaw: m.yaw,
+      speed: (s * m.vx + c * m.vz) * k,
+      lateralSpeed: (c * m.vx - s * m.vz) * k,
+      angularVelocity: m.spin * k,
+    };
+  }
   private panel?: T.Group;
   active = false;
   get complete() {
@@ -143,7 +164,10 @@ export class ImpactReplay {
     }
     this.normalYaw = Math.atan2(nx, nz);
     this.side = Math.sin(player.yaw - this.normalYaw) > 0 ? -1 : 1;
-    this.struck = cars.find((c) => c.physics === other);
+    const index = cars.findIndex((c) => c.physics === other);
+    this.struck = cars[index];
+    this.struckMotion = index >= 0 ? this.cars[index + 1] : undefined;
+    this.struck?.carModel.setImpactTime?.(-1);
     this.wheelSamples.set(player.wheelRotations, this.index * 4);
     for (let i = 0; i <= cars.length; i++) {
       const ph = i === 0 ? player : cars[i - 1].physics;
@@ -171,6 +195,8 @@ export class ImpactReplay {
     }
   }
   reset() {
+    this.struck?.carModel.setImpactTime?.();
+    this.struckMotion = undefined;
     if (this.struck?.retired) this.struck.carModel.group.visible = false;
     this.struck = this.panel = undefined;
     this.active = false;
@@ -186,17 +212,17 @@ export class ImpactReplay {
     for (const key of deformation) d[key] = lerp(from[key], final[key], f);
     // Keep an already broken wing broken. Release only the parts that the
     // collision solver actually tore off, from the endplates inwards.
-    if (t < 0.018) {
+    if (t < FRACTURE_TIME.endplate) {
       d.endplateLeftDetached = from.endplateLeftDetached;
       d.endplateRightDetached = from.endplateRightDetached;
     }
-    if (t < 0.039) {
+    if (t < FRACTURE_TIME.flap) {
       d.frontWingLeftUpperFlapDetached = from.frontWingLeftUpperFlapDetached;
       d.frontWingRightUpperFlapDetached = from.frontWingRightUpperFlapDetached;
       d.rearWingLeftDetached = from.rearWingLeftDetached;
       d.rearWingRightDetached = from.rearWingRightDetached;
     }
-    if (t < 0.066) {
+    if (t < FRACTURE_TIME.main) {
       d.frontWingLeftDetached = from.frontWingLeftDetached;
       d.frontWingRightDetached = from.frontWingRightDetached;
     }
@@ -230,7 +256,17 @@ export class ImpactReplay {
         group = car.carModel.group;
       if (car !== this.struck && (!group.visible || car.retired)) continue;
       if (car === this.struck) group.visible = true;
-      this.cars[i + 1].pose(this.index, t, group, barcelona, car === this.struck ? 1.8 : 0.01);
+      const path = this.cars[i + 1];
+      const distance = path.pose(this.index, t, group, barcelona, car === this.struck ? 1.8 : 0.01);
+      if (car === this.struck && dt > 0) {
+        const shadow = car.carModel.contactShadowMesh;
+        if (shadow) anchorShadow(group, shadow, path.yaw, car.physics.runoff);
+        car.carModel.setImpactTime?.(
+          t,
+          car.physics.damage,
+          path.wheel + (distance * path.speed) / car.physics.rollingRadius
+        );
+      }
     }
     const sample = Math.min(0, t / TICK);
     const offset = Math.floor(sample);

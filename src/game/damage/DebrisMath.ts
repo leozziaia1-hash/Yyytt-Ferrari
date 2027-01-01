@@ -18,6 +18,9 @@ export type DetachablePartId =
   | 'rw_endplate_l'
   | 'rw_endplate_r';
 
+// Seconds of simulated motion after first contact, shared by both cars.
+export const FRACTURE_TIME = { endplate: 0.018, flap: 0.039, main: 0.066 } as const;
+
 export interface DetachablePartSpec {
   readonly id: DetachablePartId;
   readonly localFwd: number;

@@ -446,6 +446,10 @@ export class RacingGameEngine {
     };
     race.onPlayerImpact = (x, z, speed, rival, nx, nz) => {
       this.operations?.impact.begin(this.physics, race.aiCars, x, z, speed, rival, nx, nz);
+      // A neighbouring collision can consume the spark cooldown. The
+      // principal strike still needs exactly one sound at visual contact.
+      if (this.showingImpact && !this.impactSound)
+        this.impactSound = [speed / 3.6, rival ? 'carbon_f1' : 'concrete_armco'];
     };
     race.onPlayerRepaired = (lap) => {
       this.raceLoopManager.lapCount = lap;
@@ -472,15 +476,16 @@ export class RacingGameEngine {
       this.cameraSystem.addTrauma(0.18);
     };
     this.careerRaceManager.onAiPartDetached = (partId, clone, worldPos, worldQuat, aiPhysics) => {
-      this.debrisSystem.spawnDetachedPart(partId, clone, worldPos, worldQuat, aiPhysics, 'ai');
-      const sY = Math.sin(aiPhysics.yaw);
-      const cY = Math.cos(aiPhysics.yaw);
+      const launch = this.operations?.impact.rivalLaunch(aiPhysics) ?? aiPhysics;
+      this.debrisSystem.spawnDetachedPart(partId, clone, worldPos, worldQuat, launch, 'ai');
+      const sY = Math.sin(launch.yaw);
+      const cY = Math.cos(launch.yaw);
       const v = MathPool.V0.set(
-        sY * aiPhysics.speed + cY * aiPhysics.lateralSpeed,
+        sY * launch.speed + cY * launch.lateralSpeed,
         0,
-        cY * aiPhysics.speed - sY * aiPhysics.lateralSpeed
+        cY * launch.speed - sY * launch.lateralSpeed
       );
-      this.particles.emitCarbonFracture(worldPos, MathPool.UP, Math.max(45, Math.abs(aiPhysics.speed) * 3.6), 'carbon_f1', v);
+      this.particles.emitCarbonFracture(worldPos, MathPool.UP, Math.max(45, Math.abs(launch.speed) * 3.6), 'carbon_f1', v);
     };
     preloadPenaltyVoiceAudio();
 
@@ -1117,7 +1122,7 @@ export class RacingGameEngine {
       this.isControlsLocked,
       this.isFreePractice,
       this.particles,
-      this.audio,
+      this.showingImpact ? undefined : this.audio,
       this.wallScuffs,
       this.camera.position
     );
@@ -2104,6 +2109,7 @@ export class RacingGameEngine {
     this.careerRaceManager.startRace(this.physics);
     this.pitStop.prepareRivalUniforms(this.careerRaceManager.aiCars);
     sectorAt(this.activeCircuit, 0);
+    this.careerRaceManager.safety.debris = this.debrisSystem;
     this.operations=new RaceOperations(this.scene, Math.min(3,gridSize-1), this.debrisSystem);
     this.raceLoopManager.resetRaceState(1);
     this.totalRaceLaps = laps;

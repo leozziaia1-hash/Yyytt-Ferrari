@@ -2,6 +2,11 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import {
   Group,
+  BoxGeometry,
+  Vector3,
+  Quaternion,
+  Frustum,
+  Matrix4,
   Mesh,
   InstancedMesh,
   InstancedBufferGeometry,
@@ -21,6 +26,9 @@ import { RACE_TEAMS } from '../career/CareerTypes';
 import type { ParticleSystem } from '../particles/ParticleSystem';
 import { RaceOperations } from './RaceOperations';
 import { ImpactReplay } from './ImpactReplay';
+import { GridCar, type GridTemplate } from '../models/GridCar';
+import { TrackPose } from '../ai/Racecraft';
+import { RECOVERY_LIMIT } from './SafetyCar';
 
 const tick = 1 / 120;
 function setup(id: string) {
@@ -198,4 +206,199 @@ test('marshal cut and warmup preserve the exhaust light and restore scene state 
   assert.equal(exhaust.intensity, 7);
   assert.ok(mesh.visible && body.visible && !sparks.visible && sparks.count === 0);
   ops.dispose();
+});
+
+// Exercise the actual grid mesh visibility and callbacks without a graphics context.
+test('a retired rival releases each newly broken panel once at contact, with momentum', () => {
+  const { player, rival, race, replay, circuit, particles } = setup('square_apex');
+  const geo = new BoxGeometry(0.1, 0.2, 0.3);
+  const parts = new Map(
+    [
+      'shell',
+      'flap',
+      'lamp',
+      'wheel0',
+      'wheel1',
+      'wheel2',
+      'wheel3',
+      'hub0',
+      'hub1',
+      'hub2',
+      'hub3',
+      'fw_endplate_l',
+      'fw_endplate_r',
+      'fw_upper_l',
+      'fw_main_l',
+      'rw_endplate_r',
+    ].map((id) => [id, { geometry: geo, origin: new Vector3() }])
+  );
+  const grid = new GridCar(
+    {
+      parts,
+      atlas: () => null,
+      distant: geo,
+      middle: geo,
+      source: { contactShadowMesh: new Mesh() },
+    } as unknown as GridTemplate,
+    rival.team
+  );
+  rival.carModel = grid;
+  const model = { group: new Group(), update() {} } as unknown as CarModel;
+  const collisions = new CollisionSubsystem(),
+    debris = new DebrisRigidBodySystem();
+  rival.physics.damage.endplateRightDetached = true;
+  rival.syncVisuals(tick);
+  const before = new Set<Mesh>();
+  grid.group.traverseVisible((node) => {
+    if (node instanceof Mesh) before.add(node);
+  });
+  const released = new Map<string, number>();
+  grid.onPartDetached = (id, clone, position) => {
+    assert.ok(!released.has(id));
+    released.set(id, replay.time);
+    assert.ok(clone.children.length === 1 && position.distanceTo(grid.group.position) < 0.001);
+    const launch = replay.rivalLaunch(rival.physics);
+    assert.ok(launch.speed > 15 && launch.angularVelocity > 0);
+  };
+  replay.rememberDamage(player);
+  for (let i = 0; i < 16; i++) {
+    replay.record(player, race.aiCars);
+    rival.physics.wheelRotations[0] += 0.4;
+  }
+  rival.physics.speed = 22;
+  rival.physics.angularVelocity = 0.8;
+  Object.assign(rival.physics.damage, { frontWingLeftDamage: 1, rearWingRightDetached: true });
+  race.reportImpact(player, player.position.x + 2, player.position.z, 122, player, rival.physics, -1, 0);
+  assert.ok(rival.disqualified && rival.physics.speed === 0);
+  assert.equal(released.size, 0);
+  const frame = (dt: number) =>
+    replay.update(dt, 16 / 9, circuit, player, model, race.aiCars, debris, particles, collisions);
+  frame(1 / 30);
+  const approach = new Set<Mesh>();
+  grid.group.traverseVisible((node) => {
+    if (node instanceof Mesh) approach.add(node);
+  });
+  assert.deepEqual(approach, before);
+  while (!replay.complete) {
+    frame(1 / 30);
+    frame(0);
+  }
+  assert.equal(released.size, 4);
+  for (const [id, t] of [
+    ['fw_endplate_l', 0.018],
+    ['fw_upper_l', 0.039],
+    ['rw_endplate_r', 0.039],
+    ['fw_main_l', 0.066],
+  ] as const) {
+    const time = released.get(id)!;
+    assert.ok(time >= t && time < t + 0.007, id + ' released at ' + time);
+  }
+  replay.reset();
+  assert.equal(replay.rivalLaunch(rival.physics), rival.physics);
+  assert.equal(grid.group.visible, false);
+  grid.dispose();
+  geo.dispose();
+});
+
+function scattered(debris: DebrisRigidBodySystem, x: number, count: number) {
+  const ph = new VehiclePhysics(x, -130, Math.PI / 2);
+  return Array.from({ length: count }, (_, i) => {
+    const piece = new Group();
+    piece.userData.halfExtents = new Vector3(0.48, 0.04, 0.22);
+    debris.spawnDetachedPart(
+      'fw_main_l',
+      piece,
+      new Vector3(x + (i - (count - 1) / 2) * 2.1, 0.04, -130),
+      new Quaternion(),
+      ph
+    );
+    return piece;
+  });
+}
+test('eight dispersed panels are all carried, while unrelated debris stays on track', () => {
+  const { scene, race, circuit } = setup('square_apex');
+  const debris = new DebrisRigidBodySystem(),
+    ops = new RaceOperations(scene, 0, debris);
+  const sc = race.safety,
+    pose = new TrackPose(),
+    cam = new PerspectiveCamera(),
+    far = new Vector3(200, 0, 200);
+  sc.debris = debris;
+  const pieces = scattered(debris, 0, 8),
+    [other] = scattered(debris, 60, 1);
+  sc.report(0, -130, 110);
+  const lifted = new Set<Group>();
+  for (let i = 0; i < 23 * 30; i++) {
+    sc.step(1 / 30, circuit, pose, 0, false, []);
+    ops.update(race, 1 / 30, cam, far, false);
+    for (const piece of pieces) if (piece.position.y > 0.6) lifted.add(piece);
+  }
+  assert.equal(lifted.size, 8);
+  assert.ok(pieces.every((p) => !p.parent));
+  assert.equal(debris.getActiveCount(), 1);
+  assert.equal(other.parent, debris.group);
+  assert.equal(sc.snapshot()?.cleanup, false);
+  ops.dispose();
+});
+test('a second deployment preserves the older job, even at the same corner and without a render frame', () => {
+  const { race, circuit } = setup('square_apex');
+  const sc = race.safety,
+    pose = new TrackPose(),
+    debris = new DebrisRigidBodySystem();
+  sc.debris = debris;
+  const [first] = scattered(debris, 0, 1);
+  sc.report(0, -130, 105, true);
+  const advance = (seconds: number) => {
+    for (let i = 0; i < seconds * 120; i++) sc.step(tick, circuit, pose, 0, false, []);
+  };
+  advance(10);
+  const site = sc.sites[0];
+  assert.ok(sc.recoveryPending);
+  const [second] = scattered(debris, 0, 1);
+  sc.report(0, -130, 90, true);
+  advance(1);
+  assert.equal(sc.sites.length, 2);
+  assert.notEqual(sc.incident, site);
+  assert.equal(debris.focus(0, -130, undefined, sc.incident), second);
+  advance(RECOVERY_LIMIT - 11);
+  assert.equal(first.parent, null);
+  assert.equal(second.parent, debris.group);
+  assert.ok(sc.recoveryPending);
+  advance(10);
+  assert.equal(debris.getActiveCount(), 0);
+  assert.equal(sc.recoveryPending, false);
+});
+
+test('the fallback clears only unattended off-camera fragments and protected panels cannot puncture tyres', () => {
+  const debris = new DebrisRigidBodySystem();
+  const site = { x: 0, z: -130, age: 0 };
+  const [visible] = scattered(debris, 0, 1),
+    [off] = scattered(debris, 9, 1),
+    [carried] = scattered(debris, -9, 1),
+    [other] = scattered(debris, 60, 1);
+  assert.ok(debris.manageIncident(site, false));
+  site.age = 19;
+  const load = debris.reserve(-9, -130, site)!;
+  assert.equal(load.parts[0].root, carried);
+  const camera = new PerspectiveCamera(35, 1, 0.1, 100);
+  camera.position.set(0, 1, -125);
+  camera.lookAt(0, 0, -130);
+  camera.updateMatrixWorld();
+  const view = new Frustum().setFromProjectionMatrix(
+    new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+  );
+  debris.clearOffCamera(site, view);
+  assert.equal(off.parent, null);
+  for (const part of [visible, carried, other]) assert.equal(part.parent, debris.group);
+  const vehicle = new VehiclePhysics();
+  vehicle.speed = 70;
+  const entry = load.parts[0];
+  entry.lastKickTime = -10;
+  debris.checkVehicleTireHazards(vehicle, Array(4).fill(new Vector3(-9.1, 0.35, -130)));
+  assert.equal(entry.lastKickTime, -10);
+  assert.ok(!vehicle.isPunctured.some(Boolean));
+  debris.unload(load);
+  assert.equal(debris.manageIncident(site, true), false);
+  assert.equal(debris.getActiveCount(), 1);
+  assert.equal(other.parent, debris.group);
 });
