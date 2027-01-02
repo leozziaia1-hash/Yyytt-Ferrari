@@ -1,3 +1,4 @@
+import * as Monaco from '../circuits/monaco/MonacoLayout';
 import type { CircuitId, DrsZoneConfig } from '../circuits/ICircuit';
 import { projectTrack } from '../circuits/barcelona/BarcelonaLayout';
 
@@ -82,11 +83,11 @@ export function evaluatePlayerDrsState(input: DrsEvaluationInput): DrsEvaluation
   }
 
   let inDrsZone = true;
-  if (input.circuitId === 'barcelona_catalunya' && input.drsZones?.length) {
+  if ((input.circuitId === 'barcelona_catalunya' || input.circuitId === 'monaco') && input.drsZones?.length) {
     const { carX, carZ } = input;
     inDrsZone = false;
     if (carX !== undefined && carZ !== undefined && Number.isFinite(carX) && Number.isFinite(carZ)) {
-      const { s, lateral } = projectTrack(carX, carZ);
+      const { s, lateral } = input.circuitId === 'monaco' ? Monaco.projectTrack(carX, carZ) : projectTrack(carX, carZ);
       inDrsZone = Math.abs(lateral) <= 9 && isInsideDrsZone(s, input.drsZones);
     }
   }

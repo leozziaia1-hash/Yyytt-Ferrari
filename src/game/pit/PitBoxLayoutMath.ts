@@ -787,10 +787,11 @@ export function evaluatePitEntryGate(
   speed: number
 ): PitEntryGateEvaluation {
   const isBarcelona = circuitId === 'barcelona_catalunya';
-  const entryLineFwd = isBarcelona ? -84.0 : -32.0;
-  const minLatL = isBarcelona ? -9.2 : -11.8;
-  const maxLatL = 5.5;
-  const maxExitFwd = isBarcelona ? 362.0 : 75.0;
+  const monaco = circuitId === 'monaco';
+  const entryLineFwd = monaco ? -43 : isBarcelona ? -84.0 : -32.0;
+  const minLatL = monaco ? -5.3 : isBarcelona ? -9.2 : -11.8;
+  const maxLatL = monaco ? 11.6 : 5.5;
+  const maxExitFwd = monaco ? 87 : isBarcelona ? 362.0 : 75.0;
 
   const dx = currPos.x - frame.origin.x;
   const dz = currPos.z - frame.origin.z;

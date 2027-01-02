@@ -3,6 +3,7 @@ import type { CareerRaceManager } from '../career/CareerRaceManager';
 import { ImpactBlend } from './ImpactBlend';
 import { ImpactReplay } from './ImpactReplay';
 import { projectTrack, roadAttitude } from '../circuits/barcelona/BarcelonaLayout';
+import * as Monaco from '../circuits/monaco/MonacoLayout';
 import { RivalService } from '../pit/RivalService';
 import { buildCourseVehicle } from './CourseVehicle';
 import { road } from './Formation';
@@ -143,8 +144,10 @@ export class RaceOperations {
     const a = road(circuit, sc.s);
     const apron = T.MathUtils.smootherstep(sc.pitRun, barcelona ? 275 : 24, barcelona ? 315 : 47);
     const offset = sc.pitOffset + (barcelona ? 5 : 8) * apron;
-    const x = a.x - a.dz * offset + sc.pitRun;
-    const z = a.z + a.dx * offset;
+    const monaco = circuit.id === 'monaco';
+    const branch = monaco && sc.pitOffset > 0 ? Monaco.courseCarPit(sc.remaining, sc.pitRun) : null;
+    const x = branch?.x ?? a.x - a.dz * offset + sc.pitRun;
+    const z = branch?.z ?? a.z + a.dx * offset;
     const y = barcelona && offset ? projectTrack(x, z).y : a.y;
     const path = this.vehicle.position;
     const step = Math.hypot(x - path.x, z - path.z);
@@ -162,7 +165,7 @@ export class RaceOperations {
         : 0;
     if (step < 3) this.wheelTravel += step;
     path.set(x, y + 0.008, z);
-    const tilt = barcelona ? roadAttitude(x, z, yaw) : undefined;
+    const tilt = monaco ? Monaco.roadAttitude(x, z, yaw) : barcelona ? roadAttitude(x, z, yaw) : undefined;
     this.vehicle.rotation.set((tilt?.pitch ?? 0) + (sc.braking ? 0.012 : 0), yaw, tilt?.roll ?? 0, 'YXZ');
     this.car.update(this.clock, this.wheelTravel, sc.leaving > 0, sc.braking, steer);
   }

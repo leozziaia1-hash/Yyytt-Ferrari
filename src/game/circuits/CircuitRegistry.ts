@@ -5,11 +5,13 @@
 
 import { CircuitId, ICircuitDefinition } from './ICircuit';
 import { SquareCircuitConfig } from './square/SquareCircuitConfig';
+import { MonacoCircuitConfig } from './monaco/MonacoCircuitConfig';
 import { BarcelonaCircuitConfig } from './barcelona/BarcelonaCircuitConfig';
 
 export const AVAILABLE_CIRCUITS: ICircuitDefinition[] = [
   SquareCircuitConfig,
   BarcelonaCircuitConfig,
+  MonacoCircuitConfig,
 ];
 
 export { DEFAULT_CIRCUIT_ID } from './ICircuit';

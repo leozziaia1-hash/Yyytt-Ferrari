@@ -1,3 +1,5 @@
+import * as Monaco from './circuits/monaco/MonacoLayout';
+import { portalCamera, streetCamera, tunnelShade } from './circuits/monaco/MonacoCamera';
 import { BarcelonaSpray } from './circuits/barcelona/BarcelonaSpray';
 import { plankContact } from './particles/TrackEffects';
 import { BarcelonaRunoff } from './circuits/barcelona/BarcelonaRunoff';
@@ -561,6 +563,8 @@ export class RacingGameEngine {
     // Start loop
     this.isRunning = true;
     this.clock.start();
+    // Publish the selected circuit and actual grid pose on the first frame.
+    this.telemetryTimer = 0.05;
     this.loop();
   }
 
@@ -851,9 +855,22 @@ export class RacingGameEngine {
         this.physics.speed,
         this.physics.isDrifting,
         this.pitStop,
-        this.activeCircuit.id === 'barcelona_catalunya'
+        this.activeCircuit.id !== 'square_apex'
           ? Math.tan(this.physics.pitch - this.carModel.group.rotation.x) : 0
       );
+    }
+
+    if (this.activeCircuit.id === 'monaco' && !this.isPilotPresentationPlaying && !this.isCinematicPlaying) {
+      const car = this.carModel.group.position;
+      const { s } = Monaco.projectTrack(car.x, car.z);
+      if (!viewingWreck && this.pitStop.phase === 'none' && !this.cameraSystem.rearView) {
+        if (this.cameraSystem.cameraMode === 'chase') streetCamera(this.camera, car);
+        if (this.cameraSystem.cameraMode === 'orbit') portalCamera(this.camera, car, s);
+      }
+      const shade = tunnelShade(s);
+      this.dirLight.intensity = 2.45 - shade * 2.32;
+      this.hemiLight.intensity = 0.51 + 0.19 * shade;
+      this.scene.environmentIntensity = 0.73 - 0.46 * shade;
     }
 
     // 9. Audio update (strictly silenced during pilot presentation so voice narration is 100% crystal clear)
@@ -1060,9 +1077,9 @@ export class RacingGameEngine {
       this.physics.gear = 1;
     }
 
-    if (this.activeCircuit.id === 'barcelona_catalunya') {
+    if (this.activeCircuit.id !== 'square_apex') {
       const ph = this.physics;
-      const road = projectTrack(ph.position.x, ph.position.z);
+      const road = (this.activeCircuit.id === 'monaco' ? Monaco.projectTrack : projectTrack)(ph.position.x, ph.position.z);
       ph.position.y = road.y + 0.35;
       if (!guided && !isPitAutomated && !this.isControlsLocked && Math.abs(ph.speed) > 0.5) {
         const grade = road.slope * (Math.sin(ph.yaw) * road.dx + Math.cos(ph.yaw) * road.dz);
@@ -1248,8 +1265,8 @@ export class RacingGameEngine {
     const interpYaw = this.physics.prevYaw + yawDiff * alpha;
 
     const lift = this.pitStop.carElevatedY;
-    const road = this.activeCircuit.id === 'barcelona_catalunya'
-      ? roadAttitude(interpX, interpZ, interpYaw) : undefined;
+    const road = this.activeCircuit.id !== 'square_apex'
+      ? (this.activeCircuit.id === 'monaco' ? Monaco.roadAttitude : roadAttitude)(interpX, interpZ, interpYaw) : undefined;
     const vehicleWorldY = interpY + lift + (this.physics.runoff?.heave ?? 0);
     this.carModel.group.position.set(interpX, vehicleWorldY, interpZ);
     this.carModel.group.rotation.set(
@@ -1260,7 +1277,7 @@ export class RacingGameEngine {
     );
 
     if (this.carModel.contactShadowMesh) {
-      anchorShadow(this.carModel.group,this.carModel.contactShadowMesh,interpYaw,this.physics.runoff);
+      anchorShadow(this.carModel.group, this.carModel.contactShadowMesh, interpYaw, this.physics.runoff, true, this.activeCircuit.id === 'monaco');
       if (this.pitStop.carElevatedY > 0.001) {
         (this.carModel.contactShadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
           0.30,
@@ -1304,7 +1321,7 @@ export class RacingGameEngine {
 
   private updateParticles(dt: number): void {
     const carPos = this.carModel.group.position;
-    const groundY = this.activeCircuit.id === 'barcelona_catalunya' ? carPos.y - 0.35 - this.pitStop.carElevatedY : 0;
+    const groundY = this.activeCircuit.id !== 'square_apex' ? carPos.y - 0.35 - this.pitStop.carElevatedY : 0;
     const yaw = this.physics.yaw;
     const speedKmh = Math.abs(this.physics.speed) * 3.6;
 
@@ -1948,6 +1965,7 @@ export class RacingGameEngine {
     this.cameraSystem.resetToPose(pPose.x, 0.35, pPose.z, pPose.yaw);
 
     this.applyCircuitAtmosphere(newCircuit.id);
+    this.telemetryTimer = 0.05;
 
     try {
       this.renderer.compile(this.scene, this.camera);
@@ -2000,6 +2018,8 @@ export class RacingGameEngine {
 
   public applyCircuitAtmosphere(circuitId: CircuitId): void {
     const isBarcelona = circuitId === 'barcelona_catalunya';
+    const monaco = circuitId === 'monaco';
+    this.physics.monacoRack = this.rivalPhysics.monacoRack = monaco;
     if (this.spray) {
       this.spray.dispose();
       this.particles.clearPlumes();
@@ -2010,13 +2030,15 @@ export class RacingGameEngine {
     this.carModel.ferrari?.setSurfaceDust(isBarcelona);
     this.physics.runoff = isBarcelona ? new BarcelonaRunoff(bed) : undefined;
     this.rivalPhysics.runoff = isBarcelona ? new BarcelonaRunoff(bed) : undefined;
-    this.particles.elevationAt = isBarcelona ? (x, z) => projectTrack(x, z).y : undefined;
-    this.camera.far = isBarcelona ? 5500 : 1200;
+    this.particles.elevationAt = monaco
+      ? (x, z) => Monaco.projectTrack(x, z).y
+      : isBarcelona ? (x, z) => projectTrack(x, z).y : undefined;
+    this.camera.far = monaco ? 3500 : isBarcelona ? 5500 : 1200;
     this.camera.updateProjectionMatrix();
 
     if (this.dynamicSky) {
-      if (isBarcelona) {
-        this.dynamicSky.group.visible = false;
+      if (isBarcelona || monaco) {
+        this.dynamicSky.group.visible = monaco && !this.barcelonaHdrSkyTexture;
         this.scene.background = this.barcelonaHdrSkyTexture ?? null;
         this.scene.backgroundIntensity = 1.0;
       } else {
@@ -2025,7 +2047,7 @@ export class RacingGameEngine {
         this.scene.background = null;
         this.scene.backgroundIntensity = 1.0;
       }
-      if (isBarcelona) {
+      if (isBarcelona || monaco) {
         const fallbackEnvMap = this.envMapTexture ?? this.dynamicSky.generateEnvironmentMap(this.renderer, false);
         this.envMapTexture = fallbackEnvMap;
         const barcelonaEnvironment = this.barcelonaHdrEnvironmentTarget?.texture;
@@ -2037,6 +2059,7 @@ export class RacingGameEngine {
             this.dynamicSky.group.visible = true;
             return;
           }
+          this.dynamicSky.group.visible = false;
           this.scene.background = this.barcelonaHdrSkyTexture ?? null;
           this.scene.backgroundIntensity = 1.0;
           this.scene.environment = target.texture;
@@ -2056,8 +2079,8 @@ export class RacingGameEngine {
       this.cinematicOptics.setNightMode(false);
     }
 
-    if (isBarcelona) {
-      this.scene.fog = new THREE.Fog(0xb9cbd5, 245, 2500);
+    if (isBarcelona || monaco) {
+      this.scene.fog = monaco ? new THREE.Fog(0xbbd8e6, 125, 1400) : new THREE.Fog(0xb9cbd5, 245, 2500);
       this.hemiLight.color.setHex(0xcbe4ff);
       this.hemiLight.groundColor.setHex(0x958877);
       this.hemiLight.intensity = 0.51;
@@ -2327,11 +2350,11 @@ export class RacingGameEngine {
     this.rivalPhysics.runoff?.sample(this.rivalPhysics, dt, 0);
     const rivalWorldY = interp.y + (this.rivalPhysics.runoff?.heave ?? 0);
     this.rivalCarModel.group.position.set(interp.x, rivalWorldY, interp.z);
-    const road = this.activeCircuit.id === 'barcelona_catalunya'
-      ? roadAttitude(interp.x, interp.z, interp.yaw) : undefined;
+    const road = this.activeCircuit.id !== 'square_apex'
+      ? (this.activeCircuit.id === 'monaco' ? Monaco.roadAttitude : roadAttitude)(interp.x, interp.z, interp.yaw) : undefined;
     this.rivalCarModel.group.rotation.set(road?.pitch ?? 0, interp.yaw, interp.roll + (road?.roll ?? 0), road ? 'YXZ' : 'XYZ');
     if (this.rivalCarModel.contactShadowMesh) {
-      anchorShadow(this.rivalCarModel.group,this.rivalCarModel.contactShadowMesh,interp.yaw,this.rivalPhysics.runoff);
+      anchorShadow(this.rivalCarModel.group, this.rivalCarModel.contactShadowMesh, interp.yaw, this.rivalPhysics.runoff, true, this.activeCircuit.id === 'monaco');
     }
 
     if (interp.damage) {

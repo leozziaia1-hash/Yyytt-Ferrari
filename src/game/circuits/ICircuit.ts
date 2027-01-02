@@ -9,11 +9,11 @@ import type { SplinePoint } from '../career/CircuitWaypoints';
 import type { StaticObstacle, DynamicProp } from '../world/TrackBuilder';
 import type { GrandstandCrowdSystem } from '../crowd/GrandstandCrowdSystem';
 
-export type CircuitId = 'square_apex' | 'barcelona_catalunya';
+export type CircuitId = 'square_apex' | 'barcelona_catalunya' | 'monaco';
 export const DEFAULT_CIRCUIT_ID: CircuitId = 'square_apex';
 
 export function isCircuitId(id: unknown): id is CircuitId {
-  return id === 'square_apex' || id === 'barcelona_catalunya';
+  return id === 'square_apex' || id === 'barcelona_catalunya' || id === 'monaco';
 }
 
 export interface ITrackWorld {

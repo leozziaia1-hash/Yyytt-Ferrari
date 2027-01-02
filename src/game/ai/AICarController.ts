@@ -1,3 +1,5 @@
+import * as Monaco from '../circuits/monaco/MonacoLayout';
+import { monacoLine } from './MonacoAI';
 import { sectorAt } from '../race/Formation';
 import * as THREE from 'three';
 import type { CarModel } from '../models/CarModel';
@@ -189,6 +191,7 @@ export class AICarController {
 
   public setCircuit(circuit: ICircuitDefinition): void {
     this.activeCircuit = circuit;
+    this.physics.monacoRack = circuit.id === 'monaco';
     this.physics.runoff = circuit.id === 'barcelona_catalunya' ? new BarcelonaRunoff() : undefined;
     this.waypoints = circuit.waypoints;
     this.totalTrackLength = circuit.totalLength;
@@ -316,6 +319,7 @@ export class AICarController {
     this.carModel.group.visible = true;
     this.pitStopsCount = this.pitTimer = this.pitProgress = this.pitCallAge = 0;
     this.stint = new StintStrategy(this.activeCircuit?.id === 'barcelona_catalunya');
+    if (this.physics.monacoRack) this.stint.mediumWear = 8.5;
 
     this.repairPace = 1;
     this.pitDuration = 4.5;
@@ -446,6 +450,7 @@ export class AICarController {
       return;
     }
     const barcelona = this.activeCircuit?.id === 'barcelona_catalunya';
+    const monaco = this.activeCircuit?.id === 'monaco';
     this.currentInputs.handbrake = false;
 
     // Detect actual lack of progress, including oscillating between reverse
@@ -582,6 +587,7 @@ export class AICarController {
         }
       }
 
+      if (monaco) this.physics.position.y = Monaco.projectTrack(posNow.x, posNow.z).y + 0.35;
       if (barcelona)
         this.physics.position.y = projectTrack(this.physics.position.x, this.physics.position.z).y + 0.35;
       this.position.set(this.physics.position.x, this.physics.position.y, this.physics.position.z);
@@ -620,8 +626,10 @@ export class AICarController {
     const life = this.stint.lapsLeft(wear, this.currentCompound);
     const wearStop =
       remaining > 0 &&
-      (life < 1.1 || wear > TIRE_COMPOUNDS[this.currentCompound].cliffThreshold - (barcelona ? 13 : 5));
-    const repair = urgency === 'repair' && remaining > 0 && (remaining >= (barcelona ? 2 : 5) || life < 2.1);
+      (life < 1.1 ||
+        wear > TIRE_COMPOUNDS[this.currentCompound].cliffThreshold - (barcelona ? 13 : monaco ? 10 : 5));
+    const repair =
+      urgency === 'repair' && remaining > 0 && (remaining >= (barcelona || monaco ? 2 : 5) || life < 2.1);
     const needsPit =
       !this.isFinished &&
       (hasCriticalDamage || mandatory || wearStop || repair || this.plannedPitLaps.includes(this.currentLap));
@@ -632,6 +640,21 @@ export class AICarController {
     // Dynamic Pit Lane Entry Navigation using active circuit topology
     const pz = this.activeCircuit?.pitZone || { minX: -65.0, maxX: 45.0, minZ: -120.0, maxZ: -106.0 };
 
+    if (
+      needsPit &&
+      monaco &&
+      this.currentSector === 3 &&
+      this.distanceAlongTrack >= 3070 &&
+      this.distanceAlongTrack < 3078
+    ) {
+      this.isEnteringPitTransition = true;
+      this.pitEntryDistance = this.distanceAlongTrack - 3070;
+      this.pitEntryOffset = this.pose.d;
+      this.plannedPitLaps = this.plannedPitLaps.filter((lap) => lap !== this.currentLap);
+      this.pitTimer = this.pitProgress = 0;
+      this.drivePit(dt, barcelona, otherAiCars, playerPos, playerSpeedKmh / 3.6, playerIsInPit);
+      return;
+    }
     if (!this.isFinished && needsPit && barcelona) {
       // Commit on the short straight after T13, before the entry line on the right.
       const { s, lateral } = projectTrack(myX, myZ);
@@ -680,14 +703,16 @@ export class AICarController {
     this.lastClosestIdx = pose.idx;
     const skill = skills[this.difficulty],
       style = this.style;
-    const launch = this.currentLap === 1 && this.totalRaceTime < (barcelona ? 3.4 : 1.55);
+    const launch = this.currentLap === 1 && this.totalRaceTime < (barcelona ? 3.4 : monaco ? 2.45 : 1.55);
     // Interpolate the target within a segment, including across the lap seam.
     const look =
       mySpeed < 10 && (this.currentManeuver === 'pass' || this.currentManeuver === 'cutback')
         ? 3.4
-        : barcelona
-          ? Math.max(9, mySpeed * 0.3)
-          : Math.max(10, mySpeed * 0.32);
+        : monaco
+          ? THREE.MathUtils.clamp(mySpeed * 0.29, 6, 18)
+          : barcelona
+            ? Math.max(9, mySpeed * 0.3)
+            : Math.max(10, mySpeed * 0.32);
     let idx = pose.idx,
       distance = look + pose.along;
     while (distance > pts[idx].segmentLength!) {
@@ -703,21 +728,41 @@ export class AICarController {
     const ahead = pts[(idx + (barcelona ? 10 : 6)) % n];
     const bend = Math.sin(pose.tangent - ahead.yaw);
     const turn = Math.abs(bend) > 0.085 ? Math.sign(bend) : 0;
-    const tight = a.speedLimitKmh < 225 || Math.abs(Math.sin(yaw - pose.tangent)) > 0.24;
-    const width = barcelona ? sampleTrack(a.accumulatedDistance!).halfWidth : 8;
+    // Split the field before the tight sequences. Hold an
+    // existing overlap but leave new attacks for the boulevard, the climb,
+    // the tunnel and the run to Tabac, where there is room to complete one.
+    const streetBend =
+      monaco &&
+      !(
+        pose.s < 180 ||
+        pose.s > 3210 ||
+        (pose.s > 380 && pose.s < 505) ||
+        (pose.s > 630 && pose.s < 700) ||
+        (pose.s > 1610 && pose.s < 2070) ||
+        (pose.s > 2300 && pose.s < 2390)
+      );
+    const tight = streetBend || a.speedLimitKmh < 225 || Math.abs(Math.sin(yaw - pose.tangent)) > 0.24;
+    const width = monaco
+      ? Monaco.sampleTrack(a.accumulatedDistance!).halfWidth
+      : barcelona
+        ? sampleTrack(a.accumulatedDistance!).halfWidth
+        : 8;
     const line = Number.isFinite(this.neutralLimit)
       ? 0
       : launch
         ? this.initialLaneOffset
         : barcelona
           ? racingOffset(a.accumulatedDistance! + distance) * 0.67
-          : 0;
+          : monaco
+            ? monacoLine(a.accumulatedDistance! + distance)
+            : 0;
     this.perceptionTimer -= dt;
     if (this.perceptionTimer <= 0) {
       const step = 1 / 60;
       this.perceptionTimer += step;
       const traffic = this.traffic;
-      traffic.begin(Math.min(width - 1.6, barcelona ? 4.5 : 5.35), tight);
+      const wallMargin = monaco ? (streetBend ? Math.max(width - 1.96, 2.7) : 2.6) : 1.6;
+      traffic.begin(Math.min(width - wallMargin, barcelona ? 4.5 : 5.35), tight);
       if (!playerIsInPit && (playerPos.x - myX) ** 2 + (playerPos.z - myZ) ** 2 < 105 ** 2) {
         const opponent =
           playerPose ??
@@ -765,7 +810,7 @@ export class AICarController {
         turn,
         skill,
         style,
-        launch,
+        launch || streetBend,
         Number.isFinite(this.neutralLimit)
       );
       if (needsPit && barcelona && pose.s >= 4000 && pose.s < 4210) {
@@ -788,6 +833,12 @@ export class AICarController {
           }
         }
       }
+      if (streetBend && traffic.state === 'alongside') {
+        // In the Fairmont hairpin a car on the inside travels the
+        // shorter arc and must slow down to stay parallel to its rival.
+        const hairpin = pose.s > 1330 && pose.s < 1395;
+        if (hairpin) traffic.limit = Math.min(traffic.limit, traffic.target < 0 ? 9 : 12);
+      }
       this.targetLateralOffset = traffic.target;
       this.currentManeuver = traffic.state;
       // A stalled pole sitter is visible to the entire column on the start straight.
@@ -805,8 +856,16 @@ export class AICarController {
         Math.abs(playerPos.z - grid.z) < 0.8 &&
         myX < playerPos.x + 13
       ) {
-        const blockedLane = Math.abs(this.gridStartZ - grid.z) < 1;
-        this.targetLateralOffset = blockedLane ? (barcelona ? 0 : 5.25) : this.initialLaneOffset;
+        const blockedLane = monaco ? this.initialLaneOffset < 0 : Math.abs(this.gridStartZ - grid.z) < 1;
+        this.targetLateralOffset = monaco
+          ? blockedLane
+            ? 0.6
+            : 3.65
+          : blockedLane
+            ? barcelona
+              ? 0
+              : 5.25
+            : this.initialLaneOffset;
         if (blockedLane) this.currentManeuver = 'pass';
       }
       this.raceState =
@@ -819,10 +878,14 @@ export class AICarController {
               : 'RACING';
       if (
         needsPit &&
-        (barcelona ? this.currentSector === 3 : this.currentSector === 4) &&
+        (monaco
+          ? pose.s >= 3020 && pose.s < 3070
+          : barcelona
+            ? this.currentSector === 3
+            : this.currentSector === 4) &&
         traffic.state !== 'alongside'
       ) {
-        this.targetLateralOffset = barcelona ? 2 : 4.5;
+        this.targetLateralOffset = monaco ? 0 : barcelona ? 2 : 4.5;
         this.raceState = hasCriticalDamage ? 'IN_LAP_EMERGENCY' : 'IN_LAP';
       }
       this.slipstreamActive = traffic.wake > 0.04;
@@ -847,14 +910,18 @@ export class AICarController {
       );
       const health = Math.pow(Math.max(0.1, car.damage.engineHealth / 100), 0.35) * this.repairPace;
       const brake =
-        (barcelona ? Math.min(29, skill.brake * style.braking) : skill.brake * style.braking) *
+        (monaco
+          ? Math.min(24, skill.brake * style.braking)
+          : barcelona
+            ? Math.min(29, skill.brake * style.braking)
+            : skill.brake * style.braking) *
         grip *
         (1 - 0.08 * car.dirtyAir);
       let limit = Infinity,
         scan = -pose.along;
       // Backwards braking envelope over the next 250 metres. Include the
       // current segment at fractional distance to avoid pedal chatter.
-      for (let j = 0; j < Math.min(n, 68) && scan < 250; j++) {
+      for (let j = 0; j < Math.min(n, monaco ? 125 : 68) && scan < 250; j++) {
         const k = (pose.idx + j) % n,
           p = pts[k];
         const kmh = j
@@ -866,14 +933,17 @@ export class AICarController {
             );
         const straight = THREE.MathUtils.smoothstep(kmh, 245, 342);
         const scale = THREE.MathUtils.lerp(
-          (barcelona ? Math.min(1.045, skill.pace) : skill.pace) * grip,
+          (barcelona || monaco ? Math.min(1.045, skill.pace) : skill.pace) * grip,
           0.925 + skill.attack * 0.081,
           straight
         );
         const speed = (kmh / 3.6) * scale * health * style.pace;
-        const remaining = Math.max(0, scan - mySpeed * 0.1);
+        const remaining = Math.max(0, scan - mySpeed * (monaco ? 0.16 : 0.1));
         limit = Math.min(limit, Math.sqrt(speed * speed + 2 * brake * remaining));
         scan += p.segmentLength!;
+      }
+      if (needsPit && monaco && pose.s > 3000 && pose.s < 3078) {
+        limit = Math.min(limit, Math.sqrt(15 ** 2 + 32 * Math.max(0, 3063 - pose.s)));
       }
       if (needsPit && !barcelona && this.currentSector === 4 && myX < -65) {
         limit = Math.min(limit, Math.sqrt((60 / 3.6) ** 2 + 36 * Math.max(0, -70 - myX)));
@@ -886,24 +956,29 @@ export class AICarController {
     this.controlTimer -= dt;
     if (this.controlTimer <= 0) {
       this.controlTimer += 1 / 60;
-      const dx = destX - myX - Math.sin(car.yaw) * 1.35,
-        dz = destZ - myZ - Math.cos(car.yaw) * 1.35;
+      // The front axle cuts a substantially shorter arc at the hairpin.
+      // Measure pursuit close to the chassis centre here to prevent the
+      // inside wheels from clipping the barrier during a two-wide pass.
+      const hairpin = monaco && pose.s > 1330 && pose.s < 1408;
+      const axle = hairpin ? 0.18 : 1.35;
+      const dx = destX - myX - Math.sin(car.yaw) * axle,
+        dz = destZ - myZ - Math.cos(car.yaw) * axle;
       const curvature =
         (2 * (dx * Math.cos(car.yaw) - dz * Math.sin(car.yaw))) / Math.max(4, dx * dx + dz * dz);
-      const lock = THREE.MathUtils.lerp(0.52, 0.22, Math.min(1, mySpeedKmh / 280) ** 0.85);
+      const lock = car.steeringLock(mySpeedKmh);
       // Pure pursuit loses steering authority with the target behind the
       // axle. Recover the heading first after a spin, then blend back in.
       const errorYaw = getNearestAngle(car.yaw, Math.atan2(dx, dz)) - car.yaw;
       const outside = Math.abs(pose.d) > width - 0.6;
       const recovery = outside || Math.abs(errorYaw) > 1.05;
       const steering = THREE.MathUtils.clamp(
-        recovery ? errorYaw * 1.35 : (Math.max(mySpeed, 16) * curvature) / (3.1 * lock),
+        recovery ? errorYaw * 1.35 : (Math.max(mySpeed, hairpin ? 10 : 16) * curvature) / (3.1 * lock),
         -1,
         1
       );
       inputs.steering += THREE.MathUtils.clamp(steering - inputs.steering, -0.135, 0.135);
       const compromised = this.currentManeuver === 'alongside' || this.currentManeuver === 'pass';
-      const pace = this.cachedTargetSpeedMs * (tight && compromised ? 0.94 : 1);
+      const pace = this.cachedTargetSpeedMs * (tight && compromised ? (monaco ? 0.84 : 0.94) : 1);
       const target = Math.min(
         this.traffic.limit,
         this.neutralLimit,
@@ -960,8 +1035,8 @@ export class AICarController {
     if (mySpeedKmh > 35) this.recoveryAttempts = 0;
     car.update(dt, inputs);
     const pos = car.position;
-    if (barcelona) {
-      const road = projectTrack(pos.x, pos.z);
+    if (barcelona || monaco) {
+      const road = monaco ? Monaco.projectTrack(pos.x, pos.z) : projectTrack(pos.x, pos.z);
       pos.y = road.y + 0.35;
       if (Math.abs(car.speed) > 0.5)
         car.speed -= dt * 9.81 * road.slope * (Math.sin(car.yaw) * road.dx + Math.cos(car.yaw) * road.dz);
@@ -1020,7 +1095,7 @@ export class AICarController {
   // Move only the chassis. A recovery cannot erase damage, tyre wear or time.
   private relocate(x: number, z: number, yaw: number) {
     const ph = this.physics;
-    const y = 0.35 + (ph.runoff ? projectTrack(x, z).y : 0);
+    const y = 0.35 + (ph.monacoRack ? Monaco.projectTrack(x, z).y : ph.runoff ? projectTrack(x, z).y : 0);
     Object.assign(ph.position, { x, y, z });
     Object.assign(ph.prevPosition, ph.position);
     ph.yaw = ph.prevYaw = yaw;
@@ -1130,12 +1205,13 @@ export class AICarController {
     const car = this.physics,
       pos = car.position;
     car.runoff?.sample(car, dt, 0);
-    const laneZ = barcelona ? -115.5 : -119,
+    const monaco = this.activeCircuit.id === 'monaco';
+    const laneZ = monaco ? -104 : barcelona ? -115.5 : -119,
       boxZ = -110.5,
       stallX = this.team.pitStallX;
-    const entry = barcelona ? -217 : -68,
-      exit = barcelona ? 355 : 48,
-      mergeEnd = barcelona ? 560 : 79;
+    const entry = monaco ? -65 : barcelona ? -217 : -68,
+      exit = monaco ? 48 : barcelona ? 355 : 48,
+      mergeEnd = monaco ? 124 : barcelona ? 560 : 79;
     const speedCap = (getMobilityMaxSpeedKmh(car.hasAnyPuncture, car.damage) ?? Infinity) / 3.6;
     const limit = Math.min(60 / 3.6, speedCap);
     Object.assign(car.prevPosition, pos);
@@ -1157,6 +1233,19 @@ export class AICarController {
     const inspect = (x: number, z: number, speed: number, inPit: boolean, other?: AICarController) => {
       const gap = x - pos.x;
       if (inPit) {
+        if (monaco && this.isEnteringPitTransition) {
+          const ahead = other?.isEnteringPitTransition
+            ? other.pitEntryDistance
+            : x >= entry
+              ? Monaco.entryLength + x - entry
+              : Infinity;
+          const gap = ahead - this.pitEntryDistance;
+          if (gap > 0) {
+            approachStop = Math.min(approachStop, Math.max(0, gap - 7));
+            following = Math.min(following, Math.sqrt(speed ** 2 + 32 * Math.max(0, gap - 9)));
+          }
+          return;
+        }
         if (curved) {
           // The entry turns through 90 degrees. X barely changes on its first leg.
           const s = other?.isEnteringPitTransition
@@ -1205,6 +1294,17 @@ export class AICarController {
           (!other || other.team.pitStallX > stallX + 15)
         )
           release = false;
+      } else if (monaco && leaving && pos.x >= exit - 5) {
+        // Keep the pit exit clear of the pack before crossing the pit line.
+        if (x > -110 && x < 170 && z < -105 && z > -145) {
+          const remaining = Math.max(0, mergeEnd - pos.x);
+          const time = Math.min(
+            2.4,
+            (2 * remaining) / Math.max(1, car.speed + Math.sqrt(car.speed ** 2 + 20 * remaining))
+          );
+          const forecast = gap + speed * time - remaining;
+          if ((forecast > -30 && forecast < 13) || (gap < 0 && forecast > 0)) safeMerge = false;
+        }
       } else if (
         leaving &&
         pos.x >= exit - 5 &&
@@ -1246,7 +1346,11 @@ export class AICarController {
       this.servicePitBox(dt);
     } else {
       const approaching = this.isEnteringPitTransition;
-      const remaining = barcelona ? this.totalTrackLength + entry - this.distanceAlongTrack : entry - pos.x;
+      const remaining = monaco
+        ? 0
+        : barcelona
+          ? this.totalTrackLength + entry - this.distanceAlongTrack
+          : entry - pos.x;
       const exiting = leaving && pos.x >= exit;
       const target = approaching
         ? Math.sqrt(limit ** 2 + 2 * (barcelona ? 11 : 18) * Math.max(0, remaining - (barcelona ? 20 : 1)))
@@ -1263,7 +1367,12 @@ export class AICarController {
           )
         : 0;
       if (!approaching && !exiting) car.speed = Math.min(limit, car.speed);
-      if (approaching && barcelona) {
+      if (approaching && monaco) {
+        car.speed = Math.min(car.speed, approachStop / dt);
+        this.pitEntryDistance = Math.min(Monaco.entryLength, this.pitEntryDistance + dt * car.speed);
+        Monaco.entryAt(this.pitEntryDistance, pos);
+        pos.x += this.pitEntryOffset * (1 - THREE.MathUtils.smoothstep(this.pitEntryDistance, 0, 13));
+      } else if (approaching && barcelona) {
         car.speed = Math.min(car.speed, approachStop / dt);
         this.distanceAlongTrack += car.speed * dt;
         const p = sampleTrack(this.distanceAlongTrack);
@@ -1274,13 +1383,14 @@ export class AICarController {
         pos.x = p.x - p.dz * offset;
         pos.z = p.z + p.dx * offset;
       } else {
-        const committed = pos.z <= (barcelona ? -123 : -122);
+        const committed = monaco ? pos.x > 78 : pos.z <= (barcelona ? -123 : -122);
         if (exiting && !safeMerge && !committed) {
-          const room = Math.max(0, mergeEnd - (barcelona ? 40 : 11) - pos.x);
+          const room = Math.max(0, mergeEnd - (monaco ? 46 : barcelona ? 40 : 11) - pos.x);
           car.speed = Math.max(car.speed - 22 * dt, Math.min(car.speed, Math.sqrt(30 * room)));
         }
         stop = Math.min(stop, hardStop);
-        if (!safeMerge && exiting && !committed) stop = Math.min(stop, barcelona ? 595 : 73);
+        if (!safeMerge && exiting && !committed) stop = Math.min(stop, monaco ? 78 : barcelona ? 595 : 73);
+        if (monaco && exiting) stop = Math.min(stop, mergeEnd);
         const nextX = Math.min(Math.max(pos.x, stop), pos.x + car.speed * dt);
         if (approaching) {
           pos.z = THREE.MathUtils.lerp(
@@ -1303,18 +1413,20 @@ export class AICarController {
           pos.z =
             nextX <= exit
               ? fast
-              : Math.max(
-                  desiredZ,
-                  pos.z - Math.min(barcelona ? 6 : 9, car.speed * 0.45) * dt,
-                  safeMerge || committed ? -Infinity : Math.min(pos.z, -120)
-                );
+              : monaco
+                ? Monaco.exitAt(nextX)
+                : Math.max(
+                    desiredZ,
+                    pos.z - Math.min(barcelona ? 6 : 9, car.speed * 0.45) * dt,
+                    safeMerge || committed ? -Infinity : Math.min(pos.z, -120)
+                  );
         }
         // Use arc length rather than X velocity through the two S bends.
         const length = Math.hypot(nextX - pos.x, pos.z - car.prevPosition.z);
         const fraction = length > 0 ? Math.min(1, (car.speed * dt) / length) : 1;
         pos.x += (nextX - pos.x) * fraction;
         pos.z = THREE.MathUtils.lerp(car.prevPosition.z, pos.z, fraction);
-        if (nextX === stop && stop - pos.x < 0.001) {
+        if (nextX === stop && stop - pos.x < 0.001 && !(monaco && exiting && stop === mergeEnd)) {
           pos.x = stop;
           car.speed = Math.min(car.speed, (pos.x - car.prevPosition.x) / dt);
         }
@@ -1333,9 +1445,11 @@ export class AICarController {
         car.speed = 0;
         this.pitTimer = 0;
       }
-      if (leaving && pos.x >= mergeEnd && pos.z <= (barcelona ? -126.8 : -125)) {
+      if (leaving && pos.x >= mergeEnd && pos.z <= (monaco ? -116 : barcelona ? -126.8 : -125)) {
         this.isInPitLane = this.hasServicedInBox = false;
-        this.lateralOffset = this.targetLateralOffset = pos.z + 130;
+        this.lateralOffset = this.targetLateralOffset = monaco
+          ? Monaco.projectTrack(pos.x, pos.z).d
+          : pos.z + 130;
         this.strategyTimer = this.controlTimer = this.perceptionTimer = this.shift = 0;
       }
     }
@@ -1356,6 +1470,21 @@ export class AICarController {
     this.pose.locate(this.waypoints, pos.x, pos.z, car.yaw, car.speed);
     this.lastClosestIdx = this.pose.idx;
     if (!this.isEnteringPitTransition || !barcelona) this.distanceAlongTrack = this.pose.s;
+    if (monaco) {
+      // The swimming pool section runs close by. Keep the queue on the
+      // start/finish branch, even where that lane is further from the car.
+      this.distanceAlongTrack = this.isEnteringPitTransition
+        ? THREE.MathUtils.lerp(
+            3070,
+            this.totalTrackLength + entry,
+            this.pitEntryDistance / Monaco.entryLength
+          )
+        : pos.x < 0
+          ? this.totalTrackLength + pos.x
+          : pos.x;
+      this.pose.s = this.distanceAlongTrack;
+      this.pose.idx = Math.floor(this.pose.s / Monaco.STEP) % this.waypoints.length;
+    }
     this.trackProgressNormalized = this.distanceAlongTrack / this.totalTrackLength;
     this.updateLapTiming(dt, pos.x, pos.z);
   }
@@ -1471,7 +1600,11 @@ export class AICarController {
     const camDist = cameraPos ? Math.hypot(x - cameraPos.x, z - cameraPos.z) : 0;
     // GridCar culls distant meshes after detaching broken parts. Skipping
     // this step earlier would spawn debris only as the camera approaches.
-    const surface = this.activeCircuit?.id === 'barcelona_catalunya' ? roadAttitude(x, z, yaw) : null;
+    const surface = this.physics.monacoRack
+      ? Monaco.roadAttitude(x, z, yaw)
+      : this.activeCircuit?.id === 'barcelona_catalunya'
+        ? roadAttitude(x, z, yaw)
+        : null;
     const stop = this.isStationaryInBox ? this.pitProgress : 0;
     this.carModel.service?.(stop, detail);
     const vehicleWorldY =
@@ -1493,7 +1626,8 @@ export class AICarController {
         this.carModel.contactShadowMesh,
         yaw,
         this.physics.runoff,
-        camDist < 36
+        camDist < 36,
+        this.physics.monacoRack
       );
     }
 

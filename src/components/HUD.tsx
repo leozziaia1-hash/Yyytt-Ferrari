@@ -14,7 +14,7 @@ import { GameTelemetry, RacingGameEngine } from '../game/RacingGameEngine';
 import { TIRE_COMPOUNDS, TireCompoundType } from '../game/physics/TireCompound';
 import { acousticRpm } from '../game/audio/V12Synth';
 import { getCircuit } from '../game/circuits/CircuitRegistry';
-import { sampleTrack } from '../game/circuits/barcelona/BarcelonaLayout';
+import { road } from '../game/race/Formation';
 import { computeMinimapPoint } from '../game/circuits/square/squareCircuitHelpers';
 
 interface HUDProps {
@@ -216,10 +216,10 @@ export const HUD = React.memo<HUDProps>(({
   // Active circuit metrics and Mini-map coordinates translation
   const activeCircuit = getCircuit(telemetryData.circuitId);
   // Use the survey projection for both the course markings and the live position.
-  const barcelonaMap = React.useMemo(() => {
-    if (activeCircuit.id !== 'barcelona_catalunya') return null;
+  const surveyMap = React.useMemo(() => {
+    if (activeCircuit.id === 'square_apex') return null;
     const project = (s: number) => {
-      const { x, z } = sampleTrack(s);
+      const { x, z } = road(activeCircuit, s);
       return computeMinimapPoint(x, z, activeCircuit.minimapConfig.bounds);
     };
     const drsPaths = activeCircuit.drsZones.map(({ startDistance, endDistance }) => {
@@ -366,29 +366,29 @@ export const HUD = React.memo<HUDProps>(({
                     d={activeCircuit.minimapConfig.svgTrackPath}
                     fill="none"
                     stroke="#52525b"
-                    strokeWidth={barcelonaMap ? '5.5' : '7'}
+                    strokeWidth={surveyMap ? '5.5' : '7'}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                   <path
                     d={activeCircuit.minimapConfig.svgTrackPath}
                     fill="none"
-                    stroke={barcelonaMap ? '#e2e8f0' : '#18181b'}
-                    strokeWidth={barcelonaMap ? '2.6' : '4'}
+                    stroke={surveyMap ? '#e2e8f0' : '#18181b'}
+                    strokeWidth={surveyMap ? '2.6' : '4'}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
-                  {barcelonaMap && (
+                  {surveyMap && (
                     <g>
-                      {barcelonaMap.drsPaths.map((d, i) => (
+                      {surveyMap.drsPaths.map((d, i) => (
                         <path key={i} d={d} fill="none" stroke="#34d399" strokeWidth="3.5" />
                       ))}
                       {activeCircuit.minimapConfig.pitLaneSvgPath && (
                         <path d={activeCircuit.minimapConfig.pitLaneSvgPath} fill="none" stroke="#38bdf8" strokeWidth="1.5" />
                       )}
                       <line
-                        x1={barcelonaMap.finish.x} x2={barcelonaMap.finish.x}
-                        y1={barcelonaMap.finish.y - 4} y2={barcelonaMap.finish.y + 4}
+                        x1={surveyMap.finish.x} x2={surveyMap.finish.x}
+                        y1={surveyMap.finish.y - 4} y2={surveyMap.finish.y + 4}
                         stroke="#fbbf24" strokeWidth="2.5"
                       />
                     </g>
@@ -515,7 +515,7 @@ export const HUD = React.memo<HUDProps>(({
               onClick={handleDrsTrigger}
               title={
                 !telemetryData.isDrsAvailable
-                  ? barcelonaMap
+                  ? surveyMap
                     ? 'DRS no disponible. Las zonas de activación aparecen en verde en el mapa.'
                     : 'DRS bloqueado (en boxes, salida o alerón/neumáticos dañados)'
                   : telemetryData.isDrsOpen

@@ -131,6 +131,13 @@ export class VehiclePhysics {
   // Telemetry & Grip (Pacejka Non-Linear Slip Dynamics)
   public slipRatio: number = 0;
   public isDrifting: boolean = false;
+  // Monaco uses a special steering rack to negotiate the Fairmont hairpin.
+  // Fade the additional travel out above urban cornering speeds.
+  public monacoRack = false;
+  public steeringLock(speedKmh: number) {
+    const normal = THREE.MathUtils.lerp(0.52, 0.22, Math.min(1, speedKmh / 280) ** 0.85);
+    return this.monacoRack ? normal + 0.11 * (1 - THREE.MathUtils.smoothstep(speedKmh, 45, 100)) : normal;
+  }
   public rollingRadius = 2.05 / (2 * Math.PI);
   public wheelRotations = [0, 0, 0, 0];
   public visualSteerAngle: number = 0;
@@ -568,9 +575,8 @@ export class VehiclePhysics {
     }
 
     // --- 1. PRECISE STEERING WITH RACING SPEED-SENSITIVE RACK RATIO ---
-    const speedNorm = Math.min(1.0, speedKmh / 280);
     // Dynamic F1 steering rack: 0.52 rad (~30 deg) at low speed, 0.38 rad (~21.8 deg) at 130-150 km/h, 0.22 rad (~12.6 deg) at 280+ km/h
-    let maxLock = THREE.MathUtils.lerp(0.52, 0.22, Math.pow(speedNorm, 0.85));
+    let maxLock = this.steeringLock(speedKmh);
     
     // Blown front tire impairs steering agility
     if (this.isPunctured[0] || this.isPunctured[1]) {

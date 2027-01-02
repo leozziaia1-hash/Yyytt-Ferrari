@@ -16,16 +16,16 @@ export class AssetPreloader {
   private static readonly preloadedKinds = new Set<string>();
 
   public static async preloadAll(onProgress?: PreloadProgressCallback, circuitId?: string): Promise<void> {
-    const preloadKind = circuitId === 'barcelona_catalunya' ? circuitId : 'square_apex';
+    const preloadKind = circuitId ?? 'square_apex';
     if (this.preloadedKinds.has(preloadKind)) {
       onProgress?.(100, 'Activos 3D en caché listos...');
       return;
     }
 
     try {
-      if (circuitId === 'barcelona_catalunya') {
-        // Montmeló generates its own crowd and scenery. Only the asphalt maps are external.
-        onProgress?.(20, 'Cargando el asfalto de Montmeló...');
+      if (circuitId === 'barcelona_catalunya' || circuitId === 'monaco') {
+        // These circuits generate their own crowd and scenery. Only the asphalt maps are external.
+        onProgress?.(20, 'Cargando el asfalto del circuito...');
         const maps = asphaltMaps;
         let loaded = 0;
         await Promise.all(maps.map(async (url) => {
@@ -33,7 +33,7 @@ export class AssetPreloader {
           image.crossOrigin = 'anonymous';
           image.src = url;
           await image.decode();
-          onProgress?.(20 + Math.round(80 * ++loaded / maps.length), 'Preparando el trazado de Montmeló...');
+          onProgress?.(20 + Math.round(80 * ++loaded / maps.length), 'Preparando el trazado...');
         }));
         this.preloadedKinds.add(preloadKind);
         return;

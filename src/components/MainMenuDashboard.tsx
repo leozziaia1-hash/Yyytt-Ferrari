@@ -71,8 +71,13 @@ import { SoundtrackModal } from './SoundtrackModal';
 const circuitCards: Record<CircuitId, { image: string; location: string; flag: string }> = {
   square_apex: {
     image: '/images/circuit_preview_1.webp',
-    location: 'Mónaco',
+    location: 'Urbano',
     flag: 'linear-gradient(#dc2626 50%, white 50%)',
+  },
+  monaco: {
+    image: '/images/monaco.jpg',
+    location: 'Montecarlo · Mónaco',
+    flag: 'linear-gradient(#ce1126 50%, white 50%)',
   },
   barcelona_catalunya: {
     image: '/images/circuit_preview_4.webp',
@@ -1499,7 +1504,7 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 sm:gap-2.5 md:gap-3">
+              <div className="grid grid-cols-2 landscape:grid-cols-3 sm:grid-cols-3 gap-1.5 sm:gap-2.5 md:gap-3">
                 {AVAILABLE_CIRCUITS.map((c) => {
                   const isSelected = selectedCircuit === c.id;
                   const card = circuitCards[c.id];
@@ -1542,9 +1547,9 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                             <svg
                               aria-hidden="true"
                               viewBox={c.id === 'barcelona_catalunya' ? '6 32 88 36' : c.minimapConfig.viewBox}
-                              className={`absolute bottom-1 left-1 max-h-[70%] drop-shadow-[0_1px_2px_black] ${c.id === 'barcelona_catalunya' ? 'w-[40%]' : 'w-[26%]'}`}
+                              className={`absolute bottom-1 left-1 max-h-[70%] drop-shadow-[0_1px_2px_black] ${c.id !== 'square_apex' ? 'w-[40%]' : 'w-[26%]'}`}
                             >
-                              <path d={c.minimapConfig.svgTrackPath} fill="none" stroke="white" strokeWidth={c.id === 'barcelona_catalunya' ? 2.4 : 4} strokeLinejoin="round" />
+                              <path d={c.minimapConfig.svgTrackPath} fill="none" stroke="white" strokeWidth={c.id !== 'square_apex' ? 2.4 : 4} strokeLinejoin="round" />
                             </svg>
                             {isSelected && (
                               <span className="absolute top-1 right-1 sm:top-1.5 sm:right-1.5 w-5 h-5 sm:w-6 sm:h-6 rounded-full border border-red-400 bg-red-600 flex items-center justify-center shadow-[0_0_12px_rgba(239,68,68,0.9)]">
@@ -1581,6 +1586,14 @@ export const MainMenuDashboard: React.FC<MainMenuDashboardProps> = ({
                 })}
               </div>
 
+              {selectedCircuit === 'monaco' && (
+                <div className="mt-1 text-center text-[10px] text-neutral-400">
+                  <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>
+                  {' · '}Trazado de Tomislav Bacinger{' · '}
+                  <a className="underline" href="https://commons.wikimedia.org/wiki/File:Monaco_Port_and_Track.jpg" target="_blank" rel="noreferrer">Foto de Mike Norton</a>{' '}
+                  <a className="underline" href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noreferrer">CC BY 2.0</a>
+                </div>
+              )}
               {selectedCircuit === 'barcelona_catalunya' && (
                 <div className="mt-1 text-center text-[10px] leading-tight text-neutral-400">
                   <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>

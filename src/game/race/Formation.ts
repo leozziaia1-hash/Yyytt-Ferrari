@@ -1,3 +1,4 @@
+import * as Monaco from '../circuits/monaco/MonacoLayout';
 import * as T from 'three';
 import type { ICircuitDefinition } from '../circuits/ICircuit';
 import { sampleTrack } from '../circuits/barcelona/BarcelonaLayout';
@@ -11,6 +12,7 @@ export const FORMATION_SECONDS = 8;
 const IMPACT_HOLD = 0.1;
 
 export function road(circuit: ICircuitDefinition, s: number) {
+  if (circuit.id === 'monaco') return Monaco.sampleTrack(s);
   if (circuit.id === 'barcelona_catalunya') return sampleTrack(s);
   s = ((s % circuit.totalLength) + circuit.totalLength) % circuit.totalLength;
   const pts = circuit.waypoints;

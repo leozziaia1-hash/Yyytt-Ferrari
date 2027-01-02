@@ -1,4 +1,5 @@
 import { MathUtils } from 'three';
+import { PIT_BRANCH_REMAINING } from '../circuits/monaco/MonacoLayout';
 import type { DebrisRigidBodySystem, RecoverySite } from '../damage/DebrisRigidBodySystem';
 import { Formation, FORMATION_SECONDS } from './Formation';
 import { deltaS, type TrackPose } from '../ai/Racecraft';
@@ -165,7 +166,7 @@ export class SafetyCar {
     this.playerCrash = this.repaired = false;
     this.decision = undefined;
     this.length = circuit.totalLength;
-    this.speed = this.cruise = (square ? 69 : 99) / 3.6;
+    this.speed = this.cruise = (square ? 69 : circuit.id === 'monaco' ? 78 : 99) / 3.6;
     this.s = wrap(
       this.formation.start(circuit, pose, score, playerOut, cars, this.cruise, playerLap),
       this.length
@@ -202,10 +203,11 @@ export class SafetyCar {
     if ((!this.active || this.playerCrash) && this.queue.length && this.cooldown <= 0)
       this.deploy(circuit, pose, score, playerOut, cars, playerLap);
     const square = circuit.id === 'square_apex';
+    const monaco = circuit.id === 'monaco';
     if (!this.active) {
       // Continue along the pit fast lane, then brake into the service apron.
       if (this.pitOffset > 0) {
-        const stop = square ? 47 : 315;
+        const stop = square ? 47 : monaco ? 40 : 315;
         const left = Math.max(0, stop - this.pitRun);
         this.braking = this.speed * this.speed >= 9 * left;
         this.speed = Math.min(this.speed, Math.sqrt(10 * left));
@@ -235,13 +237,18 @@ export class SafetyCar {
     const busy = !!this.incident;
     if (busy && this.remaining <= approach && !this.leaving) this.restartDistance += length;
     if (!assembling && this.remaining < approach) this.leaving = Math.min(1, this.leaving + dt / 3.3);
-    const pitSpeed = (square ? 46 : 78) / 3.6;
-    const brakeAt = square ? 90 : 306;
-    const target = MathUtils.lerp(
+    const pitSpeed = (square ? 46 : monaco ? 60 : 78) / 3.6;
+    const brakeAt = square ? 90 : monaco ? 373 : 306;
+    let target = MathUtils.lerp(
       this.cruise,
       pitSpeed,
       MathUtils.smootherstep(brakeAt - this.remaining, 0, square ? 33 : 93)
     );
+    if (monaco && !assembling) {
+      // Brake before the hairpin and the sharp turn onto the pit branch.
+      const bend = Math.min(Math.abs(this.s - 1372), Math.abs(this.remaining - 252));
+      target = Math.min(target, MathUtils.lerp(39, 78, MathUtils.smoothstep(bend, 12, 72)) / 3.6);
+    }
     this.braking = this.speed > target + 0.02;
     this.speed = target;
     const advance = assembling ? dt * this.speed : Math.min(this.remaining, dt * this.speed);
@@ -250,8 +257,10 @@ export class SafetyCar {
     // Same approach landmarks and fast lane centres as the racing cars.
     this.pitOffset = square
       ? 11 * MathUtils.smootherstep(100 - this.remaining, 0, 45)
-      : 9.6 * MathUtils.smootherstep(497 - this.remaining, 0, 160) +
-        4.9 * MathUtils.smootherstep(337 - this.remaining, 0, 120);
+      : monaco
+        ? 12 * MathUtils.smootherstep(PIT_BRANCH_REMAINING - this.remaining, 0, 30)
+        : 9.6 * MathUtils.smootherstep(497 - this.remaining, 0, 160) +
+          4.9 * MathUtils.smootherstep(337 - this.remaining, 0, 120);
     const release = this.travel >= this.restartDistance && !busy && this.separated;
     const previousGap = this.gap;
     this.gap = deltaS(this.s, pose.s, length);

@@ -1796,7 +1796,7 @@ export class PitStopManager {
       // Approach from pit entry lane: guide to safe center lane (Z = -114.5) >7m clear of pit wall
       const midX = Math.min(-36.0, this.trajP0.x + Math.max(10.0, (-36.0 - this.trajP0.x) * 0.72));
       this.trajMid.x = midX;
-      this.trajMid.z = -114.5;
+      this.trajMid.z = this.activeCircuitId === 'monaco' ? -104 : -114.5;
       this.trajMid.zPrime = 0;
       this.trajHasMid = true;
     } else {

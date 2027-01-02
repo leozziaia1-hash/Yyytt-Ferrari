@@ -1,3 +1,5 @@
+import * as Monaco from '../circuits/monaco/MonacoLayout';
+import {streetCamera,tunnelShade} from '../circuits/monaco/MonacoCamera';
 import * as T from 'three';
 import { FRACTURE_TIME } from '../damage/DebrisMath';
 import type { VehiclePhysics, DamageState } from '../physics/VehiclePhysics';
@@ -82,7 +84,7 @@ class Motion {
     this.vz = c * ph.speed - s * ph.lateralSpeed;
     this.spin = ph.angularVelocity;
   }
-  pose(index: number, t: number, group: T.Group, barcelona: boolean, drag: number) {
+  pose(index: number, t: number, group: T.Group, id: ICircuitDefinition['id'], drag: number) {
     const a = this.samples;
     const sub = clamp(t / TICK, 1 - SAMPLES, 0),
       whole = Math.floor(sub);
@@ -103,7 +105,7 @@ class Motion {
     this.z = lerp(a[i + 2], a[j + 2], u) + this.vz * step;
     const diff = a[j + 3] - a[i + 3];
     this.yaw = a[i + 3] + Math.atan2(Math.sin(diff), Math.cos(diff)) * u + this.spin * step;
-    const surface = barcelona ? roadAttitude(this.x, this.z, this.yaw) : undefined;
+    const surface = id !== 'square_apex' ? (id==='monaco'?Monaco.roadAttitude:roadAttitude)(this.x, this.z, this.yaw) : undefined;
     this.y = surface ? surface.y + 0.35 : lerp(a[i + 1], a[j + 1], u);
     group.position.set(this.x, this.y, this.z);
     group.rotation.set(
@@ -344,10 +346,10 @@ export class ImpactReplay {
     this.elapsed = Math.min(this.lead + AFTER, this.elapsed + dt);
     const t = this.time,
       simDt = Math.max(0, t) - Math.max(0, before);
-    const barcelona = circuit.id === 'barcelona_catalunya';
+    const monaco = circuit.id === 'monaco';
     const body = model.group,
       motion = this.cars[0];
-    const travel = motion.pose(this.index, t, body, barcelona, 2.1);
+    const travel = motion.pose(this.index, t, body, circuit.id, 2.1);
     // Sprung mass reacts in three modes. The hubs compensate for the
     // chassis motion, leaving the tyres planted until a suspension breaks.
     const age = Math.max(0, t);
@@ -358,14 +360,14 @@ export class ImpactReplay {
     body.rotation.x += pitch;
     body.rotation.z += roll;
     body.position.y += heave;
-    if (model.contactShadowMesh) anchorShadow(body, model.contactShadowMesh, motion.yaw, player.runoff);
+    if (model.contactShadowMesh) anchorShadow(body, model.contactShadowMesh, motion.yaw, player.runoff,true,monaco);
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i],
         group = car.carModel.group;
       if (car !== this.struck && (!group.visible || car.retired)) continue;
       if (car === this.struck) group.visible = true;
       const path = this.cars[i + 1];
-      const distance = path.pose(this.index, t, group, barcelona, car === this.struck ? 1.8 : 0.01);
+      const distance = path.pose(this.index, t, group, circuit.id, car === this.struck ? 1.8 : 0.01);
       if (car === this.struck) {
         const angle = this.normalYaw - car.physics.yaw;
         group.rotation.x += 0.03 * impulse * Math.sin(age * 40) * Math.cos(angle);
@@ -373,7 +375,7 @@ export class ImpactReplay {
         group.position.y += heave * 0.75;
         if (!dt) continue;
         const shadow = car.carModel.contactShadowMesh;
-        if (shadow) anchorShadow(group, shadow, path.yaw, car.physics.runoff);
+        if (shadow) anchorShadow(group, shadow, path.yaw, car.physics.runoff,true,monaco);
         car.carModel.setImpactTime?.(
           t,
           car.physics.damage,
@@ -433,13 +435,13 @@ export class ImpactReplay {
       this.panelOffset.lerp(this.aimOffset, -Math.expm1(-10 * dt));
     }
     this.clearance *= Math.exp(-2.8 * dt);
-    this.frame(aspect, body.position, t, barcelona, collisions);
+    this.frame(aspect, body.position, t, circuit.id, collisions);
   }
   private frame(
     aspect: number,
     centre: T.Vector3,
     t: number,
-    barcelona: boolean,
+    id: ICircuitDefinition['id'],
     collisions: CollisionSubsystem
   ) {
     const cam = this.camera,
@@ -465,7 +467,7 @@ export class ImpactReplay {
       centre.y + 1.38 - 0.52 * hit + 2.52 * reveal + 0.105 * recoil * Math.sin(112 * t),
       centre.z + Math.cos(angle) * radius - Math.sin(angle) * sway
     );
-    if (barcelona)
+    if (id === 'barcelona_catalunya')
       cam.position.y = Math.max(cam.position.y, projectTrack(cam.position.x, cam.position.z).y + 0.65);
     // Check the actual sightline, including adjacent wall segments on
     // corner exits. Raise the lens instead of clipping it through a barrier.
@@ -490,6 +492,11 @@ export class ImpactReplay {
       this.clearance = Math.max(this.clearance, weight * Math.min(7, 1.65 / fraction));
     }
     cam.position.y = Math.max(cam.position.y, centre.y + this.clearance);
+    if(id==='monaco'){
+      const point=Monaco.projectTrack(centre.x,centre.z);
+      if(tunnelShade(point.s)>.1)streetCamera(cam,centre);
+      cam.position.y=Math.max(cam.position.y,Monaco.projectTrack(cam.position.x,cam.position.z).y+.7);
+    }
     cam.aspect = aspect;
     cam.fov = 48 + 3 * hit - 6 * reveal;
     cam.lookAt(this.target);

@@ -1,3 +1,4 @@
+import * as Monaco from '../circuits/monaco/MonacoLayout';
 import * as T from 'three';
 import type { BarcelonaRunoff } from '../circuits/barcelona/BarcelonaRunoff';
 import { projectTrack, kerbs, gravelAt, runOffWidth, pitApron } from '../circuits/barcelona/BarcelonaLayout';
@@ -12,10 +13,11 @@ export function anchorShadow(
   shadow: T.Mesh,
   yaw: number,
   runoff?: BarcelonaRunoff,
-  near = true
+  near = true,
+  monaco = false
 ) {
   const pos = car.position;
-  const center = runoff ? projectTrack(pos.x, pos.z) : null;
+  const center = monaco ? Monaco.projectTrack(pos.x,pos.z) : runoff ? projectTrack(pos.x, pos.z) : null;
   const floor = center?.y ?? 0;
   inverse.copy(car.quaternion).invert();
   shadow.position.set(0, floor + 0.015 - pos.y, 0).applyQuaternion(inverse);
