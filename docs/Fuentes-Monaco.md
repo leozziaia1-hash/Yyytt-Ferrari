@@ -14,15 +14,25 @@ En el selector de circuitos elige **Circuit de Monaco**. La referencia es la edi
 
 La planta geográfica es la referencia de la conducción, el minimapa, la IA y las barreras. El perfil vertical, las anchuras, los radios de algunos bordillos, los puntos de cronometraje y los límites del DRS se han estimado. La zona de boxes, sus accesos y la parrilla se han adaptado a la escala de los coches y al sistema de paradas del juego. Las fachadas, el mobiliario urbano, las gradas, los yates, el agua, la vegetación y el interior del túnel son interpretaciones generadas con código. Las velocidades de los pilotos y el giro a baja velocidad están ajustados a la física del juego. Una comparación centimétrica con el trazado real requeriría un levantamiento topográfico de la configuración de carrera.
 
+## Luz, superficies y movimiento
+
+La luz solar y las sombras siguen la posición del sol en el cielo HDR [Kloofendal 48d Partly Cloudy Pure Sky](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) de Poly Haven (CC0), ya incluido en el juego. Al cargar el circuito se estima el horizonte urbano en 1.024 puntos del recorrido y 128 direcciones por punto a partir de las alturas de los edificios. La pintura del coche del jugador y el asfalto consultan ese mapa. Los reflejos de los edificios y las luminarias son aproximaciones calculadas en el material.
+
+La exposición se adapta a la posición de la cámara al entrar o salir del túnel. Las hileras de luces, las ventanas hacia el puerto y sus reflejos comparten las mismas divisiones de la galería. El asfalto usa mapas de color, normales y rugosidad de 2K, modulados por las trazadas, las reparaciones y los bordes. Las barreras y los revestimientos del túnel usan mapas de relieve y rugosidad generados al cargar la pista.
+
+En el puerto, las olas mueven los barcos y deforman los reflejos de los cascos. Una textura de 512 × 512 recoge las posiciones de los amarres y los muelles para estimar la espuma y los reflejos cercanos. La lancha y su estela comparten posición y rumbo. En boxes, el panel de cronometraje usa los datos de la partida y los monitores del interior de los garajes son decorativos.
+
+La distancia a la que se dibujan las mallas de las vallas, los postes y la publicidad pequeña se adapta al perfil gráfico. La cámara libre conserva estos elementos a cualquier distancia.
+
 ## Verificación
 
 Las pruebas específicas se ejecutan desde la raíz del proyecto con las dependencias instaladas.
 
 ```sh
-node --import tsx --test src/game/circuits/monaco/MonacoLayout.test.ts src/game/ai/MonacoAI.test.ts
+node --import tsx --test src/game/circuits/monaco/*.test.ts src/game/ai/MonacoAI.test.ts
 ```
 
-Comprueban la continuidad del eje y los bordes, las plazas de salida, la meta por las dos vías, los límites del DRS, la vía del Safety Car, la cámara del túnel y los paneles. Las pruebas de conducción incluyen vueltas de IA en ambos extremos de dificultad, una salida con el jugador detenido y dos compañeros compartiendo garaje.
+Comprueban la continuidad del eje y los bordes, las plazas de salida, la meta por las dos vías, los límites del DRS, la vía del Safety Car, la cámara del túnel y los paneles. Las de iluminación revisan la alineación del sol, la estabilidad de las sombras, la adaptación al túnel, la restauración de los materiales y los mapas de normales. Las pruebas de conducción incluyen vueltas de IA en ambos extremos de dificultad, una salida con el jugador detenido y dos compañeros compartiendo garaje.
 
 ## Licencia de la planta del circuito
 

@@ -1,5 +1,7 @@
 import * as T from 'three';
 import { Ribbon, Structure } from '../barcelona/BarcelonaGeometry';
+import { galleryOpen, bayLength } from './MonacoLightField';
+import { tunnelFinish } from './MonacoSurfaces';
 import { canvasMap, seeded } from '../barcelona/BarcelonaMaterials';
 import { sampleTrack, TUNNEL_START, TUNNEL_END, TUNNEL_BAYS } from './MonacoLayout';
 
@@ -103,11 +105,11 @@ function section(s: number, d: number, h: number) {
 
 export function buildTunnel(group: T.Group) {
   const count = TUNNEL_BAYS;
-  const pitch = (TUNNEL_END - TUNNEL_START) / count;
+  const pitch = bayLength;
   const material = (map: T.Texture | null) =>
     new T.MeshBasicMaterial({ map, vertexColors: true, side: T.DoubleSide });
-  const wall = new Ribbon(material(lining(false)), 'Fairmont · mosaico y rejillas'),
-    roof = new Ribbon(material(lining(true)), 'Fairmont · bóveda'),
+  const wall = new Ribbon(tunnelFinish(lining(false), false), 'Fairmont · mosaico y rejillas'),
+    roof = new Ribbon(tunnelFinish(lining(true), true), 'Fairmont · bóveda'),
     slabs = new Ribbon(material(null), 'Fairmont · galería'),
     lamps = new Ribbon(material(null), 'Fairmont · luminarias');
   const services = new Structure();
@@ -116,7 +118,7 @@ export function buildTunnel(group: T.Group) {
   for (let i = 0; i < count; i++) {
     const a = TUNNEL_START + pitch * i,
       b = a + pitch;
-    const window = (i >= 5 && i <= 14) || (i >= 24 && i < 57) || (i >= 66 && i < 74);
+    const window = galleryOpen(i);
     const tint = window ? 0xfffbef : 0xead8b8;
     const strip = (
       mesh: Ribbon,

@@ -1,9 +1,10 @@
 import * as T from 'three';
 import { Ribbon, Structure } from '../barcelona/BarcelonaGeometry';
 import { seeded } from '../barcelona/BarcelonaMaterials';
+import { buildSea } from './MonacoSea';
 import { sampleTrack } from './MonacoLayout';
 import { buildTunnel } from './MonacoTunnel';
-import { moorYachts, type Berth } from './MonacoYachts';
+import { moorYachts, buildLaunch } from './MonacoYachts';
 
 const seaLevel = -2.3;
 
@@ -87,13 +88,49 @@ const west = [
   [-212, 482],
 ];
 
-function embankments(group: T.Group) {
+// Concrete aggregate, joint sealant and a worn lip on the limestone slabs.
+// ShapeGeometry's unscaled UVs are the original metre coordinates.
+function stoneTiles() {
+  const n = 256,
+    pixels = new Uint8Array(n * n * 4),
+    rand = seeded(436);
+  const blocks = Array.from({ length: 32 }, () => rand() * 17);
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const row = y >> 5,
+        u = (x + 32 * (row & 1)) % n,
+        j = y * n + x;
+      const seam = u % 64 === 0 || y % 32 === 0,
+        bevel = u % 64 === 1 || y % 32 === 1;
+      const val = seam ? 99 : bevel ? 238 : 163 + blocks[row * 4 + (u >> 6)] + rand() * 44;
+      pixels[j * 4] = val;
+      pixels[j * 4 + 1] = val * 0.982;
+      pixels[j * 4 + 2] = val * 0.945;
+      pixels[j * 4 + 3] = 255;
+    }
+  const map = new T.DataTexture(pixels, n, n);
+  map.wrapS = map.wrapT = T.RepeatWrapping;
+  map.repeat.set(0.225, 0.225);
+  map.generateMipmaps = true;
+  map.minFilter = T.LinearMipmapLinearFilter;
+  map.magFilter = T.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+
+function embankments(group: T.Group, boats: ReturnType<typeof moorYachts>) {
   const edges = new Ribbon(
     new T.MeshStandardMaterial({ roughness: 0.8, side: T.DoubleSide, vertexColors: true }),
     'Hercule · parements'
   );
   const steel = new Structure();
-  const stone = new T.MeshStandardMaterial({ color: 0xafaa9e, roughness: 0.86, side: T.DoubleSide });
+  const stone = new T.MeshStandardMaterial({
+    color: 0xc4bfb4,
+    map: stoneTiles(),
+    roughness: 0.83,
+    side: T.DoubleSide,
+  });
+  const cleats: T.Vector3[] = [];
   function apron(outline: number[][], name: string, y = -0.12) {
     const geometry = new T.ShapeGeometry(new T.Shape(outline.map(([x, z]) => new T.Vector2(x, z))));
     geometry.rotateX(Math.PI / 2);
@@ -123,7 +160,29 @@ function embankments(group: T.Group) {
       steel.box(at(length * 0.5, -0.17), length + 0.08, 0.31, 0.52, yaw, 0xcac0ad);
       // Reserve the small hardware for berths seen from the raceway.
       if ((path === west && z > 100) || (path === front && z > 350)) continue;
+      if (length > 36) {
+        // Access ladders visibly continue below the waterline.
+        for (const a of [-0.31, 0.31]) {
+          steel.box(at(8 + a, -1.05, -0.38), 0.052, 3.05, 0.052, yaw, 0xb6b8af);
+          steel.box(at(8 + a, 0.47, -0.15), 0.056, 0.058, 0.52, yaw, 0xd3cfc6);
+        }
+        for (let j = 0; j < 7; j++)
+          steel.box(at(8, -0.25 - 0.33 * j, -0.38), 0.64, 0.045, 0.045, yaw, 0x899a9c);
+        // Life ring on a shore-side pedestal, alternating reflective bands.
+        steel.box(at(10, 0.62, 0.44), 0.12, 1.53, 0.1, yaw, 0x69787e);
+        const ring = (j: number, r: number) =>
+          at(10 + Math.cos((j * Math.PI) / 8) * r, 1 + Math.sin((j * Math.PI) / 8) * r, 0.345);
+        for (let j = 0; j < 16; j++)
+          edges.quad(
+            ring(j, 0.23),
+            ring(j, 0.36),
+            ring(j + 1, 0.23),
+            ring(j + 1, 0.36),
+            j % 4 === 0 ? 0xf9eed2 : 0xec4a14
+          );
+      }
       for (let d = 3; d < length - 1; d += 8.7) {
+        cleats.push(at(d, 0.18));
         steel.box(at(d, -1.28), 0.53, 1.76, 0.81, yaw, 0x272d2e);
         steel.box(at(d, 0.07), 0.19, 0.47, 0.23, yaw, 0x202c2e);
         steel.box(at(d, 0.29), 0.72, 0.1, 0.25, yaw, 0x424845);
@@ -150,6 +209,40 @@ function embankments(group: T.Group) {
   );
   quay(front);
   quay(west);
+  // Run spring lines from the stern fittings to actual shore cleats,
+  // with a shallow catenary dip. Endpoints are embedded into the hull so
+  // its low-amplitude bob cannot leave a visible gap at either end.
+  for (const boat of boats)
+    if (boat.paint !== 3) {
+      const c = Math.cos(boat.angle),
+        s = Math.sin(boat.angle);
+      for (const side of [-1, 1]) {
+        const root = new T.Vector3(
+          boat.x + (-17.7 * c - side * 3.19 * s) * boat.scale,
+          seaLevel + 2.55 * boat.scale,
+          boat.z + (-17.7 * s + side * 3.19 * c) * boat.scale
+        );
+        let nearest: T.Vector3 | undefined,
+          distance = 13 * 13;
+        for (const q of cleats) {
+          const d = root.distanceToSquared(q);
+          if (d < distance) {
+            nearest = q;
+            distance = d;
+          }
+        }
+        if (!nearest) continue;
+        let p = root;
+        const up = new T.Vector3(0, 0.048, 0);
+        for (let j = 1; j <= 4; j++) {
+          const t = j * 0.25,
+            q = root.clone().lerp(nearest, t);
+          q.y -= 0.152 * Math.sqrt(distance) * t * (1 - t);
+          edges.quad(p, p.clone().add(up), q, q.clone().add(up), 0xc7b99b);
+          p = q;
+        }
+      }
+    }
   // T-shaped pontoon and two gangways beside the swimming pool.
   function dock(x: number, z: number, u: number, v: number, w: number) {
     const l = Math.hypot(u - x, v - z),
@@ -171,97 +264,37 @@ function embankments(group: T.Group) {
   steel.flush(group, 'Hercule · défenses, taquets et pontons', false);
 }
 
-// One small packed texture. RG supplies a periodic wave slope field and BA
-// describes the waterline footprints of the moored fleet in port coordinates.
-// This avoids a reflection camera or any per-frame readbacks.
-function waterAtlas(boats: Berth[]) {
-  const n = 512,
-    pixels = new Uint8Array(n * n * 4),
-    rand = seeded(62317);
-  for (let i = 0; i < n * n; i++) {
-    pixels[4 * i] = Math.floor(rand() * 256);
-    pixels[4 * i + 1] = Math.floor(rand() * 256);
-  }
-  for (const boat of boats) {
-    const { x, z, scale, angle } = boat;
-    const c = Math.cos(angle),
-      s = Math.sin(angle);
-    const x0 = (x + 256) / 2,
-      z0 = (z + 96) / 2,
-      r = scale * 12 + 4;
-    for (let j = Math.max(0, Math.floor(z0 - r)); j <= Math.min(n - 1, z0 + r); j++)
-      for (let i = Math.max(0, Math.floor(x0 - r)); i <= Math.min(n - 1, x0 + r); i++) {
-        const a = (2 * ((i - x0) * c + (j - z0) * s)) / scale,
-          b = (2 * ((j - z0) * c - (i - x0) * s)) / scale;
-        const edge = Math.max(Math.abs(a) - 18, Math.abs(b) - 4 + Math.max(a - 11, 0) * 0.32);
-        const k = (j * n + i) * 4;
-        pixels[k + 2] = Math.max(pixels[k + 2], Math.round(255 * T.MathUtils.smoothstep(-edge, -6, 0)));
-        pixels[k + 3] = Math.max(pixels[k + 3], Math.round(255 * T.MathUtils.smoothstep(-edge, -1.3, 1)));
-      }
-  }
-  const tex = new T.DataTexture(pixels, n, n);
-  tex.wrapS = tex.wrapT = T.RepeatWrapping;
-  tex.generateMipmaps = true;
-  tex.minFilter = T.LinearMipmapLinearFilter;
-  tex.magFilter = T.LinearFilter;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function water(group: T.Group, boats: Berth[]) {
-  const mat = new T.MeshBasicMaterial({ map: waterAtlas(boats) });
-  const time = { value: 0 };
-  mat.customProgramCacheKey = () => 'hercule-mediterranean-v1';
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.seaTime = time;
-    shader.vertexShader =
-      'varying vec3 seaWorld;\n' +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        '#include <begin_vertex>\n seaWorld=(modelMatrix*vec4(transformed,1.)).xyz;'
-      );
-    shader.fragmentShader =
-      'varying vec3 seaWorld; uniform float seaTime;\n' +
-      shader.fragmentShader.replace(
-        '#include <map_fragment>',
-        `
-        vec2 p=seaWorld.xz;
-        vec3 eye=normalize(cameraPosition-seaWorld);
-        vec2 a=texture2D(map,p*vec2(.004,.011)+seaTime*vec2(.0021,.0013)).rg-.5;
-        vec2 b=texture2D(map,p.yx*vec2(.0018,.0008)+seaTime*vec2(-.00027,.00046)).rg-.5;
-        vec2 slopes=.14*a+.072*b;
-        vec3 n=normalize(vec3(slopes.x,1.,slopes.y));
-        float f=pow(1.-clamp(dot(n,eye),0.,1.),4.);
-        vec3 sky=mix(vec3(.032,.122,.215),vec3(.31,.53,.73),f);
-        vec3 deep=mix(vec3(.003,.128,.145),vec3(.002,.048,.095),smoothstep(80.,660.,p.y));
-        vec3 ripple=mix(deep,sky,.18+.63*f);
-        vec2 uv=(p+vec2(256.,96.))/1024.;
-        if(min(uv.x,uv.y)>.0 && max(uv.x,uv.y)<1.){
-          float shadow=texture2D(map,uv).b;
-          vec2 offset=eye.xz*(.003+.012*f)+slopes*vec2(.049,.024);
-          float mirror=texture2D(map,uv-offset).a;
-          ripple=mix(ripple,vec3(.56,.58,.52),mirror*(.13+.39*f));
-          ripple*=1.-.72*shadow;
-        }
-        vec3 h=normalize(eye+normalize(vec3(-.69,.55,-.56)));
-        float glint=pow(max(0.,dot(n,h)),340.);
-        diffuseColor=vec4(ripple+vec3(3.1,2.7,2.)*glint,1.);
-      `
-      );
-  };
-  const sea = new T.Mesh(new T.PlaneGeometry(5600, 5600), mat);
-  sea.name = 'Méditerranée · port Hercule';
-  sea.rotation.x = -Math.PI * 0.5;
-  sea.position.y = seaLevel;
-  group.add(sea);
-  return (dt: number) => {
-    time.value += dt;
-  };
-}
-
 export function buildHarbour(group: T.Group) {
   buildTunnel(group);
-  embankments(group);
-  const boats = moorYachts(group, seaLevel);
-  return water(group, boats);
+
+  const motion = { time: { value: 0 }, tender: { value: new T.Vector4() } };
+  const boats = moorYachts(group, seaLevel, motion.time);
+  embankments(group, boats);
+  const launch = buildLaunch(group, seaLevel, motion);
+  buildSea(
+    group,
+    boats,
+    [
+      front,
+      west,
+      [
+        [33, -37],
+        [28, 30],
+      ],
+      [
+        [-45, 24],
+        [101, 35],
+      ],
+      [
+        [-38, -23],
+        [102, -13],
+      ],
+    ],
+    motion,
+    seaLevel
+  );
+  return (dt: number) => {
+    motion.time.value += dt;
+    launch();
+  };
 }

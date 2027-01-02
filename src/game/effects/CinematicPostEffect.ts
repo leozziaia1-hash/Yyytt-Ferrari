@@ -163,7 +163,7 @@ export class CinematicPostEffect {
     this.sunDirection.copy(sunDir).normalize();
   }
 
-  public update(dt: number, speedKmh: number = 0, isPaused: boolean = false, view = this.camera): void {
+  public update(dt: number, speedKmh: number = 0, isPaused: boolean = false, view = this.camera, solarVisibility = 1): void {
     if (isPaused) return;
     this.time += dt;
     this.postMaterial.uniforms.uTime.value = this.time;
@@ -174,7 +174,7 @@ export class CinematicPostEffect {
     // Optical sun alignment calculation (zero GC allocations)
     view.getWorldDirection(CinematicPostEffect._scratchCamDir);
     const sunFacing = Math.max(0.0, CinematicPostEffect._scratchCamDir.dot(this.sunDirection));
-    this.postMaterial.uniforms.uSunFacing.value = sunFacing;
+    this.postMaterial.uniforms.uSunFacing.value = sunFacing * solarVisibility;
   }
 
   public setAspect(aspect: number): void {

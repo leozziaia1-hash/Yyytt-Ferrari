@@ -2,8 +2,10 @@ import * as T from 'three';
 import type { ITrackWorld } from '../ICircuit';
 import type { StaticObstacle, DynamicProp } from '../../world/TrackBuilder';
 import { Ribbon, Structure, at } from '../barcelona/BarcelonaGeometry';
+import { MonacoLightField } from './MonacoLightField';
 import { streetAsphalt } from './MonacoAsphalt';
-import { grainMap, railMap, fenceMap } from '../barcelona/BarcelonaMaterials';
+import { paintedConcrete, galvanizedRail } from './MonacoSurfaces';
+import { fenceMap } from '../barcelona/BarcelonaMaterials';
 import {
   sampleTrack,
   LAP_LENGTH,
@@ -175,6 +177,9 @@ function streetBase(group: T.Group) {
 
 export class MonacoTrackBuilder implements ITrackWorld {
   readonly group = new T.Group();
+  readonly lightField = new MonacoLightField();
+  private readonly roadside: { group: T.Group; bounds: T.Box3 }[] = [];
+  private raceMotion?: (dt: number) => void;
   readonly pitZone = PIT_ZONE;
   readonly staticObstacles = monacoWalls();
   readonly dynamicProps: DynamicProp[] = [];
@@ -189,26 +194,9 @@ export class MonacoTrackBuilder implements ITrackWorld {
     this.updatePitDisplay = buildTiming(this.group);
   }
   private boulevard() {
-    const road = new Ribbon(streetAsphalt(), 'Boulevard · bitume et gomme');
-    const paint = new Ribbon(
-      new T.MeshStandardMaterial({
-        map: grainMap('paint'),
-        vertexColors: true,
-        side: T.DoubleSide,
-        roughness: 0.83,
-      }),
-      'Bordures et passages piétons'
-    );
-    const rails = new Ribbon(
-      new T.MeshStandardMaterial({
-        map: railMap(),
-        vertexColors: true,
-        side: T.DoubleSide,
-        metalness: 0.34,
-        roughness: 0.49,
-      }),
-      'Triple glissière'
-    );
+    const road = new Ribbon(streetAsphalt(this.lightField), 'Boulevard · bitume et gomme');
+    const paint = new Ribbon(paintedConcrete(), 'Bordures et passages piétons');
+    const rails = new Ribbon(galvanizedRail(), 'Triple glissière');
     const mesh = new Ribbon(
       new T.MeshBasicMaterial({
         map: fenceMap(),
@@ -226,14 +214,23 @@ export class MonacoTrackBuilder implements ITrackWorld {
       'Panneaux de course'
     );
     const detail = new Structure();
-    buildRaceFurniture(this.group, signs);
+    this.raceMotion = buildRaceFurniture(this.group, signs);
+    // Bridges and gantries can span multiple sectors. Keep them separate
+    // from the small trackside signs that share their texture.
+    signs.flush(this.group);
     const flush = () => {
       road.flush(this.group);
       paint.flush(this.group);
       rails.flush(this.group, true);
-      mesh.flush(this.group);
-      signs.flush(this.group);
-      detail.flush(this.group, 'Supports et éclairage', false);
+      const chunk = new T.Group();
+      mesh.flush(chunk);
+      signs.flush(chunk);
+      detail.flush(chunk, 'Supports et éclairage', false);
+      if (chunk.children.length) {
+        chunk.matrixAutoUpdate = false;
+        this.group.add(chunk);
+        this.roadside.push({ group: chunk, bounds: new T.Box3().setFromObject(chunk) });
+      }
     };
     for (let i = 0; i < LAP_LENGTH; i++) {
       const a = sampleTrack(i),
@@ -415,8 +412,18 @@ export class MonacoTrackBuilder implements ITrackWorld {
     }
     flush();
   }
+  // Only cull the thin fence wire, posts and small advertising panels.
+  // Never hide the street, its retaining walls, barriers or track markings.
+  updateDetail(eye: T.Vector3, quality: number, free = false) {
+    const distance = 90 + quality * 335;
+    for (const { group, bounds } of this.roadside) {
+      // Hysteresis keeps sectors stable when the adaptive quality changes.
+      group.visible = free || bounds.distanceToPoint(eye) <= distance + (group.visible ? 26 : 0);
+    }
+  }
   updateDynamicProps(dt: number) {
     this.water(dt);
+    this.raceMotion?.(dt);
   }
   resetDynamicProps() {}
   impartImpulseToProp() {}
@@ -437,6 +444,8 @@ export class MonacoTrackBuilder implements ITrackWorld {
       m.dispose();
     }
     for (const t of textures) t.dispose();
+    this.lightField.dispose();
+    this.roadside.length = 0;
     this.group.clear();
   }
 }

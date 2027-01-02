@@ -1,6 +1,10 @@
 import * as T from 'three';
 import { canvasMap, seeded } from '../barcelona/BarcelonaMaterials';
 
+// Negative IDs leave the atlas free for repeated window and masonry tiles.
+export const GILDING = -2,
+  VERDIGRIS = -3,
+  BALUSTRADE_GLASS = -4;
 export const lettering = [
   'CASINO DE MONTE-CARLO',
   'HÔTEL DE PARIS',
@@ -51,6 +55,7 @@ function atlas() {
       } else {
         for (let floor = 0; floor < 4; floor++)
           for (let bay = 0; bay < 4; bay++) {
+            if (style === 6 && floor > 0) continue;
             c.save();
             c.translate(bay * 128, floor * 128);
             const classical = style === 1 || style === 3,
@@ -82,6 +87,17 @@ function atlas() {
               c.arc(64, 39, 29, Math.PI, 0);
               c.fillStyle = '#354449';
               c.fill();
+              // Fanlight, stepped impost and projecting keystone.
+              for (let j = 1; j < 10; j++) {
+                c.save();
+                c.translate(64, 39);
+                c.rotate((j * Math.PI) / 10);
+                rect('#8d7b6ac0', -38, 0, 6, 1);
+                c.restore();
+              }
+              rect('#ae8963', 58, 1, 12, 10);
+              rect('#f2e7ce', 59, 1, 10, 8);
+              rect('#fffcdf', 21, 36, 86, 3);
               for (let j = 0; j < 7; j++) {
                 c.beginPath();
                 c.moveTo(64, 39);
@@ -120,6 +136,22 @@ function atlas() {
                 rect('#7b7c77', x + 1, j + 3, w - 2, 1);
               }
             }
+            // Store a coverage mask in alpha without an extra texture or pass.
+            // Frames and railings painted afterwards remain opaque and rough.
+            c.save();
+            c.globalCompositeOperation = 'destination-out';
+            rect('#0009', x + 3, y + 3, w - 6, h - y - 6);
+            c.restore();
+            if (shop) {
+              rect('#261d1b', 14, 48, 100, 3);
+              for (let i = 0; i < 4; i++) {
+                const u = 22 + i * 27;
+                rect('#211c19', u, 35, 1, 8);
+                rect('#f3c878', u - 4, 43, 9, 3);
+                rect('#fff4ca', u - 2, 46, 5, 2);
+              }
+              rect('#937853', 12, 113, 104, 3);
+            }
             rect(classical ? '#ded1bc' : '#202d38', 62, y, 4, h - y);
             rect('#fff9', 64, y, 1, h - y);
             if (classical) rect('#e3d7c4', x, y + 23, w, 2);
@@ -140,10 +172,51 @@ function atlas() {
               rect('#fffcf2', off, 111, 128 - off * 2, 5);
               rect(style === 2 ? '#516372ab' : '#121f2b20', off, 81, 128 - off * 2, 30);
               for (let j = off + 2; j < 126 - off; j += style === 2 ? 31 : 6) rect('#273237', j, 81, 1.8, 31);
+              if (arch) {
+                c.strokeStyle = '#303d3c';
+                for (let u = off + 8; u < 117 - off; u += 12) {
+                  c.beginPath();
+                  c.ellipse(u, 96, 5.5, 10, 0, 0, Math.PI * 2);
+                  c.stroke();
+                  rect('#b89250', u - 1, 94, 4, 4);
+                }
+              } else if (rand() < 0.27) {
+                const u = off + 5 + rand() * 39;
+                rect('#272e2355', u, 85, 42, 12);
+                rect('#95442c', u, 77, 39, 11);
+                rect('#cc7b52', u - 1, 76, 41, 4);
+                for (let i = 0; i < 50; i++) {
+                  const t = rand();
+                  rect(
+                    t < 0.42 ? '#304528' : t < 0.8 ? '#6c8734' : '#dc3751',
+                    u + rand() * 42,
+                    67 + rand() * 10,
+                    3 + rand() * 2,
+                    4
+                  );
+                }
+              }
               rect('#252f32', off, 79, 128 - off * 2, 3);
               rect('#fff7', off, 79, 128 - off * 2, 1);
             }
             c.restore();
+          }
+      }
+      // Shops use the top row only. Pack terra-cotta pantiles underneath.
+      if (style === 6) {
+        for (let i = 0; i < 16; i++)
+          for (let j = 0; j < 32; j++) {
+            const x = j * 16,
+              y = 128 + i * 24;
+            const ridge = c.createLinearGradient(x, y, x + 16, y);
+            ridge.addColorStop(0, '#744837');
+            ridge.addColorStop(0.28, rand() < 0.52 ? '#e69e71' : '#cb8558');
+            ridge.addColorStop(0.67, '#b67351');
+            ridge.addColorStop(1, '#895541');
+            c.fillStyle = ridge;
+            c.fillRect(x, y, 16, 24);
+            rect('#3020167f', x, y, 16, 3);
+            rect('#f6c19078', x, y + 22, 16, 2);
           }
       }
       for (let i = 0; i < 6800; i++)
@@ -167,21 +240,54 @@ export function facadeMaterial() {
         .replace(
           '#include <map_fragment>',
           `
-    float glazing=0.;
-    if (facade>=0.) {
-      vec2 cell=vec2(mod(facade,4.),1.-floor(facade/4.));
-      vec2 size=vec2(.25,.5);
+    float fid=floor(facade+.5);
+    float brass=float(fid==${GILDING}.);
+    float patina=float(fid==${VERDIGRIS}.);
+    float glazing=float(fid==${BALUSTRADE_GLASS}.);
+    vec2 size=vec2(.25,.5);
+    vec2 gx=dFdx(vMapUv)*size, gy=dFdy(vMapUv)*size;
+    float relief=0.;
+    if (fid>=0.) {
+      vec2 cell=vec2(mod(fid,4.),1.-floor(fid/4.));
       vec2 uvCell=(cell+.004+.992*fract(vMapUv))*size;
-      vec3 paint=textureGrad(map,uvCell,dFdx(vMapUv)*size,dFdy(vMapUv)*size).rgb;
-      glazing=smoothstep(.011,.09,paint.b-paint.r);
-      diffuseColor.rgb*=paint;
+      vec4 paint=textureGrad(map,uvCell,gx,gy);
+      glazing=smoothstep(.04,.55,1.-paint.a);
+      diffuseColor.rgb*=paint.rgb;
+      relief=dot(paint.rgb,vec3(.18,.44,.10))-.24*glazing;
     }`
         )
         .replace(
           '#include <roughnessmap_fragment>',
-          '#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,.24,glazing);'
+          `#include <roughnessmap_fragment>
+           roughnessFactor=mix(roughnessFactor,.17,glazing);
+           roughnessFactor-=.58*brass+.35*patina;`
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `#include <metalnessmap_fragment>
+           metalnessFactor=.24*glazing+.78*brass+.34*patina;`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+           // Derive low amplitude relief directly from the stonework and
+           // recessed sashes. Fade it out before the small details alias.
+           vec3 grad=dFdx(relief)*dFdx(vViewPosition)+dFdy(relief)*dFdy(vViewPosition);
+           float closeUp=1.-smoothstep(34.,115.,length(vViewPosition));
+           normal=normalize(normal+grad*(closeUp*5.));
+           if (glazing>.01 && fid>=0. && closeUp>.0) {
+             // View-dependent occlusion inside the window reveal. The pane
+             // itself picks up the scene's filtered reflections through PBR.
+             vec3 eye=normalize(vViewPosition);
+             vec3 up=viewMatrix[1].xyz;
+             vec2 ray=vec2(dot(eye,cross(up,normal)),dot(eye,up));
+             vec2 bay=fract(vMapUv*4.)-.5;
+             vec2 inside=abs(bay-.29*ray/max(.4,dot(eye,normal)));
+             float side=smoothstep(.42,.56,max(inside.x,inside.y));
+             diffuseColor.rgb*=1.-glazing*closeUp*.45*side;
+           }`
         );
   };
-  mat.customProgramCacheKey = () => 'monaco-facades-1';
+  mat.customProgramCacheKey = () => 'monaco-facades-2';
   return mat;
 }

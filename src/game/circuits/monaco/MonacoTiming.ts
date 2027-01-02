@@ -50,7 +50,7 @@ export function buildTiming(group: T.Group) {
     [-22.4, -115.64, 4.4, 2.7, 0.58, 1],
   ]) {
     const pos = (u: number, v: number) =>
-      new T.Vector3(x - u * width * row, base + v * h, z + u * width * (1 - row));
+      new T.Vector3(x + u * width * row, base + v * h, z + u * width * (1 - row));
     const centre = pos(0, 0.5);
     centre.x += 0.1 * (1 - row);
     centre.z -= 0.1 * row;

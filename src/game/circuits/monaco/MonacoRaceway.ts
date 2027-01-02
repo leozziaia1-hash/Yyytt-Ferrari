@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { buildPitBuilding } from './MonacoPaddock';
+import { fabric, poolWater, spectatorsMaterial, type RaceClock } from './MonacoGrandstand';
 import { at, Ribbon, Structure } from '../barcelona/BarcelonaGeometry';
 import { canvasMap, seeded } from '../barcelona/BarcelonaMaterials';
 import { sampleTrack, projectTrack, type MonacoSample } from './MonacoLayout';
@@ -125,8 +127,29 @@ export function signSheet() {
         }
         c.restore();
       }
-      c.fillStyle = 'rgba(0,0,0,.13)';
-      c.fillRect(0, 118, 1024, 10);
+      // Wrapped vinyl over modular panels, with a bright lip, grime and fixings.
+      const edge = c.createLinearGradient(0, 0, 0, 128);
+      edge.addColorStop(0, '#ffffff3c');
+      edge.addColorStop(0.05, '#ffffff09');
+      edge.addColorStop(0.66, '#00000000');
+      edge.addColorStop(1, '#11101c47');
+      c.fillStyle = edge;
+      c.fillRect(0, 0, 1024, 128);
+      for (let x = 0; x < 1024; x += 256) {
+        c.fillStyle = '#10161d55';
+        c.fillRect(x, 0, 1.3, 128);
+        c.fillStyle = '#ffffff40';
+        c.fillRect(x + 1.4, 0, 1, 128);
+        for (const y of [7, 121])
+          for (const offset of [7, 249]) {
+            c.fillStyle = '#10161d77';
+            c.beginPath();
+            c.arc(x + offset, y, 2.1, 0, Math.PI * 2);
+            c.fill();
+            c.fillStyle = '#fbf6ed99';
+            c.fillRect(x + offset - 1, y - 1, 2, 1.5);
+          }
+      }
       c.restore();
     });
   });
@@ -166,14 +189,12 @@ function local(p: MonacoSample, x: number, y: number, d: number) {
 
 export function buildRaceFurniture(group: T.Group, signs: Ribbon) {
   const frame = new Structure();
+  const clock = { value: 0 };
   const boards = new Ribbon(
     new T.MeshStandardMaterial({ map: boardSheet(), side: T.DoubleSide }),
     'Repères de freinage'
   );
-  const cloth = new Ribbon(
-    new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide }),
-    'Pavillons monégasques'
-  );
+  const cloth = new Ribbon(fabric(clock), 'Pavillons monégasques');
   const board = (s: number, side: number, id: number) => {
     const p = sampleTrack(s),
       w = id >= 3 ? 2.16 : 1.55,
@@ -307,93 +328,36 @@ export function buildRaceFurniture(group: T.Group, signs: Ribbon) {
             p,
             0.33 * k,
             6.53 - 0.03 * k - 0.13 * Math.sin(k * 0.45) - t,
-            d + 0.18 * Math.sin(k * 1.65 + s)
+            d + 0.085 * (k / 6) * Math.sin(k * 1.65 + s)
           );
         for (const h of [0, 0.62])
-          cloth.quad(flag(j, h + 0.62), flag(j, h), flag(j + 1, h + 0.62), flag(j + 1, h), h ? white : red);
+          cloth.quad(
+            flag(j, h + 0.62),
+            flag(j, h),
+            flag(j + 1, h + 0.62),
+            flag(j + 1, h),
+            h ? white : red,
+            j / 6,
+            (j + 1) / 6
+          );
       }
     }
   }
   frame.flush(group, 'Portiques, feux et réverbères');
   boards.flush(group);
   cloth.flush(group);
-  buildStands(group);
+  buildStands(group, clock);
   buildPitBuilding(group);
-  buildPool(group);
+  buildPool(group, clock);
+  return (dt: number) => {
+    clock.value += dt;
+  };
 }
 
 // A row is a cutout strip, with a different slice on each tier. Real depth
 // between rows preserves parallax without a mesh per spectator.
-function crowdMap() {
-  const rand = seeded(1966);
-  const pick = (list: string[]) => list[Math.floor(rand() * list.length)];
-  return canvasMap(2048, 160, (c) => {
-    const disk = (x: number, y: number, w: number, h: number, color: string) => {
-      c.fillStyle = color;
-      c.beginPath();
-      c.ellipse(x, y, w, h, 0, 0, Math.PI * 2);
-      c.fill();
-    };
-    const line = (x: number, y: number, u: number, v: number, t: number, color: string) => {
-      c.strokeStyle = color;
-      c.lineCap = 'round';
-      c.lineWidth = t;
-      c.beginPath();
-      c.moveTo(x, y);
-      c.lineTo(u, v);
-      c.stroke();
-    };
-    for (let i = 0; i < 32; i++) {
-      if (rand() < 0.055) continue;
-      c.save();
-      c.translate(i * 64 + 32, 58 + rand() * 19);
-      const skin = pick(['#c48765', '#e6ac8a', '#874f34', '#da9a79', '#f7ccb0']);
-      const shirt = pick([
-        '#edc235',
-        '#c61522',
-        '#12233b',
-        '#eee7df',
-        '#ff871a',
-        '#20769c',
-        '#21202b',
-        '#fffaf0',
-        '#cb2537',
-        '#024345',
-        '#b6bac1',
-      ]);
-      const hair = pick(['#753b25', '#211d1e', '#422b24', '#ddbb7a']);
-      disk(0, 59, 24, 33, shirt);
-      c.fillStyle = shirt;
-      c.fillRect(-21, 51, 42, 45);
-      line(-5, 42, -7, 84, 8, 'rgba(255,255,255,.13)');
-      line(13, 43, 16, 85, 12, 'rgba(0,0,0,.18)');
-      for (const side of [-1, 1]) {
-        const up = rand() < 0.22,
-          h = up ? 10 : 69;
-        line(side * 21, 44, side * 29, h, 9, skin);
-        line(side * 29, h, side * (up ? 27 : 11), up ? -19 : 61, 8, skin);
-        line(side * 15, 39, side * 24, up ? 29 : 50, 15, shirt);
-        disk(side * (up ? 27 : 11), up ? -21 : 62, 5.6, 6.6, skin);
-      }
-      disk(0, 25, 9, 12, skin);
-      disk(0, 14, 13, 16, hair);
-      disk(-1, 15, 11.8, 14, skin);
-      disk(0, 3, 13, 7, hair);
-      if (rand() < 0.48) {
-        disk(0, 1, 14, 8, shirt);
-        disk(-3, 6, 16, 3, shirt);
-      }
-      if (rand() < 0.6) for (const x of [-6, 4]) disk(x, 13, 5.2, 3.8, '#202533');
-      line(-4, 46, 3, 46, 2, '#ede7d6');
-      c.restore();
-    }
-  });
-}
-function buildStands(group: T.Group) {
-  const spectators = new Ribbon(
-    new T.MeshLambertMaterial({ map: crowdMap(), side: T.DoubleSide, alphaTest: 0.42 }),
-    'Public · tribunes du port'
-  );
+function buildStands(group: T.Group, clock: RaceClock) {
+  const spectators = new Ribbon(spectatorsMaterial(clock), 'Public · tribunes du port');
   const supports = new Structure();
   const rand = seeded(1929);
   for (const [start, end, rows, roof] of [
@@ -421,16 +385,33 @@ function buildStands(group: T.Group) {
         const h = 1.48 + i * 0.43;
         supports.box(near(0, h, i), 11.84, 0.24, 0.84, yaw, i % 3 ? 0x9ca3a6 : 0x949599);
         supports.box(near(0, h + 0.31, i), 10.85, 0.35, 0.36, yaw, i % 3 ? 0x9e1528 : 0xb62030);
-        const u = rand();
-        spectators.quad(
-          near(-5.4, h + 0.25, i - 0.25),
-          near(-5.4, h + 1.79, i - 0.25),
-          near(5.4, h + 0.25, i - 0.25),
-          near(5.4, h + 1.79, i - 0.25),
-          white,
-          u,
-          u + 0.54
-        );
+        // Map whole seats, three at a time. This avoids clipped faces
+        // at the aisle and lets neighbouring groups cheer out of phase.
+        const row = Math.floor(rand() * 2),
+          startSeat = Math.floor(rand() * 32);
+        const tint = roof && i > 6 ? 0xb8c3ce : i % 2 ? 0xf6f5f2 : white;
+        for (let segment = 0; segment < 6; segment++) {
+          const x = -5.4 + segment * 1.8;
+          const u = (startSeat + segment * 3) / 32;
+          const point = (dx: number, y: number) => near(x + dx, h + y, i - 0.26);
+          spectators.quad(
+            point(0, 0.22),
+            point(0, 1.86),
+            point(1.8, 0.22),
+            point(1.8, 1.86),
+            tint,
+            u,
+            u + 3 / 32,
+            row * 0.5 + 0.005,
+            row * 0.5 + 0.495
+          );
+        }
+        // Open risers between the sections with a high-contrast nosing.
+        supports.box(near(5.62, h + 0.02, i - 0.35), 0.52, 0.083, 0.15, yaw, 0xe3cf8b);
+      }
+      for (const x of [-5.47, 5.47]) {
+        supports.beam(near(x, 2.47, 0), near(x, top + 0.51, rows - 1), 0.052, steel);
+        supports.beam(near(x, 1.41, 0), near(x, 2.47, 0), 0.06, steel);
       }
       for (const x of [-5.79, 0, 5.79]) {
         const deep = start > 2000 ? -2.8 : -0.3;
@@ -451,96 +432,7 @@ function buildStands(group: T.Group) {
   }
 }
 
-function buildPitBuilding(group: T.Group) {
-  const b = new Structure();
-  const box = (x: number, y: number, z: number, w: number, h: number, d: number, tint: number) =>
-    b.box(new T.Vector3(x, y, z), w, h, d, 0, tint);
-  const numbers = new Ribbon(
-    new T.MeshStandardMaterial({
-      map: canvasMap(1024, 1024, (c) => {
-        for (let i = 0; i < 12; i++) {
-          c.save();
-          c.translate(0, i * 80);
-          c.fillStyle = '#19212a';
-          c.fillRect(0, 0, 1024, 80);
-          c.fillStyle = '#cb112f';
-          c.fillRect(0, 0, 143, 80);
-          c.fillRect(0, 73, 1024, 7);
-          c.fillStyle = 'white';
-          c.font = 'bold 62px sans-serif';
-          c.fillText(String(i + 1).padStart(2, '0'), 35, 59);
-          c.font = 'bold 37px sans-serif';
-          c.fillText(
-            i === 11 ? 'DIRECTION DE COURSE' : 'G R A N D   P R I X    D E    M O N A C O',
-            195,
-            51,
-            755
-          );
-          c.restore();
-        }
-      }),
-      side: T.DoubleSide,
-    }),
-    'Voie des stands · numéros'
-  );
-  box(-7, 1.91, -120.59, 97, 4.1, 0.55, 0x41494e);
-  for (const [y, h, depth, tint] of [
-    [4.13, 0.37, 6.32, white],
-    [4.51, 0.48, 5.9, dark],
-    [6.06, 2.76, 4.85, 0x3e5966],
-    [7.54, 0.34, 6.1, white],
-    [7.76, 0.11, 6.4, red],
-  ]) {
-    box(-7, y, -118.5, 97, h, depth, tint);
-  }
-  // Race control and engineering balconies, including the track-facing side.
-  for (let i = 0; i <= 40; i++) {
-    const x = -55.5 + (97 * i) / 40;
-    for (const z of [-120.99, -116]) box(x, 6.12, z, 0.081, 2.76, 0.16, steel);
-    for (const z of [-121.45, -115.5]) box(x, 8.35, z, 0.05, 1.19, 0.06, steel);
-    if (i % 5 === 1) {
-      box(x, 8.17, -118.6, 2.6, 0.79, 1.62, 0xaaaeb1);
-      for (let k = 0; k < 4; k++) box(x, 7.99 + 0.12 * k, -117.76, 2.32, 0.058, 0.06, dark);
-    }
-  }
-  for (const z of [-121.45, -115.5]) for (const y of [8.36, 8.88]) box(-7, y, z, 97, 0.068, 0.07, steel);
-  const edges = [-55.5, -44.5, -37.5, -28, -18.5, -11.5, -4.5, 2.5, 9.5, 17.5, 26, 34, 41.5];
-  for (let i = 0; i < edges.length - 1; i++) {
-    const x = (edges[i] + edges[i + 1]) / 2,
-      w = edges[i + 1] - edges[i];
-    box(edges[i], 2, -118.2, 0.25, 4, 4.54, white);
-    box(x, 1.63, -120.28, w - 0.42, 3.26, 0.14, 0x161b22);
-    box(x, 3.64, -116.1, w - 0.3, 0.63, 0.24, 0x242b32);
-    box(x, 3.3, -116.3, w - 0.5, 0.07, 0.29, 0xfff9df);
-    for (const side of [-1, 1]) {
-      const a = x + side * (w * 0.5 - 1.09);
-      box(a, 0.85, -118.1, 1.42, 1.62, 1.7, 0x454954);
-      for (const h of [0.28, 0.58, 0.88, 1.18, 1.48]) box(a, h, -117.22, 1.34, 0.067, 0.11, steel);
-      box(a, 2.24, -118.4, 1.46, 0.86, 0.27, 0x0b121a);
-      box(a, 2.24, -118.25, 1.31, 0.72, 0.05, 0x275272);
-    }
-    const pt = (a: number, h: number) => new T.Vector3(x + a * w, h, -115.94);
-    numbers.quad(
-      pt(0.49, 3.33),
-      pt(0.49, 3.98),
-      pt(-0.49, 3.33),
-      pt(-0.49, 3.98),
-      white,
-      0,
-      1,
-      1 - ((i + 1) * 80) / 1024,
-      1 - (i * 80) / 1024
-    );
-  }
-  box(41.5, 2, -118.2, 0.26, 4, 4.54, white);
-  box(37, 9.42, -118.5, 8, 3.21, 5.24, 0x314654);
-  box(37, 11.04, -118.5, 8.66, 0.25, 5.97, white);
-  for (const x of [34, 35.8, 38.2, 40]) box(x, 12.69, -118.5, 0.071, 3.29, 0.071, steel);
-  b.flush(group, 'Stands · terrasses et direction de course');
-  numbers.flush(group);
-}
-
-function buildPool(group: T.Group) {
+function buildPool(group: T.Group, clock: RaceClock) {
   const p = sampleTrack(2740),
     yaw = yawOf(p),
     b = new Structure();
@@ -548,24 +440,13 @@ function buildPool(group: T.Group) {
   const box = (x: number, z: number, h: number, w: number, d: number, height: number, tint: number) =>
     b.box(deck(x, z, h), w, height, d, yaw, tint);
   box(0, 0, -0.02, 54.8, 25, 0.22, 0xe5ddd1);
-  const tex = canvasMap(512, 256, (c) => {
-    const rand = seeded(1972);
-    c.fillStyle = '#32baca';
-    c.fillRect(0, 0, 512, 256);
-    for (let i = 0; i < 8; i++) {
-      c.fillStyle = '#107796';
-      c.fillRect(12, 15 + 32 * i, 488, 2);
-      for (const x of [12, 498]) c.fillRect(x, 10 + 32 * i, 2, 12);
-    }
-    for (let i = 0; i < 3200; i++) {
-      c.fillStyle = 'rgba(237,255,255,' + 0.32 * rand() + ')';
-      c.fillRect(rand() * 512, rand() * 256, 2 + rand() * 9, 1);
-    }
-  });
-  const water = new Ribbon(
-    new T.MeshStandardMaterial({ map: tex, side: T.DoubleSide, roughness: 0.21 }),
-    'Stade nautique Rainier III'
-  );
+  // The deck, gutters, lane markers and submerged tiles use the same local datum.
+  for (const z of [-10.7, 10.7]) {
+    box(0, z, 0.116, 50.4, 0.34, 0.05, white);
+    box(0, z * 1.03, 0.102, 51, 0.23, 0.023, steel);
+    box(0, z * 1.05, 0.094, 51, 0.085, 0.011, 0x6a767e);
+  }
+  const water = new Ribbon(poolWater(clock), 'Stade nautique Rainier III');
   water.quad(
     deck(-25, -10.5, 0.101),
     deck(-25, 10.5, 0.101),
@@ -585,5 +466,14 @@ function buildPool(group: T.Group) {
     box(25, side * 0.54, 6.63, 3.93, 0.89, 0.24, white);
     box(23.14, side * 0.54, 6.77, 1.63, 0.65, 0.065, 0x78baba);
   }
+  // Twin diving boards, rails, and a ladder on the tower's landward face.
+  for (const side of [-1, 1]) {
+    const z = side * 1.05;
+    box(25.7, z, 7.63, 2.33, 0.06, 0.06, steel);
+    for (const x of [24.58, 26.8]) box(x, z, 7.13, 0.052, 0.052, 1, steel);
+    box(27.1, side * 0.37, 3.8, 0.07, 0.07, 7.6, steel);
+    box(25.7, 5.8 * side, 0.75, 0.85, 0.85, 0.15, 0x224b7e);
+  }
+  for (let n = 0; n < 21; n++) box(27.1, 0, 0.34 + n * 0.31, 0.062, 0.76, 0.062, steel);
   b.flush(group, 'Piscine · couloirs et plongeoir');
 }

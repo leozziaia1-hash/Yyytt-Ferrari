@@ -1,5 +1,8 @@
 import * as Monaco from './circuits/monaco/MonacoLayout';
-import { portalCamera, streetCamera, tunnelShade } from './circuits/monaco/MonacoCamera';
+import { MonacoLighting } from './circuits/monaco/MonacoLighting';
+import { MonacoTrackBuilder } from './circuits/monaco/MonacoTrackBuilder';
+import { SUN } from './circuits/monaco/MonacoLightField';
+import { portalCamera, streetCamera } from './circuits/monaco/MonacoCamera';
 import { BarcelonaSpray } from './circuits/barcelona/BarcelonaSpray';
 import { plankContact } from './particles/TrackEffects';
 import { BarcelonaRunoff } from './circuits/barcelona/BarcelonaRunoff';
@@ -182,6 +185,8 @@ export class RacingGameEngine {
   private lastShadowCarX: number = -9999;
   private lastShadowCarZ: number = -9999;
   private hemiLight!: THREE.HemisphereLight;
+  private skyBounce!: THREE.DirectionalLight;
+  private monacoLight?: MonacoLighting;
   private daySkyTexture?: THREE.Texture;
   private envMapTexture?: THREE.Texture;
   private barcelonaHdrEnvironmentTarget?: THREE.WebGLRenderTarget;
@@ -390,7 +395,7 @@ export class RacingGameEngine {
     this.renderer.setPixelRatio(Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 1.75));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
 
@@ -575,6 +580,7 @@ export class RacingGameEngine {
 
     // Broad sky bounce without a shadow map.
     const skyBounce = new THREE.DirectionalLight(0x78a9d6, 0.32);
+    this.skyBounce = skyBounce;
     skyBounce.castShadow = false;
     this.scene.add(skyBounce);
     this.scene.add(skyBounce.target);
@@ -695,6 +701,10 @@ export class RacingGameEngine {
         this.freeCamPos.y - 20,
         this.freeCamPos.z + dirZ * 15
       );
+      if (this.monacoLight) {
+        this.track.updateDynamicProps(rawDt);
+        this.prepareMonacoView(this.camera, rawDt, true);
+      }
       this.renderer.render(this.scene, this.camera);
       return;
     }
@@ -836,7 +846,6 @@ export class RacingGameEngine {
 
     // 7. High-Speed Optical Motion Streaks & Cinematic Broadcast Optics
     this.speedEffect.update(rawDt, currentSpeedKmh, this.isPaused);
-    this.cinematicOptics.update(rawDt, currentSpeedKmh, this.isPaused, view);
 
     // 8. Camera Choreography (delegated to PilotWalkManager, CinematicDirector, or CameraSystem)
     if (this.isPilotPresentationPlaying) {
@@ -862,16 +871,15 @@ export class RacingGameEngine {
 
     if (this.activeCircuit.id === 'monaco' && !this.isPilotPresentationPlaying && !this.isCinematicPlaying) {
       const car = this.carModel.group.position;
-      const { s } = Monaco.projectTrack(car.x, car.z);
       if (!viewingWreck && this.pitStop.phase === 'none' && !this.cameraSystem.rearView) {
         if (this.cameraSystem.cameraMode === 'chase') streetCamera(this.camera, car);
-        if (this.cameraSystem.cameraMode === 'orbit') portalCamera(this.camera, car, s);
+        if (this.cameraSystem.cameraMode === 'orbit') {
+          portalCamera(this.camera, car, Monaco.projectTrack(car.x, car.z).s);
+        }
       }
-      const shade = tunnelShade(s);
-      this.dirLight.intensity = 2.45 - shade * 2.32;
-      this.hemiLight.intensity = 0.51 + 0.19 * shade;
-      this.scene.environmentIntensity = 0.73 - 0.46 * shade;
     }
+    const solarVisibility = this.prepareMonacoView(view, dt);
+    this.cinematicOptics.update(rawDt, currentSpeedKmh, this.isPaused, view, solarVisibility);
 
     // 9. Audio update (strictly silenced during pilot presentation so voice narration is 100% crystal clear)
     const speedMs = this.isPaused || viewingWreck ? 0 : Math.abs(this.physics.speed);
@@ -961,7 +969,8 @@ export class RacingGameEngine {
       // These effects draw in screen space even with a different camera.
       // Avoid frozen speed lines and a sun flare tied to the driver's view.
       this.speedEffect.update(dt, 0, this.isPaused);
-      this.cinematicOptics.update(dt, 0, this.isPaused, replay.camera);
+      const sunlight = this.prepareMonacoView(replay.camera, dt);
+      this.cinematicOptics.update(dt, 0, this.isPaused, replay.camera, sunlight);
       const duringApproach = replay.time < 0;
       const debris = this.debrisSystem.group, visible = debris.visible;
       const flash = this.particles.impactLight.intensity;
@@ -1309,7 +1318,7 @@ export class RacingGameEngine {
     const shadowDistSq =
       (interpX - this.lastShadowCarX) * (interpX - this.lastShadowCarX) +
       (interpZ - this.lastShadowCarZ) * (interpZ - this.lastShadowCarZ);
-    if (shadowDistSq > 1.44) {
+    if (!this.monacoLight && shadowDistSq > 1.44) {
       this.lastShadowCarX = interpX;
       this.lastShadowCarZ = interpZ;
       this.dirLight.position.set(interpX - 64, road ? road.y + 74 : 36.0, interpZ - 60);
@@ -2016,7 +2025,15 @@ export class RacingGameEngine {
     return load;
   }
 
+  private prepareMonacoView(camera: THREE.Camera, dt: number, free = false): number {
+    if (!this.monacoLight || !(this.track instanceof MonacoTrackBuilder)) return 1;
+    this.track.updateDetail(camera.position, this.qualityManager.gridDetail, free);
+    return this.monacoLight.update(camera, this.carModel.group.position, dt, free);
+  }
+
   public applyCircuitAtmosphere(circuitId: CircuitId): void {
+    this.monacoLight?.dispose();
+    this.monacoLight = undefined;
     const isBarcelona = circuitId === 'barcelona_catalunya';
     const monaco = circuitId === 'monaco';
     this.physics.monacoRack = this.rivalPhysics.monacoRack = monaco;
@@ -2118,6 +2135,16 @@ export class RacingGameEngine {
       }
     }
 
+    if (monaco && this.track instanceof MonacoTrackBuilder) {
+      this.monacoLight = new MonacoLighting(
+        this.track.lightField, this.scene, this.renderer, this.dirLight,
+        this.hemiLight, this.skyBounce, this.carModel.group
+      );
+      this.particles.setSunDirection(SUN);
+      this.cinematicOptics.setSunDirection(SUN);
+      this.dynamicSky.setSunDirection(SUN);
+      this.monacoLight.update(this.camera, this.physics.position, 0);
+    }
     if (this.dirLight) {
       this.dirLight.target.updateMatrixWorld();
       this.dirLight.updateMatrixWorld();
@@ -2455,6 +2482,7 @@ export class RacingGameEngine {
   }
 
   public dispose(): void {
+    this.monacoLight?.dispose();
     this.spray?.dispose();
     this.isDisposed = true;
     this.isRunning = false;
