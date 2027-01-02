@@ -1,3 +1,6 @@
+import { GridFlyover, GRID_SECONDS, CEREMONY_SECONDS, podiumOrder } from './race/GridFlyover';
+import { Podium } from './race/Podium';
+export type RaceShot = 'grid' | 'flag' | 'podium' | 'results';
 import * as Monaco from './circuits/monaco/MonacoLayout';
 import { MonacoLighting } from './circuits/monaco/MonacoLighting';
 import { MonacoTrackBuilder } from './circuits/monaco/MonacoTrackBuilder';
@@ -220,6 +223,87 @@ export class RacingGameEngine {
   public rivalPhysics: VehiclePhysics = new VehiclePhysics();
   public rivalInterpolator: RivalCarInterpolator = new RivalCarInterpolator();
   public isControlsLocked: boolean = false;
+  public onRaceShot?: (shot: RaceShot | null) => void;
+  private shot: RaceShot | null = null;
+  private shotAge = 0;
+  private gridFlyover?: GridFlyover;
+  private stage?: Podium;
+  private finishCamera = new THREE.PerspectiveCamera(42, 1, .12, 3500);
+
+  private cutTo(shot: RaceShot | null) {
+    this.shot = shot;
+    this.shotAge = 0;
+    this.onRaceShot?.(shot);
+  }
+
+  public startGridFlyover() {
+    if (!this.isControlsLocked || this.isMultiplayer || this.isFreePractice || this.shot) return;
+    const pole = this.activeCircuit.gridSlots.player;
+    this.inputs.handbrake = false;
+    this.inputs.brake = 0;
+    this.gridFlyover = new GridFlyover(
+      {x: pole.x, y: .35, z: pole.z}, pole.yaw, this.careerRaceManager.aiCars.map(ai => ai.physics.position)
+    );
+    this.cutTo('grid');
+  }
+
+  public skipRaceShot() {
+    if (this.shot === 'grid') {
+      this.gridFlyover = undefined;
+      this.cutTo(null);
+    } else if (this.shot === 'podium') {
+      this.stage?.dispose();
+      this.stage = undefined;
+      this.cutTo('results');
+    }
+  }
+
+  // Hold a moving photo-finish camera on the actual crossing, while the
+  // rest of the field completes its timed laps at the same fixed tick rate.
+  private renderFinish(dt: number) {
+    const race = this.careerRaceManager;
+    if (this.shot === 'results') return;
+    if (!this.shot) {
+      this.audio.pause();
+      this.inputs.throttle = this.inputs.steering = this.inputs.brake = 0;
+      this.inputs.handbrake = this.inputs.drs = false;
+      this.cutTo('flag');
+    }
+    this.shotAge += dt;
+    if (this.shot === 'flag') {
+      const cam = this.finishCamera, pos = this.carModel.group.position;
+      const sweep = THREE.MathUtils.smootherstep(this.shotAge, 0, 3.2);
+      const side = this.physics.position.z < -130 ? -1 : 1;
+      const yaw = this.physics.yaw + side * (.4 - .28 * sweep) * Math.min(1, this.camera.aspect);
+      const distance = Math.max(6, 5 / this.camera.aspect) + 1.8 * (1 - sweep);
+      cam.aspect = this.camera.aspect;
+      cam.updateProjectionMatrix();
+      cam.position.set(pos.x + Math.sin(yaw) * distance, pos.y + 1.05 + sweep, pos.z + Math.cos(yaw) * distance);
+      cam.lookAt(pos);
+      this.prepareMonacoView(cam, dt);
+      this.renderer.render(this.scene, cam);
+      // Do not block a frame waiting for a distant backmarker or pit stop.
+      const deadline = performance.now() + 6;
+      for (let n = 0; !race.isRaceFinished && n < 90 && performance.now() < deadline; n++) {
+        const step = RacingGameEngine.FIXED_PHYSICS_DT;
+        this.updateClassification(step, true);
+        if (!race.isRaceFinished && !race.safety.handover) this.resolveTraffic(step, true);
+      }
+      if (this.shotAge < 3 || !race.isRaceFinished) return;
+      this.dispatchTelemetry(0);
+      if (!podiumOrder(race.leaderboard).length) {
+        this.cutTo('results');
+        return;
+      }
+      this.stage = new Podium(race.leaderboard, this.scene.environment);
+      this.cutTo('podium');
+    }
+    if (this.stage) {
+      this.stage.update(this.shotAge, this.camera.aspect);
+      this.renderer.render(this.stage.scene, this.stage.camera);
+      if (this.shotAge >= CEREMONY_SECONDS) this.skipRaceShot();
+    }
+  }
   public totalRaceLaps: number = 3;
   public rivalLapCount: number = 1;
   public rivalCurrentSector: number = 0;
@@ -710,6 +794,14 @@ export class RacingGameEngine {
     }
 
     const dt = this.isPaused ? 0 : rawDt;
+    if (!this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.playerDone && !this.isPaused) {
+      this.renderFinish(dt);
+      return;
+    }
+    if (this.gridFlyover) {
+      this.shotAge += dt;
+      if (this.shotAge >= GRID_SECONDS) this.skipRaceShot();
+    }
     const replay = this.operations?.impact;
     if (replay?.complete && !this.isPaused) {
       this.operations?.finishImpact();
@@ -735,6 +827,10 @@ export class RacingGameEngine {
           if (this.impactSound && !replay?.active) this.playImpactSound();
           this.track.updateDynamicProps(RacingGameEngine.FIXED_PHYSICS_DT);
           this.physicsAccumulator -= RacingGameEngine.FIXED_PHYSICS_DT;
+          if (!this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.playerDone) {
+            this.physicsAccumulator = RacingGameEngine.FIXED_PHYSICS_DT;
+            break;
+          }
           substeps++;
           if (replay?.active) {
             // Complete the impact tick exactly once. Discard wall-clock debt
@@ -767,8 +863,9 @@ export class RacingGameEngine {
 
     const safety = this.careerRaceManager.safety;
     const leavingWreck = this.operations?.holdingImpact && !safety.repairPending;
-    const view = this.operations?.decisionCamera(safety.repairPending, this.camera) ?? this.camera;
-    const viewingWreck = view !== this.camera;
+    const view = this.gridFlyover?.sample(this.shotAge, this.camera.aspect)
+      ?? this.operations?.decisionCamera(safety.repairPending, this.camera) ?? this.camera;
+    const viewingWreck = !this.gridFlyover && view !== this.camera;
     if (leavingWreck && replay && this.operations?.blend.cut(this.renderer, 0.29, {
       scene: this.scene, camera: replay.camera,
     })) {
@@ -1155,29 +1252,36 @@ export class RacingGameEngine {
 
 
     if (!this.isFreePractice && !this.isMultiplayer) {
-      this.careerRaceManager.update(
-        fixedDt,
-        this.physics,
-        this.raceLoopManager.lapCount,
-        this.raceLoopManager.currentSector,
-        this.raceLoopManager.currentLapTime,
-        this.raceLoopManager.bestLapTime,
-        this.pitStop.phase !== 'none' || this.physics.isInPitStop,
-        this.particles,
-        this.audio,
-        this.isControlsLocked,
-        this.totalPenaltySeconds,
-        this.raceLoopManager.lastLapTime
-      );
+      this.updateClassification(fixedDt, false);
       this.raceLoopManager.playerDrsEligible = this.physics.isDrsAvailable;
       if (!this.physics.isDrsAvailable) this.inputs.drs = false;
     }
 
     // The compressed procession follows the course independently of the
     // wrecks. Do not feed scripted displacement into the contact solver.
-    if (sc.handover > 0 || guided || (!this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.isRaceFinished)) return;
+    if (sc.handover > 0 || guided || (!this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.playerDone)) return;
 
-    // Physical collisions
+    this.resolveTraffic(fixedDt, false);
+  }
+
+  private updateClassification(fixedDt: number, closing: boolean) {
+    this.careerRaceManager.update(
+      fixedDt,
+      this.physics,
+      this.raceLoopManager.lapCount,
+      this.raceLoopManager.currentSector,
+      this.raceLoopManager.currentLapTime,
+      this.raceLoopManager.bestLapTime,
+      this.pitStop.phase !== 'none' || this.physics.isInPitStop,
+      this.particles,
+      closing ? undefined : this.audio,
+      this.isControlsLocked,
+      this.totalPenaltySeconds,
+      this.raceLoopManager.lastLapTime
+    );
+  }
+
+  private resolveTraffic(fixedDt: number, closing: boolean) {
     this.collisionSubsystem.checkCarToCarCollisions(
       fixedDt,
       this.physics,
@@ -1189,16 +1293,16 @@ export class RacingGameEngine {
       this.isControlsLocked,
       this.isFreePractice,
       this.particles,
-      this.audio,
+      closing ? undefined : this.audio,
       (amt) => this.cameraSystem.addTrauma(amt),
-      (car) => this.isVehicleInPitLane(car)
+      (car) => (closing && car.isPlayer) || this.isVehicleInPitLane(car)
     );
     this.collisionSubsystem.checkAiStaticCollisions(
       this.careerRaceManager.aiCars,
       this.isControlsLocked,
       this.isFreePractice,
       this.particles,
-      this.showingImpact ? undefined : this.audio,
+      closing || this.showingImpact ? undefined : this.audio,
       this.wallScuffs,
       this.camera.position
     );
@@ -2482,6 +2586,8 @@ export class RacingGameEngine {
   }
 
   public dispose(): void {
+    this.stage?.dispose();
+    this.onRaceShot = undefined;
     this.monacoLight?.dispose();
     this.spray?.dispose();
     this.isDisposed = true;
@@ -2568,6 +2674,7 @@ export class RacingGameEngine {
     }
     if (this.renderer) {
       this.renderer.dispose();
+      this.renderer.domElement.remove();
     }
   }
 }

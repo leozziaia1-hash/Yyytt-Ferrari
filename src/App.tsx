@@ -8,6 +8,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { RacingGameEngine, GameTelemetry, CameraDistanceMode, CameraViewMode, GraphicsQualityPreset, EngineAudioLayersState } from './game/RacingGameEngine';
 import { FERRARI_NAME, loadFerrari } from './game/models/Ferrari';
+import { RaceBroadcast } from './components/RaceBroadcast';
+import type { RaceShot } from './game/RacingGameEngine';
 import { HUD } from './components/HUD';
 import { GamepadControls } from './components/GamepadControls';
 import { PauseMenu } from './components/PauseMenu';
@@ -60,6 +62,8 @@ export default function App() {
   // Custom Livery & Career Season State
   const [customLivery, setCustomLivery] = useState<CustomLiverySettings>(() => loadSavedLivery());
   const scoringSeason = useRef(false);
+  const [raceShot, setRaceShot] = useState<RaceShot | null>(null);
+  const beforeRound = useRef<CareerSeasonState | null>(null);
   const [careerSeason, setCareerSeason] = useState<CareerSeasonState>(() => loadCareerSeason());
   const [isCinematicActive, setIsCinematicActive] = useState(false);
   const [isCareerVideoActive, setIsCareerVideoActive] = useState(false);
@@ -421,7 +425,7 @@ export default function App() {
 
   // Desktop Keyboard Controller & Shortcuts (WASD / Arrows / Space / B / F)
   useEffect(() => {
-    if (!hasStarted || isPaused || isLoadingRace || isCinematicActive || isPilotPresentationActive || isCareerVideoActive) return;
+    if (raceShot || !hasStarted || isPaused || isLoadingRace || isCinematicActive || isPilotPresentationActive || isCareerVideoActive) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -478,7 +482,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [hasStarted, isPaused, isLoadingRace, isCinematicActive, isPilotPresentationActive, isCareerVideoActive]);
+  }, [raceShot, hasStarted, isPaused, isLoadingRace, isCinematicActive, isPilotPresentationActive, isCareerVideoActive]);
 
   const handleToggleFullscreen = useCallback(() => {
     const triggerEngineResize = () => {
@@ -539,7 +543,30 @@ export default function App() {
     }
   }, [hasStarted]);
 
-  // Staged Circuit & Shaders Pre-warm Pipeline
+  // The model importer can instantiate the engine before the race loader.
+  // Wire both creation paths once, including the grid-to-lights transition.
+  const attachEngine = useCallback((eng: RacingGameEngine) => {
+    engineRef.current = eng;
+    eng.onRaceShot = shot => {
+      setRaceShot(shot);
+      if (!shot) setIsStartingLightsActive(true);
+    };
+    eng.cinematicDirector.onShotChange = (info) => setCinematicShotInfo(info);
+    scoringSeason.current = false;
+    eng.subscribeTelemetry((t) => {
+      setTelemetry(t);
+      // The engine reuses its telemetry object. Detect the finish here once per season start.
+      const entries = t.careerLeaderboard;
+      if (!scoringSeason.current || !t.careerResultsFinal || !entries?.length) return;
+      scoringSeason.current = false;
+      setCareerSeason(prev => {
+        const next = scoreRound(prev, entries);
+        saveCareerSeason(next);
+        return next;
+      });
+    });
+  }, []);
+
   const startRaceWithLoadingScreen = useCallback(
     async (config: {
       circuitId: CircuitId;
@@ -581,26 +608,10 @@ export default function App() {
           const ferrari = await loadFerrari();
           if (!containerRef.current) return;
           eng = new RacingGameEngine(containerRef.current, config.circuitId, ferrari);
-          engineRef.current = eng;
-          eng.cinematicDirector.onShotChange = (info) => setCinematicShotInfo(info);
-          scoringSeason.current = false;
-          eng.subscribeTelemetry((t) => {
-            setTelemetry(t);
-            // The engine reuses its telemetry object. Detect the finish here once per season start.
-            const entries = t.careerLeaderboard;
-            if (!scoringSeason.current || !t.careerResultsFinal || !entries?.length) return;
-            scoringSeason.current = false;
-            setCareerSeason(prev => {
-              const next = scoreRound(prev, entries);
-              saveCareerSeason(next);
-              return next;
-            });
-          });
+          attachEngine(eng);
         } else if (eng && eng.activeCircuit.id !== config.circuitId) {
           eng.setCircuit(config.circuitId);
-          eng.cinematicDirector.onShotChange = (info) => setCinematicShotInfo(info);
         } else if (eng) {
-          eng.cinematicDirector.onShotChange = (info) => setCinematicShotInfo(info);
           const pPose = eng.activeCircuit.gridSlots.player;
           eng.physics.reset(pPose.x, pPose.z, pPose.yaw);
           eng.currentSector = 0;
@@ -692,7 +703,9 @@ export default function App() {
             setIsLoadingRace(false);
             setIsFadingOutLoading(false);
 
-            if (config.mode === 'career' || config.mode === 'multiplayer') {
+            if (config.mode === 'career') {
+              eng.startGridFlyover();
+            } else if (config.mode === 'multiplayer') {
               setIsStartingLightsActive(true);
             } else {
               setIsStartingLightsActive(false);
@@ -708,7 +721,7 @@ export default function App() {
         setLoadError(true);
       }
     },
-    [customLivery, graphicsQuality]
+    [customLivery, graphicsQuality, attachEngine]
   );
 
   startRaceWithLoadingScreenRef.current = startRaceWithLoadingScreen;
@@ -724,6 +737,7 @@ export default function App() {
     gridSize: GridSize = 6,
     rivalLevel = 100
   ) => {
+    beforeRound.current = careerSeason;
     startRaceWithLoadingScreen({
       circuitId: circuitId || selectedCircuit,
       mode: 'career',
@@ -772,12 +786,10 @@ export default function App() {
       setIsPilotPresentationActive(true);
       engineRef.current.startPilotPresentation(selectedCircuit, customLivery, () => {
         setIsPilotPresentationActive(false);
-        setIsStartingLightsActive(true);
+        engineRef.current?.startGridFlyover();
         // Start engine audio when starting lights begin!
         engineRef.current?.resumeAudio();
       });
-    } else {
-      setIsStartingLightsActive(true);
     }
   }, [selectedCircuit, customLivery]);
 
@@ -789,7 +801,7 @@ export default function App() {
       setIsPilotPresentationActive(true);
       engineRef.current.startPilotPresentation(selectedCircuit, customLivery, () => {
         setIsPilotPresentationActive(false);
-        setIsStartingLightsActive(true);
+        engineRef.current?.startGridFlyover();
         engineRef.current?.resumeAudio();
       });
     }
@@ -802,7 +814,7 @@ export default function App() {
       engineRef.current.resumeAudio();
     }
     setIsPilotPresentationActive(false);
-    setIsStartingLightsActive(true);
+    engineRef.current?.startGridFlyover();
   }, []);
 
   const handleSaveCustomLivery = useCallback((newLivery: CustomLiverySettings) => {
@@ -1006,7 +1018,28 @@ export default function App() {
     }
   }, []);
 
+  const handleRestartRace = () => {
+    if (!engineRef.current || pendingRaceConfig?.mode !== 'career' || isLoadingRace) return;
+    // Use the original launch options and a fresh engine. This also tears
+    // down a pending impact replay, queued pit stops and GPU damage effects.
+    if (pendingRaceConfig.isCareerCinematic && beforeRound.current && !scoringSeason.current) {
+      saveCareerSeason(beforeRound.current);
+      setCareerSeason(beforeRound.current);
+    }
+    scoringSeason.current = false;
+    setRaceShot(null);
+    setIsPaused(false);
+    setIsStartingLightsActive(false);
+    setHasStarted(false);
+    engineRef.current.dispose();
+    engineRef.current = null;
+    void startRaceWithLoadingScreen(pendingRaceConfig);
+  };
+
   const handleExitToMenu = useCallback(() => {
+    setRaceShot(null);
+    scoringSeason.current = false;
+    beforeRound.current = null;
     setIsPaused(false);
     setHasStarted(false);
     setIsCareerVideoActive(false);
@@ -1051,7 +1084,7 @@ export default function App() {
         const ferrari = await loadFerrari();
         if (!containerRef.current) return;
         const eng = new RacingGameEngine(containerRef.current, selectedCircuit, ferrari);
-        engineRef.current = eng;
+        attachEngine(eng);
       }
 
       if (!engineRef.current) return;
@@ -1113,7 +1146,8 @@ export default function App() {
   return (
     <GamepadControls engine={engineRef} pause={handleSetPaused}
       mode={isLoadingRace ? 'loading' : !hasStarted ? 'menu' :
-        isCinematicActive || isPilotPresentationActive || isCareerVideoActive ? 'intro' :
+        raceShot === 'results' ? 'menu' :
+        raceShot || isCinematicActive || isPilotPresentationActive || isCareerVideoActive ? 'intro' :
         isPaused ? 'paused' : 'drive'}>
     <div className="relative w-full h-full min-w-full min-h-full overflow-hidden bg-neutral-950 font-sans select-none touch-none">
       {loadError && (
@@ -1220,15 +1254,20 @@ export default function App() {
         />
       )}
 
+      {raceShot && engineRef.current && (
+        <RaceBroadcast key={raceShot} shot={raceShot} engine={engineRef.current} exit={handleExitToMenu}
+          restart={handleRestartRace} season={!!pendingRaceConfig?.isCareerCinematic} />
+      )}
+
       {/* FIA 5-Red-Light Starting Gantry */}
       <StartingLights
-        isActive={isStartingLightsActive && !isLoadingRace && !isCinematicActive && !isPilotPresentationActive && !isCareerVideoActive}
+        isActive={isStartingLightsActive && (!isPaused || isMultiplayer) && !raceShot && !isLoadingRace && !isCinematicActive && !isPilotPresentationActive && !isCareerVideoActive}
         onLightsOut={handleLightsOut}
         playAudioBeep={handlePlayAudioBeep}
       />
 
       {/* Racing Telemetry HUD */}
-      {hasStarted && !isLoadingRace && !isCinematicActive && !isPilotPresentationActive && !isCareerVideoActive && (
+      {hasStarted && !raceShot && !isLoadingRace && !isCinematicActive && !isPilotPresentationActive && !isCareerVideoActive && (
         <HUD
           telemetry={telemetry}
           engine={engineRef.current}
@@ -1269,6 +1308,7 @@ export default function App() {
         }}
         onRepair={handleRepair}
         onReset={handleReset}
+        onRestartRace={pendingRaceConfig?.mode === 'career' ? handleRestartRace : undefined}
         onToggleAudio={handleToggleAudio}
         onToggleEngineSound={handleToggleEngineSound}
         onSetAudioSoloLayer={handleSetAudioSoloLayer}
@@ -1280,7 +1320,7 @@ export default function App() {
       />
 
       {/* Mobile Touch Controls */}
-      {hasStarted && !isCinematicActive && !isPilotPresentationActive && !isCareerVideoActive && (
+      {hasStarted && !raceShot && !isPaused && !isCinematicActive && !isPilotPresentationActive && !isCareerVideoActive && (
         <TouchControls
           onInputChange={handleTouchInput}
           engine={engineRef.current}

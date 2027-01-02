@@ -1,3 +1,4 @@
+import { PLAYER_BAY, STAFFED_BAY } from './TeamBays';
 /**
  * Pit crew, tools and removable assemblies. The tyre crews use independent
  * clocks. The two aero teams share the extended repair window.
@@ -469,8 +470,8 @@ export class PitStopManager {
   private displayBoardTimer: number = 0;
 
   // Dedicated Pit Box coordinates and orientation
-  public pitBoxX: number = -22.0;
-  public rivalPitBoxX: number = 22.0;
+  public pitBoxX: number = PLAYER_BAY;
+  public rivalPitBoxX: number = STAFFED_BAY;
   public pitBoxPosition: THREE.Vector3 = new THREE.Vector3(-22.0, 0, -110.5);
   public pitBoxYaw: number = Math.PI / 2;
   public activeCircuitId: CircuitId = 'square_apex';
@@ -4381,7 +4382,7 @@ export class PitStopManager {
     const pBox = new THREE.Vector3(-22.0, 0, -110.5);
     const pYaw = Math.PI / 2;
     this.pitBoxX = pBox.x;
-    this.rivalPitBoxX = 22.0;
+    this.rivalPitBoxX = STAFFED_BAY;
 
     this.pitBoxPosition.copy(pBox);
     this.stallLight.position.copy(pBox);

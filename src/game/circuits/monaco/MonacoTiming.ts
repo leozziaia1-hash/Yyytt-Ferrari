@@ -16,7 +16,7 @@ export function displayMessages(t: GameTelemetry) {
   const session = t.safety?.phase;
   const finish =
     session === 'in'
-      ? 'SC   IN THIS LAP'
+      ? 'SC   EXIT'
       : session === 'train' || session === 'deploy'
         ? 'SAFETY CAR'
         : session === 'green'

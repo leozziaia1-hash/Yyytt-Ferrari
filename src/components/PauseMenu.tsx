@@ -4,6 +4,7 @@
  * vehicle repair & reset, audio preferences, and display controls.
  */
 
+import { RestartButton } from './RaceBroadcast';
 import { GamepadButton } from './GamepadControls';
 import React from 'react';
 import { Play, Camera, Upload, Wrench, RotateCcw, Volume2, VolumeX, Maximize, X, Disc, AlertTriangle, LogOut, Cpu, Zap, Sparkles, Radio, Activity, Headphones } from 'lucide-react';
@@ -22,6 +23,7 @@ interface PauseMenuProps {
   onOpenCrewUpload: () => void;
   onRepair: () => void;
   onReset: () => void;
+  onRestartRace?: () => void;
   onToggleAudio: () => void;
   onToggleEngineSound?: () => void;
   onSetAudioSoloLayer?: (layer: keyof EngineAudioLayersState | 'all' | 'none') => void;
@@ -42,6 +44,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
   onOpenCrewUpload,
   onRepair,
   onReset,
+  onRestartRace,
   onToggleAudio,
   onToggleEngineSound,
   onSetAudioSoloLayer,
@@ -121,6 +124,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
             <span>REANUDAR CARRERA</span>
           </button>
 
+          {onRestartRace && <RestartButton onRestart={onRestartRace} />}
           {/* Section: Performance & Graphics Quality Profile */}
           <div className="bg-black/40 border border-white/10 rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -564,7 +568,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
               className="disabled:opacity-40 p-3 rounded-xl bg-neutral-800/80 hover:bg-neutral-700 border border-white/5 text-neutral-200 flex items-center gap-2.5 text-xs font-bold transition-all active:scale-95"
             >
               <RotateCcw className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>Reiniciar en Pista</span>
+              <span>Recolocar coche en pista</span>
             </button>
 
             <button

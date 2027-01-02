@@ -99,8 +99,6 @@ export class CareerRaceManager {
   private leaderboardTimer: number = 0;
   private _cachedCompoundsArray: TireCompoundType[] = [];
 
-  // Final Results
-  public isShowingPodium: boolean = false;
   private _scratchPlayerPos: THREE.Vector3 = new THREE.Vector3();
   private playerPose = new TrackPose();
   private airflow = new Airflow();
@@ -229,7 +227,6 @@ export class CareerRaceManager {
     this.leaderboardTimer = 0;
     this.playerPose = new TrackPose();
     this.raceWinner = null;
-    this.isShowingPodium = false;
 
     // Set player to Pole Position based on active circuit grid slots
     if (this.activeCircuit?.gridSlots) {

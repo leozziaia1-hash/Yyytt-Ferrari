@@ -776,7 +776,7 @@ export class PilotModelBuilder {
   /**
    * Builds the complete, anatomically sculpted racing pilot model.
    */
-  public static buildAnatomicalPilot(livery?: CustomLiverySettings): ProceduralPilotRig {
+  public static buildAnatomicalPilot(livery?: CustomLiverySettings, ceremony?: { fabric: THREE.Texture; paint: number; trim: number }): ProceduralPilotRig {
     const isCustomTeam = Boolean(
       livery?.primaryColor &&
       livery.primaryColor !== '#040814' &&
@@ -787,15 +787,15 @@ export class PilotModelBuilder {
     // Color references:
     // Nomex Suit: British Racing Emerald Green (#063b27) with Championship Gold Accent (#fbbf24)
     const suitColorHex = 0xffffff; // Pure white multiplier preserves crisp diffuse albedo and razor-sharp sponsor badges
-    const suitPlainColorHex = 0x063b27; // Deep dark emerald green for unmapped bellows & collar
+    const suitPlainColorHex = ceremony?.paint ?? 0x063b27; // Deep dark emerald green for unmapped bellows & collar
     const beltColorHex = 0x032115; // Deep dark green carbon weave
-    const accentColorHex = 0xfbbf24; // F1 Championship Gold Accent
-    const helmetColorHex = 0x052e1f; // Deep British Emerald Green metallic clearcoat
+    const accentColorHex = ceremony?.trim ?? 0xfbbf24; // F1 Championship Gold Accent
+    const helmetColorHex = ceremony?.paint ?? 0x052e1f; // Deep British Emerald Green metallic clearcoat
 
     const primaryGreenHexStr = isCustomTeam && livery?.primaryColor ? livery.primaryColor : '#063b27';
     const accentGoldHexStr = isCustomTeam && livery?.secondaryColor && livery.secondaryColor !== '#a3e635' ? livery.secondaryColor : '#fbbf24';
 
-    const diffuseMap = this.getSuitDiffuseMap(primaryGreenHexStr, accentGoldHexStr);
+    const diffuseMap = ceremony?.fabric ?? this.getSuitDiffuseMap(primaryGreenHexStr, accentGoldHexStr);
     const normalMap = this.getSuitNormalMap();
 
     // -------------------------------------------------------------------------
@@ -880,7 +880,7 @@ export class PilotModelBuilder {
 
     // 6. Deep Green Technical Nomex Gloves
     const gloveMat = new THREE.MeshStandardMaterial({
-      color: 0x072b1d,
+      color: ceremony?.paint ?? 0x072b1d,
       roughness: 0.76,
       metalness: 0.06,
       normalMap: normalMap,

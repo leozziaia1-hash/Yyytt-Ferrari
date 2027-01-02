@@ -2,6 +2,7 @@
  * CareerTypes.ts - Multi-Car Grand Prix Race Definitions & Teams
  */
 
+import { PLAYER_BAY, RIVAL_BAYS } from '../pit/TeamBays';
 import { findTeam, TEAMS, teamSettings } from './Teams';
 import { TireCompoundType } from '../physics/TireCompound';
 
@@ -25,7 +26,6 @@ export interface TeamLiveryConfig extends CustomLiverySettings {
   pitStallZ: number;
 }
 
-const stalls = [22, -48, -41, -34, -15, -8, -1, 6, 13, 30];
 
 // One representative per opposing constructor in short fields. In the full
 // field the nine pairs share pit boxes, leaving two single-car entries.
@@ -37,7 +37,7 @@ export function raceField(player: CustomLiverySettings = DEFAULT_LIVERY_SETTINGS
       if (field.length === size) return field;
       const config = liverySettingsToTeamConfig(teamSettings(team, seat));
       config.id = team.id + '-' + config.driverCode;
-      config.pitStallX = stalls[box];
+      config.pitStallX = RIVAL_BAYS[box];
       field.push(config);
     }
   }
@@ -180,7 +180,7 @@ export function liverySettingsToTeamConfig(settings: CustomLiverySettings): Team
     id: 'player',
     teamColorHex: parseInt(color.slice(1), 16),
     teamColorCss: color,
-    pitStallX: -22.0,
+    pitStallX: PLAYER_BAY,
     pitStallZ: -116.0,
   };
 }

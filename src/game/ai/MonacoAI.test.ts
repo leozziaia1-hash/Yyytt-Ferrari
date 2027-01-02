@@ -84,42 +84,51 @@ test('a stalled car on pole leaves two safe paths for the grid on the curved bou
   assert.fail('The grid did not clear the stationary car');
 });
 
-test('Monaco teammates queue at the same stall and rejoin the boulevard with one lap each', () => {
-  const cars = [driver(3, 'medium'), driver(4, 'medium')];
-  assert.equal(cars[0].team.pitStallX, cars[1].team.pitStallX);
-  for (const [i, car] of cars.entries()) {
-    const p = sampleTrack(3061 - i * 13);
-    car.physics.reset(p.x, p.z, Math.atan2(p.dx, p.dz));
-    car.physics.speed = 15;
-    car.currentSector = 3;
-    car.currentLap = 4;
-    car.plannedPitLaps = [4];
-    car.totalRaceTime = 200;
-    car.distanceAlongTrack = p.s;
-    car.lateralOffset = car.targetLateralOffset = 0;
-    car.pose.locate(car.waypoints, p.x, p.z, car.yaw, car.speedMs);
-  }
-  const entries = new Set<AICarController>();
-  for (let i = 0; i < 120 * 55; i++) {
-    for (const car of cars) {
-      car.update(dt, far, 0, cars, hidden, true);
-      if (car.isEnteringPitTransition) entries.add(car);
-      if (car.pitStopsCount && !car.isInPitLane && car.pose.s < 165) {
-        assert.ok(Math.abs(car.pose.d) < 1.5, 'Pit release must not swing across the boulevard');
+for (let first = 3; first < 20; first += 2) {
+  test(
+    'Monaco teammates in slots ' +
+      first +
+      ' and ' +
+      (first + 1) +
+      ' queue at their stall and rejoin with one lap each',
+    () => {
+      const cars = [driver(first, 'medium'), driver(first + 1, 'medium')];
+      assert.equal(cars[0].team.pitStallX, cars[1].team.pitStallX);
+      for (const [i, car] of cars.entries()) {
+        const p = sampleTrack(3061 - i * 13);
+        car.physics.reset(p.x, p.z, Math.atan2(p.dx, p.dz));
+        car.physics.speed = 15;
+        car.currentSector = 3;
+        car.currentLap = 4;
+        car.plannedPitLaps = [4];
+        car.totalRaceTime = 200;
+        car.distanceAlongTrack = p.s;
+        car.lateralOffset = car.targetLateralOffset = 0;
+        car.pose.locate(car.waypoints, p.x, p.z, car.yaw, car.speedMs);
       }
-      if (car.isStationaryInBox) {
-        assert.ok(Math.abs(car.position.x - car.team.pitStallX) < 0.01);
-        assert.ok(Math.abs(car.position.z + 110.5) < 0.01);
+      const entries = new Set<AICarController>();
+      for (let i = 0; i < 120 * 55; i++) {
+        for (const car of cars) {
+          car.update(dt, far, 0, cars, hidden, true);
+          if (car.isEnteringPitTransition) entries.add(car);
+          if (car.pitStopsCount && !car.isInPitLane && car.pose.s < 165) {
+            assert.ok(Math.abs(car.pose.d) < 1.5, 'Pit release must not swing across the boulevard');
+          }
+          if (car.isStationaryInBox) {
+            assert.ok(Math.abs(car.position.x - car.team.pitStallX) < 0.01);
+            assert.ok(Math.abs(car.position.z + 110.5) < 0.01);
+          }
+        }
+        assert.ok(cars[0].position.distanceTo(cars[1].position) > 5.5);
+        if (cars.every((c) => c.pitStopsCount === 1 && !c.isInPitLane)) break;
+      }
+      assert.equal(entries.size, 2);
+      for (const car of cars) {
+        assert.equal(car.pitStopsCount, 1);
+        assert.equal(car.currentLap, 5);
+        assert.ok(!car.isInPitLane && !car.isEnteringPitTransition);
+        assert.ok(car.pose.s > 116 && car.pose.s < 700);
       }
     }
-    assert.ok(cars[0].position.distanceTo(cars[1].position) > 5.5);
-    if (cars.every((c) => c.pitStopsCount === 1 && !c.isInPitLane)) break;
-  }
-  assert.equal(entries.size, 2);
-  for (const car of cars) {
-    assert.equal(car.pitStopsCount, 1);
-    assert.equal(car.currentLap, 5);
-    assert.ok(!car.isInPitLane && !car.isEnteringPitTransition);
-    assert.ok(car.pose.s > 116 && car.pose.s < 700);
-  }
-});
+  );
+}

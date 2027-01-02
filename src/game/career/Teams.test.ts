@@ -26,6 +26,11 @@ test('each selectable driver fits every grid, without duplicate seats or pit box
         const count = Math.min(size, TEAMS.length);
         assert.equal(new Set(field.map((car) => car.teamId)).size, count);
         assert.equal(new Set(field.map((car) => car.pitStallX)).size, count);
+        const boxes = [...new Set(field.map(car => car.pitStallX))].sort((a,b) => a-b);
+        for (let i=1;i<boxes.length;i++) {
+          // The two jack operators reach 4.14 m and 3.66 m from their cars.
+          assert.ok(boxes[i] - boxes[i-1] >= 8.5);
+        }
         for (const car of field) {
           assert.ok(Number.isFinite(car.pitStallX));
           assert.ok(field.filter((c) => c.pitStallX === car.pitStallX).every((c) => c.teamId === car.teamId));

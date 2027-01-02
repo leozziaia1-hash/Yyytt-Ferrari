@@ -373,6 +373,8 @@ export class AICarController {
     playerDone = false,
     playerDrs = false
   ): void {
+    // A classified car is absent from both the road and the pit queue.
+    const playerOnTrack = !playerIsInPit && !playerDone;
     // 1. Grid Locked State (Revving in place during 5 Red Lights sequence)
     if (!isRaceActive || isControlsLocked) {
       this.physics.speed = 0;
@@ -483,7 +485,7 @@ export class AICarController {
       const unsafe = (px: number, pz: number, speed: number) =>
         (x - px) ** 2 + (z - pz) ** 2 < Math.max(14, speed * 1.35) ** 2;
       if (
-        (playerIsInPit || !unsafe(playerPos.x, playerPos.z, playerSpeedKmh / 3.6)) &&
+        (!playerOnTrack || !unsafe(playerPos.x, playerPos.z, playerSpeedKmh / 3.6)) &&
         !otherAiCars.some(
           (o) =>
             o !== this &&
@@ -530,7 +532,7 @@ export class AICarController {
           );
         };
         if (
-          (!playerIsInPit && danger(playerPos.x, playerPos.z, playerYaw, playerSpeedKmh / 3.6)) ||
+          (playerOnTrack && danger(playerPos.x, playerPos.z, playerYaw, playerSpeedKmh / 3.6)) ||
           otherAiCars.some(
             (o) =>
               o !== this &&
@@ -563,7 +565,7 @@ export class AICarController {
           playerPos,
           playerYaw,
           playerSpeedKmh / 3.6,
-          playerIsInPit
+          !playerOnTrack
         );
         this.clearTime = blocked ? 0 : this.clearTime + dt;
         const hold = this.clearTime < 0.18;
@@ -608,7 +610,7 @@ export class AICarController {
 
     // 3. Pit Lane Trajectory & Timed Stop
     if (this.isInPitLane || this.isEnteringPitTransition) {
-      this.drivePit(dt, barcelona, otherAiCars, playerPos, playerSpeedKmh / 3.6, playerIsInPit);
+      this.drivePit(dt, barcelona, otherAiCars, playerDone ? undefined : playerPos, playerSpeedKmh / 3.6, playerIsInPit);
       return;
     }
 
@@ -652,7 +654,7 @@ export class AICarController {
       this.pitEntryOffset = this.pose.d;
       this.plannedPitLaps = this.plannedPitLaps.filter((lap) => lap !== this.currentLap);
       this.pitTimer = this.pitProgress = 0;
-      this.drivePit(dt, barcelona, otherAiCars, playerPos, playerSpeedKmh / 3.6, playerIsInPit);
+      this.drivePit(dt, barcelona, otherAiCars, playerDone ? undefined : playerPos, playerSpeedKmh / 3.6, playerIsInPit);
       return;
     }
     if (!this.isFinished && needsPit && barcelona) {
@@ -675,7 +677,7 @@ export class AICarController {
         this.pitEntryOffset = lateral;
         this.plannedPitLaps = this.plannedPitLaps.filter((lap) => lap !== this.currentLap);
         this.pitTimer = this.pitProgress = 0;
-        this.drivePit(dt, barcelona, otherAiCars, playerPos, playerSpeedKmh / 3.6, playerIsInPit);
+        this.drivePit(dt, barcelona, otherAiCars, playerDone ? undefined : playerPos, playerSpeedKmh / 3.6, playerIsInPit);
         return;
       }
     } else if (
@@ -691,7 +693,7 @@ export class AICarController {
       this.pitEntryDistance = myX;
       this.pitEntryOffset = myZ;
       this.pitTimer = this.pitProgress = 0;
-      this.drivePit(dt, barcelona, otherAiCars, playerPos, playerSpeedKmh / 3.6, playerIsInPit);
+      this.drivePit(dt, barcelona, otherAiCars, playerDone ? undefined : playerPos, playerSpeedKmh / 3.6, playerIsInPit);
       return;
     }
 
@@ -763,7 +765,7 @@ export class AICarController {
       const traffic = this.traffic;
       const wallMargin = monaco ? (streetBend ? Math.max(width - 1.96, 2.7) : 2.6) : 1.6;
       traffic.begin(Math.min(width - wallMargin, barcelona ? 4.5 : 5.35), tight);
-      if (!playerIsInPit && (playerPos.x - myX) ** 2 + (playerPos.z - myZ) ** 2 < 105 ** 2) {
+      if (playerOnTrack && (playerPos.x - myX) ** 2 + (playerPos.z - myZ) ** 2 < 105 ** 2) {
         const opponent =
           playerPose ??
           this.opponent.locate(
@@ -778,7 +780,7 @@ export class AICarController {
           pose,
           opponent,
           this.totalTrackLength,
-          playerDone ? -1 : this.lapDifference(opponent, playerLap, playerSector),
+          this.lapDifference(opponent, playerLap, playerSector),
           playerDrs
         );
       }
@@ -846,7 +848,7 @@ export class AICarController {
       const grid = this.activeCircuit?.gridSlots.player;
       if (
         grid &&
-        !playerIsInPit &&
+        playerOnTrack &&
         this.currentLap === 1 &&
         playerLap === 1 &&
         this.currentSector === 0 &&
@@ -1006,7 +1008,7 @@ export class AICarController {
       if (
         outside &&
         mySpeed < 16 &&
-        this.rejoinBlocked(otherAiCars, playerPos, playerYaw, playerSpeedKmh / 3.6, playerIsInPit)
+        this.rejoinBlocked(otherAiCars, playerPos, playerYaw, playerSpeedKmh / 3.6, !playerOnTrack)
       ) {
         inputs.throttle = 0;
         inputs.brake = mySpeed > 1 ? 0.55 : 0;
@@ -1198,7 +1200,7 @@ export class AICarController {
     dt: number,
     barcelona: boolean,
     cars: AICarController[],
-    player: THREE.Vector3,
+    player: THREE.Vector3 | undefined,
     playerSpeed: number,
     playerInPit: boolean
   ) {
@@ -1341,7 +1343,7 @@ export class AICarController {
       const p = other.physics.position;
       inspect(p.x, p.z, other.speedMs, other.isInPitLane || other.isEnteringPitTransition, other);
     }
-    inspect(player.x, player.z, playerSpeed, playerInPit);
+    if (player) inspect(player.x, player.z, playerSpeed, playerInPit);
     if (this.isStationaryInBox) {
       this.servicePitBox(dt);
     } else {
@@ -1399,12 +1401,12 @@ export class AICarController {
             THREE.MathUtils.smoothstep(nextX, this.pitEntryDistance, entry)
           );
         } else if (!leaving) {
-          pos.z = THREE.MathUtils.lerp(laneZ, boxZ, THREE.MathUtils.smoothstep(nextX, stallX - 18, stallX));
+          pos.z = THREE.MathUtils.lerp(laneZ, boxZ, THREE.MathUtils.smoothstep(nextX, Math.max(entry, stallX - 18), stallX));
         } else {
           const fast = THREE.MathUtils.lerp(
             boxZ,
             laneZ,
-            THREE.MathUtils.smoothstep(nextX, stallX, stallX + 18)
+            THREE.MathUtils.smoothstep(nextX, stallX, Math.min(exit, stallX + 18))
           );
           const merge = THREE.MathUtils.smoothstep(nextX, exit, mergeEnd);
           // Stay parallel to the circuit if the projected gap disappears.

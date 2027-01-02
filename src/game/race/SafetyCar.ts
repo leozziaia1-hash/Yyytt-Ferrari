@@ -1,12 +1,13 @@
 import { MathUtils } from 'three';
-import { PIT_BRANCH_REMAINING } from '../circuits/monaco/MonacoLayout';
 import type { DebrisRigidBodySystem, RecoverySite } from '../damage/DebrisRigidBodySystem';
-import { Formation, FORMATION_SECONDS } from './Formation';
+import { Formation, FORMATION_SECONDS, road } from './Formation';
 import { deltaS, type TrackPose } from '../ai/Racecraft';
 import type { AICarController } from '../ai/AICarController';
 import type { ICircuitDefinition } from '../circuits/ICircuit';
 
 export const MAJOR_IMPACT_KMH = 70;
+export const SAFETY_SECONDS = 10;
+const EXIT_SECONDS = 1.8;
 const DECISION_SECONDS = 6;
 export type Neutralisation = {
   impact?: boolean;
@@ -29,7 +30,6 @@ export class SafetyCar {
   green = 0;
   s = 0;
   speed = 0;
-  travel = 0;
   private cruise = 0;
   readonly formation = new Formation();
   get handover() {
@@ -65,16 +65,14 @@ export class SafetyCar {
   private passed = new Map<string, number>();
   private queue: { x: number; z: number }[] = [];
   private length = 1;
-  // Unwrapped distance to the timing line on the first usable pit approach.
-  restartDistance = 0;
-  pitOffset = 0;
-  pitRun = 0;
+  lateral = 0;
+  private side = 1;
   braking = false;
   get remaining() {
-    return Math.max(0, this.restartDistance - this.travel);
+    return Math.max(0, SAFETY_SECONDS - this.elapsed);
   }
   get separated() {
-    return this.pitOffset > 5.2;
+    return Math.abs(this.lateral) >= 2.45;
   }
   private passedSC = false;
   private contact = false;
@@ -171,18 +169,18 @@ export class SafetyCar {
       this.formation.start(circuit, pose, score, playerOut, cars, this.cruise, playerLap),
       this.length
     );
-    const line = square ? 82 : 0;
-    this.restartDistance = wrap(line - this.s - FORMATION_SECONDS * this.speed, this.length);
-    // Use the pit crossing nearest to one lap from handover, never an
-    // arbitrary distance on a corner or the wrong side of the pit wall.
-    if (this.restartDistance < this.length * 0.5) this.restartDistance += this.length;
-    this.pitOffset = this.pitRun = 0;
+    // Pick the outside of the upcoming bend once. Never weave across
+    // the train when the road changes direction in a chicane.
+    const start = road(circuit, this.s + this.speed * (SAFETY_SECONDS - EXIT_SECONDS));
+    const end = road(circuit, this.s + this.speed * SAFETY_SECONDS);
+    this.side = start.dx * end.dz - start.dz * end.dx > 0 ? -1 : 1;
+    this.lateral = 0;
     this.braking = false;
     this.active = true;
     this.targets.clear();
     this.passed.clear();
     this.train.length = 0;
-    this.travel = this.elapsed = this.leaving = this.green = this.gap = 0;
+    this.elapsed = this.leaving = this.green = this.gap = 0;
     this.contact = this.passedSC = false;
     this.warning = '';
   }
@@ -202,19 +200,8 @@ export class SafetyCar {
     this.cooldown = Math.max(0, this.cooldown - dt);
     if ((!this.active || this.playerCrash) && this.queue.length && this.cooldown <= 0)
       this.deploy(circuit, pose, score, playerOut, cars, playerLap);
-    const square = circuit.id === 'square_apex';
-    const monaco = circuit.id === 'monaco';
-    if (!this.active) {
-      // Continue along the pit fast lane, then brake into the service apron.
-      if (this.pitOffset > 0) {
-        const stop = square ? 47 : monaco ? 40 : 315;
-        const left = Math.max(0, stop - this.pitRun);
-        this.braking = this.speed * this.speed >= 9 * left;
-        this.speed = Math.min(this.speed, Math.sqrt(10 * left));
-        this.pitRun += Math.min(left, dt * this.speed);
-      }
-      return;
-    }
+    if (!this.active) return;
+    dt = Math.min(dt, this.remaining);
     for (const point of this.queue) {
       const site = this.sites.find((p) => Math.hypot(p.x - point.x, p.z - point.z) < 6 && p.age < 1);
       if (!site) this.sites.push({ ...point, age: 0 });
@@ -223,45 +210,28 @@ export class SafetyCar {
     const assembling = this.handover > 0;
     this.elapsed += dt;
     if (Math.abs(this.elapsed - FORMATION_SECONDS) < 1e-8) this.elapsed = FORMATION_SECONDS;
-    if (!assembling) this.formation.clear();
+    if (this.remaining < 1e-8) this.elapsed = SAFETY_SECONDS;
+    const release = this.remaining === 0;
+    if (!assembling || release) this.formation.clear();
     // Clear only pieces owned by this accident. This runs on the race clock
     // even if the driver is in the pits or a render frame is skipped.
     for (const site of this.sites) {
       site.age += dt;
-      const expired = site.age >= FORMATION_SECONDS - 1e-8;
+      const expired = release || site.age >= FORMATION_SECONDS - 1e-8;
       if (site.age <= 1.5 || expired) this.debris?.manageIncident(site, expired);
     }
-    while (this.sites.length && this.sites[0].age >= FORMATION_SECONDS - 1e-8) this.sites.shift();
+    while (this.sites.length && (release || this.sites[0].age >= FORMATION_SECONDS - 1e-8))
+      this.sites.shift();
     const length = this.length;
-    const approach = square ? 155 : 610;
-    const busy = !!this.incident;
-    if (busy && this.remaining <= approach && !this.leaving) this.restartDistance += length;
-    if (!assembling && this.remaining < approach) this.leaving = Math.min(1, this.leaving + dt / 3.3);
-    const pitSpeed = (square ? 46 : monaco ? 60 : 78) / 3.6;
-    const brakeAt = square ? 90 : monaco ? 373 : 306;
-    let target = MathUtils.lerp(
-      this.cruise,
-      pitSpeed,
-      MathUtils.smootherstep(brakeAt - this.remaining, 0, square ? 33 : 93)
-    );
-    if (monaco && !assembling) {
-      // Brake before the hairpin and the sharp turn onto the pit branch.
-      const bend = Math.min(Math.abs(this.s - 1372), Math.abs(this.remaining - 252));
-      target = Math.min(target, MathUtils.lerp(39, 78, MathUtils.smoothstep(bend, 12, 72)) / 3.6);
+    this.leaving = MathUtils.clamp(1 - this.remaining / EXIT_SECONDS, 0, 1);
+    const exit = MathUtils.smootherstep(this.leaving, 0, 0.93);
+    this.braking = exit > 0.4;
+    this.speed = this.cruise * (1 - 0.18 * MathUtils.smoothstep(exit, 0.4, 1));
+    this.s = wrap(this.s + dt * this.speed, length);
+    // Keep room for the body, even along the narrowest Armco in Monaco.
+    if (this.leaving) {
+      this.lateral = this.side * exit * Math.min(4.6, road(circuit, this.s).halfWidth - 1.65);
     }
-    this.braking = this.speed > target + 0.02;
-    this.speed = target;
-    const advance = assembling ? dt * this.speed : Math.min(this.remaining, dt * this.speed);
-    if (!assembling) this.travel += advance;
-    this.s = wrap(this.s + advance, length);
-    // Same approach landmarks and fast lane centres as the racing cars.
-    this.pitOffset = square
-      ? 11 * MathUtils.smootherstep(100 - this.remaining, 0, 45)
-      : monaco
-        ? 12 * MathUtils.smootherstep(PIT_BRANCH_REMAINING - this.remaining, 0, 30)
-        : 9.6 * MathUtils.smootherstep(497 - this.remaining, 0, 160) +
-          4.9 * MathUtils.smootherstep(337 - this.remaining, 0, 120);
-    const release = this.travel >= this.restartDistance && !busy && this.separated;
     const previousGap = this.gap;
     this.gap = deltaS(this.s, pose.s, length);
     this.warning = '';
@@ -315,7 +285,7 @@ export class SafetyCar {
         this.passed.set(id, age);
         this.warning =
           'Devuelve la posición · ' +
-          Math.max(0, 2 - age)
+          Math.max(0, Math.min(this.remaining, 2 - age))
             .toFixed(1)
             .replace('.', ',') +
           ' s';
@@ -337,7 +307,7 @@ export class SafetyCar {
       // Contact with the rear of the pace car removes the closing speed.
       // Keep steering manual and allow an illegal pass in a different lane.
       const touching =
-        this.pitOffset < 1.86 && this.gap > 0 && this.gap < 5.35 && Math.abs(pose.d - this.pitOffset) < 1.86;
+        !this.leaving && this.gap > 0 && this.gap < 5.35 && Math.abs(pose.d - this.lateral) < 1.86;
       if (touching && pose.speed > this.speed) {
         impact?.(this.speed - 1);
         if (!this.contact) infraction = 'Contacto con el coche de seguridad';
@@ -361,6 +331,9 @@ export class SafetyCar {
     }
     if (release) {
       this.active = false;
+      this.train.length = 0;
+      this.targets.clear();
+      this.passed.clear();
       this.green = 3;
       this.cooldown = 5;
       this.warning = '';

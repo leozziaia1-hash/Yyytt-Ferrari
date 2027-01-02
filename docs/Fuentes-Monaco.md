@@ -32,7 +32,7 @@ Las pruebas específicas se ejecutan desde la raíz del proyecto con las depende
 node --import tsx --test src/game/circuits/monaco/*.test.ts src/game/ai/MonacoAI.test.ts
 ```
 
-Comprueban la continuidad del eje y los bordes, las plazas de salida, la meta por las dos vías, los límites del DRS, la vía del Safety Car, la cámara del túnel y los paneles. Las de iluminación revisan la alineación del sol, la estabilidad de las sombras, la adaptación al túnel, la restauración de los materiales y los mapas de normales. Las pruebas de conducción incluyen vueltas de IA en ambos extremos de dificultad, una salida con el jugador detenido y dos compañeros compartiendo garaje.
+Comprueban la continuidad del eje y los bordes, las plazas de salida, la meta por las dos vías, los límites del DRS, la retirada lateral del Safety Car a los diez segundos, la cámara del túnel y los paneles. Las de iluminación revisan la alineación del sol, la estabilidad de las sombras, la adaptación al túnel, la restauración de los materiales y los mapas de normales. Las pruebas de conducción incluyen vueltas de IA en ambos extremos de dificultad, una salida con el jugador detenido y dos compañeros compartiendo garaje.
 
 ## Licencia de la planta del circuito
 

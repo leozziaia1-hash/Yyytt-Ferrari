@@ -660,7 +660,7 @@ export const HUD = React.memo<HUDProps>(({
           {telemetryData.safety && <div className={`rounded px-2 py-1 text-center font-bold tabular-nums text-black ${telemetryData.safety.phase==='green'?'bg-emerald-400':'bg-amber-300'}`}>
             {telemetryData.safety.phase==='green' ? 'BANDERA VERDE · RELANZAMIENTO' : <>
               <div>{telemetryData.safety.phase==='in'?'SC SE RETIRA':'SAFETY CAR'} · {telemetryData.safety.repaired?'REPARADO · AL FINAL DE LA FILA':telemetryData.safety.handover?'REAGRUPAMIENTO':'SIN ADELANTAR'}</div>
-              <div>{telemetryData.safety.handover ? 'Retomas el control en '+Math.ceil(telemetryData.safety.handover)+' s' : telemetryData.safety.warning || (telemetryData.safety.cleanup?'Precaución en pista':telemetryData.safety.phase==='in'?'Espera la bandera verde':telemetryData.safety.gap>0&&telemetryData.safety.gap<110?'A '+telemetryData.safety.gap+' m del SC':'Sigue al coche de delante')} · {telemetryData.safety.remaining} m</div>
+              <div>{telemetryData.safety.handover ? 'Retomas el control en '+Math.ceil(telemetryData.safety.handover)+' s' : telemetryData.safety.warning || (telemetryData.safety.cleanup?'Precaución en pista':telemetryData.safety.phase==='in'?'Espera la bandera verde':telemetryData.safety.gap>0&&telemetryData.safety.gap<110?'A '+telemetryData.safety.gap+' m del SC':'Sigue al coche de delante')} · Verde en {telemetryData.safety.remaining} s</div>
             </>}
           </div>}
           {telemetryData.penaltyAlert&&<span className="rounded border-l-2 border-rose-500 bg-black/85 px-2 py-1 text-white">+5 s · {telemetryData.penaltyAlert.subtext}</span>}

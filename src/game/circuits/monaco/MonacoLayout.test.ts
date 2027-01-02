@@ -19,9 +19,7 @@ import {
   projectTrack,
   corners,
   roadAttitude,
-  courseCarPit,
   exitAt,
-  PIT_BRANCH_REMAINING,
 } from './MonacoLayout';
 
 const circuit = getCircuit('monaco');
@@ -114,22 +112,14 @@ test('la calle de boxes y la retirada del Safety Car no atraviesan guardarraíle
   const sc = new SafetyCar(),
     pose = new TrackPose();
   sc.report(0, -130, 102);
-  let left = false,
-    turned = false;
-  for (let step = 0; step < 18000; step++) {
+  for (let step = 0; step < 600; step++) {
     sc.step(1 / 60, circuit, pose, 0, true, []);
-    if (sc.pitOffset) {
-      turned = true;
-      assert.ok(sc.remaining < PIT_BRANCH_REMAINING);
-      const p = courseCarPit(sc.remaining, sc.pitRun);
-      if (step % 6 === 0) clearance(p.x, p.z);
-      if (!sc.active) left = true;
-      if (sc.pitRun === 40) break;
-    }
+    const p = sampleTrack(sc.s);
+    assert.ok(Math.abs(sc.lateral) <= p.halfWidth - 1.6);
+    if (step < 599) assert.ok(sc.active);
   }
-  assert.ok(turned && left);
-  assert.equal(sc.pitRun, 40);
-  assert.deepEqual(courseCarPit(0, 40), { x: 40, z: -111.5 });
+  assert.ok(sc.separated && !sc.active);
+
 });
 
 test('la cámara se mantiene bajo los dos portales del túnel y recupera la exposición al salir', () => {
@@ -166,7 +156,7 @@ test('los paneles físicos reflejan clasificación, aviso de boxes y retirada de
   t.isBoxRequested = true;
   assert.equal(displayMessages(t).pit, 'BOX   MEDIUM');
   t.safety = { phase: 'in', remaining: 180, warning: '', gap: 20, cleanup: false };
-  assert.equal(displayMessages(t).finish, 'SC   IN THIS LAP');
+  assert.equal(displayMessages(t).finish, 'SC   EXIT');
   t.safety.phase = 'green';
   t.pitPhase = 'released';
   assert.equal(displayMessages(t).finish, 'GREEN FLAG');

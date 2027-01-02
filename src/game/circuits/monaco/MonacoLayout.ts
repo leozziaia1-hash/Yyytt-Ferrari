@@ -217,24 +217,3 @@ export function exitAt(x: number) {
     [u, v] = pitExit[i];
   return MathUtils.lerp(b, v, MathUtils.clamp((x - a) / (u - a), 0, 1));
 }
-
-// The race clock measures distance to the timing line on the main circuit.
-// The pit branch is shorter. Smooth its polyline over one vehicle wheelbase.
-export const PIT_BRANCH_REMAINING = LAP_LENGTH - 3070;
-export function courseCarPit(remaining: number, run: number) {
-  const progress = (entryLength + 65) * (1 - remaining / PIT_BRANCH_REMAINING);
-  const pos = { x: 0, z: 0 };
-  if (progress >= entryLength) {
-    pos.x = progress - entryLength - 65 + run;
-    pos.z = -104 - 7.5 * MathUtils.smootherstep(run, 7, 40);
-  } else {
-    const before = { x: 0, z: 0 },
-      after = { x: 0, z: 0 };
-    entryAt(progress, pos);
-    entryAt(progress - 2, before);
-    entryAt(progress + 2, after);
-    pos.x = 0.5 * pos.x + 0.25 * (before.x + after.x);
-    pos.z = 0.5 * pos.z + 0.25 * (before.z + after.z);
-  }
-  return pos;
-}

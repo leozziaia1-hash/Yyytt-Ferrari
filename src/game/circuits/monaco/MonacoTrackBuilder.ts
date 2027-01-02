@@ -1,3 +1,4 @@
+import { TEAM_BAYS } from '../../pit/TeamBays';
 import * as T from 'three';
 import type { ITrackWorld } from '../ICircuit';
 import type { StaticObstacle, DynamicProp } from '../../world/TrackBuilder';
@@ -405,7 +406,7 @@ export class MonacoTrackBuilder implements ITrackWorld {
     };
     apron(-65, -116, 122, 10, 0x73777b, -0.01);
     apron(-65, -115.8, 0.34, 17.4, white);
-    for (const x of [-48, -41, -34, -22, -15, -8, -1, 6, 13, 22, 30]) {
+    for (const x of TEAM_BAYS) {
       apron(x - 3.3, -112.2, 6.6, 3.4, 0x54585f, 0.004);
       for (const side of [-1, 1]) apron(x - 3.3, -110.5 + side * 1.63, 6.6, 0.1, 0xffcb36);
       apron(x + 3.3, -112.14, 0.12, 3.4, white);

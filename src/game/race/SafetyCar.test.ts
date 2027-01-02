@@ -46,7 +46,7 @@ function drive(a: AICarController) {
 }
 
 for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
-  test(circuit.id + ' clears debris once, paces the field and releases it at the pit timing line', () => {
+  test(circuit.id + ' clears debris once, paces the field and releases it after exactly ten seconds', () => {
     const sc = new SafetyCar(),
       pose = new TrackPose(),
       car = rival(circuit);
@@ -77,10 +77,9 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
     }
     assert.deepEqual([...phases], ['deploy', 'train', 'in', 'green']);
     assert.deepEqual(removed, [0]);
-    assert.ok(sc.travel >= sc.restartDistance && sc.travel < sc.restartDistance + 0.3);
-    assert.ok(sc.travel > 0.7 * circuit.totalLength);
-    assert.ok(Math.abs(deltaS(sc.s, circuit === square ? 82 : 0, circuit.totalLength)) < 0.3);
-    assert.equal(sc.pitOffset, circuit === square ? 11 : 14.5);
+    assert.equal(sc.elapsed, 10);
+    assert.ok(sc.separated);
+    assert.equal(sc.remaining, 0);
     assert.ok(minimum > 5 && minimum < 25, 'distance to leader ' + minimum);
     assert.equal(car.neutralLimit, Infinity);
     assert.ok(car.speedMs > 10);
@@ -119,6 +118,7 @@ test('catching the train above 120 km/h is legal, overtaking the escort is not',
     pose = new TrackPose();
   sc.report(6, -128, 87);
   sc.step(8, square, pose, 0, false, []);
+  pose.s = sc.s - 17;
   pose.speed = 55;
   pose.d = 3;
   for (let i = 0; i < 1200; i++) {
@@ -212,7 +212,7 @@ test('a rival crash leaves the driving camera in place and the pit crew still se
     assert.equal(ops.decisionCamera(sc.repairPending, cam), cam);
     if (i === 210) assert.equal(sc.handover > 0, true);
   }
-  assert.ok(sc.travel < 0.01);
+  assert.ok(Math.abs(sc.remaining - (2 - dt)) < 1e-8);
   ops.update(race, 0.02);
   assert.ok(ops.vehicle.visible);
   assert.ok(ops.vehicle.position.distanceTo(start) > 40);
@@ -376,7 +376,7 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
       if (i < 959) assert.ok(sc.handover > 0);
     }
     assert.equal(sc.handover, 0);
-    assert.equal(sc.travel, 0);
+    assert.equal(sc.remaining, 2);
     assert.equal(clock.bestLapTime, null);
     assert.equal(player.damage.frontWingRightDamage, 0.28);
     assert.equal(faults, 0);
@@ -692,44 +692,31 @@ for (const circuit of [square, getCircuit('barcelona_catalunya')]) {
     }
   });
 
-  test(
-    circuit.id + ' the course car turns into the fast lane, brakes and remains visible beyond green',
-    () => {
-      const scene = new Scene(),
-        ops = new RaceOperations(scene, 0);
-      const race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
-      race.setCircuit(circuit);
-      const sc = race.safety,
-        pose = new TrackPose(),
-        cam = new PerspectiveCamera();
-      pose.s = line;
-      sc.report(0, -130, 85);
-      let previous: Vector3 | undefined;
-      let behindWall = false,
-        braked = false,
-        greenAt = 0;
-      for (let i = 0; i < 8000; i++) {
-        sc.step(1 / 30, circuit, pose, 0, false, []);
-        if (sc.remaining > 650) continue;
-        ops.update(race, 1 / 30);
-        const p = ops.vehicle.position;
-        if (sc.leaving) {
-          if (previous) assert.ok(p.distanceTo(previous) < 1.4, 'continuous pit route');
-          previous = p.clone();
-          if (sc.braking) braked = true;
-          if (p.x > (circuit === square ? -48 : -182) && p.x < 0 && p.z > -120.5) behindWall = true;
-        }
-        if (!sc.active) {
-          if (!greenAt) greenAt = i;
-          assert.ok(ops.vehicle.visible);
-          if (i - greenAt > 110) break;
-        }
-      }
-      assert.ok(greenAt > 0 && behindWall && braked);
-      assert.ok(sc.pitRun > 20);
-      ops.dispose();
+  test(circuit.id + ' the course car pulls aside, brakes and disappears exactly at green', () => {
+    const scene = new Scene(),
+      ops = new RaceOperations(scene, 0);
+    const race = new CareerRaceManager(scene, { gridSize: 2, totalLaps: 9 });
+    race.setCircuit(circuit);
+    const sc = race.safety,
+      pose = new TrackPose(),
+      cam = new PerspectiveCamera();
+    pose.s = line;
+    sc.report(0, -130, 85);
+    let previous: Vector3 | undefined;
+    let braked = false;
+    for (let i = 1; i <= 301; i++) {
+      sc.step(1 / 30, circuit, pose, 0, false, []);
+      ops.update(race, 1 / 30);
+      assert.equal(ops.vehicle.visible, i < 300);
+      assert.equal(sc.active, i < 300);
+      const p = ops.vehicle.position;
+      if (previous) assert.ok(p.distanceTo(previous) < 1.4, 'continuous lateral exit');
+      previous = p.clone();
+      if (sc.braking) braked = true;
     }
-  );
+    assert.ok(sc.green > 0 && sc.separated && braked);
+    ops.dispose();
+  });
 }
 
 test('penalties survive the green flag and a returned position stays legal', () => {
@@ -742,7 +729,7 @@ test('penalties survive the green flag and a returned position stays legal', () 
     const faults: string[] = [];
     for (let i = 0; i < 12000; i++) {
       pose.s = (sc.s - 56 + square.totalLength) % square.totalLength;
-      const rel = sc.remaining > 14 || (giveBack && sc.remaining < 3) ? 8 : -6;
+      const rel = sc.remaining > 1 || (giveBack && sc.remaining < 0.25) ? 8 : -6;
       car.distanceAlongTrack = (pose.s + rel + square.totalLength) % square.totalLength;
       const error = sc.step(dt, square, pose, 0, false, [car]);
       if (error) faults.push(error);
@@ -851,4 +838,25 @@ test('a terminal wall strike opens the repair decision even below the usual clos
   assert.ok(!race.safety.resolveRepair(true));
   assert.ok(race.safety.repairPending);
   assert.ok(!race.aiCars[0].retired);
+});
+
+test('late rival debris does not extend the ten seconds or survive the restart', () => {
+  const sc = new SafetyCar(),
+    pose = new TrackPose(),
+    cleared: number[] = [];
+  sc.debris = {
+    manageIncident(site, expired) {
+      if (expired) cleared.push(site.x);
+      return !expired;
+    },
+  };
+  sc.report(0, -130, 92);
+  for (let i = 0; i < 99; i++) sc.step(0.1, square, pose, 0, true, []);
+  assert.ok(sc.active && sc.separated);
+  sc.report(112, -130, 90);
+  sc.step(0.1, square, pose, 0, true, []);
+  assert.equal(sc.elapsed, 10);
+  assert.equal(sc.phase, 'green');
+  assert.equal(sc.sites.length, 0);
+  assert.deepEqual(cleared, [0, 112]);
 });

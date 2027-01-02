@@ -1,3 +1,4 @@
+import { STAFFED_BAY } from '../pit/TeamBays';
 import * as T from 'three';
 import type { CareerRaceManager } from '../career/CareerRaceManager';
 import { ImpactBlend } from './ImpactBlend';
@@ -117,7 +118,7 @@ export class RaceOperations {
         )
       )
         continue;
-      if (car.team.pitStallX === 22) occupied = true;
+      if (car.team.pitStallX === STAFFED_BAY) occupied = true;
       const dist = (camera.x - car.team.pitStallX) ** 2 + (camera.z + 110.5) ** 2 + camera.y ** 2;
       if (dist < 100 ** 2) {
         // Reuse a crew per occupied bay. Grow only on overlapping stops.
@@ -137,18 +138,15 @@ export class RaceOperations {
   update(race: CareerRaceManager, dt: number) {
     const sc = race.safety;
     const circuit = race.activeCircuit;
-    this.vehicle.visible = sc.active || sc.separated;
+    this.vehicle.visible = sc.active;
     if (!this.vehicle.visible) return;
     this.clock += dt;
     const barcelona = circuit.id === 'barcelona_catalunya';
     const a = road(circuit, sc.s);
-    const apron = T.MathUtils.smootherstep(sc.pitRun, barcelona ? 275 : 24, barcelona ? 315 : 47);
-    const offset = sc.pitOffset + (barcelona ? 5 : 8) * apron;
     const monaco = circuit.id === 'monaco';
-    const branch = monaco && sc.pitOffset > 0 ? Monaco.courseCarPit(sc.remaining, sc.pitRun) : null;
-    const x = branch?.x ?? a.x - a.dz * offset + sc.pitRun;
-    const z = branch?.z ?? a.z + a.dx * offset;
-    const y = barcelona && offset ? projectTrack(x, z).y : a.y;
+    const x = a.x - a.dz * sc.lateral;
+    const z = a.z + a.dx * sc.lateral;
+    const y = barcelona && sc.lateral ? projectTrack(x, z).y : a.y;
     const path = this.vehicle.position;
     const step = Math.hypot(x - path.x, z - path.z);
     const tangent = Math.atan2(a.dx, a.dz);
