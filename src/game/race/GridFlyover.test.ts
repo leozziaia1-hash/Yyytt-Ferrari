@@ -87,6 +87,66 @@ test('podium is safe for a two-car finish, animates, and releases owned resource
       assert.equal(stage.scene.children.filter((c) => c.name === 'AnatomicalRacingPilot').length, 2);
     }
     stage.dispose();
+    const env = new T.Texture();
+    let envDisposed = false;
+    env.addEventListener('dispose', () => {
+      envDisposed = true;
+    });
+    const podium = new Podium([], env, [row(3), row(2), row(1)]);
+    const rect = new T.Vector4(1, 2, 300, 400);
+    let enabled = false;
+    const renderer = {
+      getScissor: (v: T.Vector4) => v.copy(rect),
+      getScissorTest: () => enabled,
+      setScissorTest: (flag: boolean) => (enabled = flag),
+      setScissor: (v: T.Vector4 | number) => (typeof v === 'number' ? rect.set(0, 0, 4, 4) : rect.copy(v)),
+      render: () => {
+        throw new Error('warmup');
+      },
+    } as unknown as T.WebGLRenderer;
+    assert.throws(() => podium.prepare(renderer), /warmup/);
+    assert.deepEqual(rect.toArray(), [1, 2, 300, 400]);
+    assert.equal(enabled, false);
+    assert.ok(podium.setResults([row(3), row(1), row(2)]));
+    const drivers: T.SkinnedMesh[] = [];
+    let draws = 0;
+    podium.scene.traverseVisible((node) => {
+      if (node instanceof T.Mesh) draws++;
+      if (node instanceof T.SkinnedMesh) drivers.push(node);
+    });
+    assert.ok(draws < 45);
+    assert.equal(drivers.length, 3);
+    assert.equal(drivers[0].geometry, drivers[2].geometry);
+    const cup = podium.scene.getObjectByName('Grand Prix')!;
+    const wrist = drivers[0].skeleton.getBoneByName('leftWrist')!;
+    const prev = new T.Vector3(),
+      pos = new T.Vector3();
+    for (let i = 0; i <= 620; i++) {
+      podium.update(i / 60, i < 510 ? 2 : 0.48);
+      podium.scene.updateMatrixWorld(true);
+      podium.camera.updateMatrixWorld();
+      cup.getWorldPosition(pos);
+      assert.ok(i === 0 || prev.distanceTo(pos) < 0.025);
+      prev.copy(pos);
+      const hand = cup.worldToLocal(wrist.getWorldPosition(new T.Vector3()));
+      assert.ok(hand.distanceTo(new T.Vector3(-0.175, -0.18, 0)) < 0.002);
+      pos.project(podium.camera);
+      assert.ok(Math.abs(pos.x) < 1 && Math.abs(pos.y) < 1);
+      if (i >= 390)
+        for (const d of drivers) {
+          const helmet = d.skeleton.getBoneByName('head')!.getWorldPosition(new T.Vector3());
+          assert.ok(Math.abs(helmet.project(podium.camera).x) < 0.95);
+        }
+    }
+    assert.ok(podium.setResults([row(1), row(2, true), row(3, false, true)]));
+    assert.deepEqual(
+      drivers.map((d) => d.parent!.visible),
+      [true, false, false]
+    );
+    assert.equal(podium.setResults([row(1, true)]), false);
+    podium.dispose();
+    assert.equal(envDisposed, false);
+    env.dispose();
     assert.equal(stage.scene.children.length, 0);
   } finally {
     if (prior) globalThis.document = prior;

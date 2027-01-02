@@ -2,7 +2,7 @@ import * as T from 'three';
 import type { DriverLeaderboardEntry } from '../career/CareerTypes';
 
 export const GRID_SECONDS = 5.6;
-export const CEREMONY_SECONDS = 8.5;
+export const CEREMONY_SECONDS = 10.2;
 
 // Frame the actual cars, including the compact grid on Circuit 1. Start
 // above the final row and descend along the centre to a low shot of pole.

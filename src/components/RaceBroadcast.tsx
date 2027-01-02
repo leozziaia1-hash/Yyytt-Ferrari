@@ -90,11 +90,20 @@ export function RaceBroadcast({ shot, engine, exit, restart, season }: Props) {
             {engine.activeCircuit.name} · {race.config.totalLaps} vueltas
           </span>
           <h2>{winner?.isPlayer ? '¡Victoria!' : 'Resultado final'}</h2>
+          {winner && (
+            <div className="race-winner">
+              <Trophy size={15} />
+              <b>{winner.driverName}</b>
+              <span>{time(winner.totalRaceTime)}</span>
+            </div>
+          )}
         </header>
         <div className="race-rows">
           {rows.map((r) => (
             <div key={r.id} className={r.isPlayer ? 'mine' : ''} style={{ borderLeftColor: r.teamColorCss }}>
-              <strong>{String(r.position).padStart(2, '0')}</strong>
+              <strong className={winners.includes(r) ? 'medal' : ''}>
+                {String(r.position).padStart(2, '0')}
+              </strong>
               <span>
                 {r.driverName} {r.isPlayer ? '· Tú' : ''}
                 <small>{r.teamName}</small>
@@ -153,13 +162,16 @@ export function RaceBroadcast({ shot, engine, exit, restart, season }: Props) {
           ))}
         </aside>
       )}
-      <div className="race-caption">
+      <div
+        className="race-caption"
+        style={{ borderColor: flag ? player?.teamColorCss : grid ? undefined : winner?.teamColorCss }}
+      >
         <small>
           {grid
             ? field.length + ' pilotos  /  ' + race.config.totalLaps + ' vueltas'
             : flag
               ? 'Clasificación · ' + arrivals + ' / ' + rows.length
-              : winner?.teamName}
+              : 'P1 · ' + winner?.teamName}
         </small>
         <strong>
           {grid
@@ -167,10 +179,24 @@ export function RaceBroadcast({ shot, engine, exit, restart, season }: Props) {
             : flag
               ? player?.retired
                 ? 'Retirada'
-                : 'Meta'
+                : (player?.driverName ?? 'Meta')
               : winner?.driverName}
         </strong>
       </div>
+      {shot === 'podium' && (
+        <ol className="race-medals" aria-label="Pilotos del podio">
+          {winners.map((r, i) => (
+            <li key={r.id} style={{ borderColor: r.teamColorCss }}>
+              <b>0{i + 1}</b>
+              <span>
+                {r.driverCode}
+                {r.isPlayer && <em> · Tú</em>}
+                <small>{r.teamName}</small>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
       {flag && player?.retired && (
         <button data-pad-skip="" onClick={exit}>
           Volver al menú

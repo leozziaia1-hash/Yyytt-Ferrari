@@ -1,4 +1,5 @@
-import { GridFlyover, GRID_SECONDS, CEREMONY_SECONDS, podiumOrder } from './race/GridFlyover';
+import { GridFlyover, GRID_SECONDS, CEREMONY_SECONDS } from './race/GridFlyover';
+import { FinishShot, FINISH_SECONDS } from './race/FinishShot';
 import { Podium } from './race/Podium';
 export type RaceShot = 'grid' | 'flag' | 'podium' | 'results';
 import * as Monaco from './circuits/monaco/MonacoLayout';
@@ -45,7 +46,7 @@ import { sectorAt } from './race/Formation';
 import { RaceOperations } from './race/RaceOperations';
 import type {Neutralisation} from './race/SafetyCar';
 import { CareerRaceManager } from './career/CareerRaceManager';
-import { type GridSize, CareerRaceConfig, DriverLeaderboardEntry, RaceDifficulty, RaceLapOption, CustomLiverySettings, liverySettingsToTeamConfig } from './career/CareerTypes';
+import { type GridSize, CareerRaceConfig, DriverLeaderboardEntry, RaceDifficulty, RaceLapOption, CustomLiverySettings, DEFAULT_LIVERY_SETTINGS, liverySettingsToTeamConfig } from './career/CareerTypes';
 import { AICarController } from './ai/AICarController';
 import { CircuitId, ICircuitDefinition, ITrackWorld } from './circuits/ICircuit';
 import { getCircuit } from './circuits/CircuitRegistry';
@@ -228,7 +229,8 @@ export class RacingGameEngine {
   private shotAge = 0;
   private gridFlyover?: GridFlyover;
   private stage?: Podium;
-  private finishCamera = new THREE.PerspectiveCamera(42, 1, .12, 3500);
+  private finishShot?: FinishShot;
+  private ceremonyAge = 0;
 
   private cutTo(shot: RaceShot | null) {
     this.shot = shot;
@@ -252,56 +254,82 @@ export class RacingGameEngine {
       this.gridFlyover = undefined;
       this.cutTo(null);
     } else if (this.shot === 'podium') {
-      this.stage?.dispose();
-      this.stage = undefined;
       this.cutTo('results');
     }
   }
 
-  // Hold a moving photo-finish camera on the actual crossing, while the
-  // rest of the field completes its timed laps at the same fixed tick rate.
+  private preparePodium() {
+    if (!this.finishShot || this.stage) return;
+    const race = this.careerRaceManager;
+    try {
+      this.stage = new Podium([], this.scene.environment, [
+        liverySettingsToTeamConfig(race.playerLivery ?? DEFAULT_LIVERY_SETTINGS),
+        ...race.aiCars.map(ai => ai.team)
+      ]);
+      this.stage.prepare(this.renderer);
+    } catch (error) {
+      this.releasePodium();
+      console.warn('Podio no disponible, se mostrará la clasificación', error);
+    }
+  }
+
+  private releasePodium() {
+    // The full-resolution dissolve texture belongs to RaceOperations.
+    if (this.operations) this.stage?.scene.remove(this.operations.blend.quad);
+    this.stage?.dispose();
+    this.stage = undefined;
+  }
+
   private renderFinish(dt: number) {
     const race = this.careerRaceManager;
-    if (this.shot === 'results') return;
+    const shot = this.finishShot;
+    const blend = this.operations?.blend;
+    if (!shot) return;
     if (!this.shot) {
-      this.audio.pause();
+      this.audio.fadeFinish();
       this.inputs.throttle = this.inputs.steering = this.inputs.brake = 0;
       this.inputs.handbrake = this.inputs.drs = false;
+      this.heatHaze.group.visible = false;
+      this.speedEffect.update(0, 0, false);
+      shot.begin(this.physics, race.aiCars, !!race.leaderboard.find(r => r.isPlayer)?.retired);
       this.cutTo('flag');
     }
     this.shotAge += dt;
+    if (this.shot === 'results' && (this.shotAge > .9 || !this.ceremonyAge)) return;
+    blend?.advance(dt);
     if (this.shot === 'flag') {
-      const cam = this.finishCamera, pos = this.carModel.group.position;
-      const sweep = THREE.MathUtils.smootherstep(this.shotAge, 0, 3.2);
-      const side = this.physics.position.z < -130 ? -1 : 1;
-      const yaw = this.physics.yaw + side * (.4 - .28 * sweep) * Math.min(1, this.camera.aspect);
-      const distance = Math.max(6, 5 / this.camera.aspect) + 1.8 * (1 - sweep);
-      cam.aspect = this.camera.aspect;
-      cam.updateProjectionMatrix();
-      cam.position.set(pos.x + Math.sin(yaw) * distance, pos.y + 1.05 + sweep, pos.z + Math.cos(yaw) * distance);
-      cam.lookAt(pos);
-      this.prepareMonacoView(cam, dt);
-      this.renderer.render(this.scene, cam);
-      // Do not block a frame waiting for a distant backmarker or pit stop.
-      const deadline = performance.now() + 6;
-      for (let n = 0; !race.isRaceFinished && n < 90 && performance.now() < deadline; n++) {
+      const elapsed = shot.update(this.shotAge, dt, this.camera.aspect, this.carModel, this.physics,
+        race.aiCars, this.activeCircuit.id);
+      blend?.prepare(this.renderer);
+      this.track.updateDynamicProps(elapsed);
+      this.prepareMonacoView(shot.camera, dt);
+      this.renderer.render(this.scene, shot.camera);
+
+      // Leave room for compositing and input even with a full grid.
+      const deadline = performance.now() + THREE.MathUtils.clamp(dt * 160, 1.5, 3.5);
+      for (let n = 0; !race.isRaceFinished && n < 90 && (!n || performance.now() < deadline); n++) {
         const step = RacingGameEngine.FIXED_PHYSICS_DT;
         this.updateClassification(step, true);
         if (!race.isRaceFinished && !race.safety.handover) this.resolveTraffic(step, true);
       }
-      if (this.shotAge < 3 || !race.isRaceFinished) return;
+      if (this.shotAge < FINISH_SECONDS || !race.isRaceFinished) return;
+      this.audio.pause();
       this.dispatchTelemetry(0);
-      if (!podiumOrder(race.leaderboard).length) {
+      if (!this.stage?.setResults(race.leaderboard)) {
         this.cutTo('results');
         return;
       }
-      this.stage = new Podium(race.leaderboard, this.scene.environment);
+      // Copy the just-rendered buffer before the browser discards it.
+      // Reuse the same transition pass and never draw both scenes in one tick.
+      if (blend?.cut(this.renderer, .72)) this.stage.scene.add(blend.quad);
       this.cutTo('podium');
+      return;
     }
     if (this.stage) {
-      this.stage.update(this.shotAge, this.camera.aspect);
+      this.ceremonyAge += dt;
+      this.stage.update(this.ceremonyAge, this.camera.aspect);
       this.renderer.render(this.stage.scene, this.stage.camera);
-      if (this.shotAge >= CEREMONY_SECONDS) this.skipRaceShot();
+      if (this.shot === 'podium' && this.shotAge >= CEREMONY_SECONDS) this.skipRaceShot();
     }
   }
   public totalRaceLaps: number = 3;
@@ -794,8 +822,8 @@ export class RacingGameEngine {
     }
 
     const dt = this.isPaused ? 0 : rawDt;
-    if (!this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.playerDone && !this.isPaused) {
-      this.renderFinish(dt);
+    if (!this.isFreePractice && !this.isMultiplayer && this.careerRaceManager.playerDone) {
+      if (!this.isPaused) this.renderFinish(dt);
       return;
     }
     if (this.gridFlyover) {
@@ -824,6 +852,7 @@ export class RacingGameEngine {
         ) {
           replay?.record(this.physics, this.careerRaceManager.aiCars);
           this.stepPhysics(RacingGameEngine.FIXED_PHYSICS_DT);
+          if (!this.isControlsLocked) this.finishShot?.record(this.physics, this.careerRaceManager.aiCars);
           if (this.impactSound && !replay?.active) this.playImpactSound();
           this.track.updateDynamicProps(RacingGameEngine.FIXED_PHYSICS_DT);
           this.physicsAccumulator -= RacingGameEngine.FIXED_PHYSICS_DT;
@@ -1021,6 +1050,9 @@ export class RacingGameEngine {
     this.operations?.blend.advance(dt);
     this.operations?.update(this.careerRaceManager, dt);
     this.renderer.render(this.scene, view);
+    if (this.finishShot && this.careerRaceManager.playerDone && !this.shot && !this.isPaused) {
+      this.operations?.blend.cut(this.renderer, .36);
+    }
 
     // 12. Dispatch Telemetry (Throttled to 20Hz / 50ms without allocations)
     this.telemetryTimer += rawDt;
@@ -2256,6 +2288,7 @@ export class RacingGameEngine {
   }
 
   public prewarmGPU(): void {
+    this.preparePodium();
     try {
       this.scene.updateMatrixWorld(true);
       if (this.dirLight) {
@@ -2274,6 +2307,11 @@ export class RacingGameEngine {
   }
 
   private resetRunoffEffects() {
+    this.releasePodium();
+    this.finishShot = undefined;
+    this.ceremonyAge = 0;
+    this.gridFlyover = undefined;
+    if (this.shot) this.cutTo(null);
     this.audio.silenceRunoff();
     this.impactSound = undefined;
     this.repairVisualsPending = false;
@@ -2312,6 +2350,7 @@ export class RacingGameEngine {
 
     this.careerRaceManager.setCircuit(this.activeCircuit);
     this.careerRaceManager.startRace(this.physics);
+    this.finishShot = new FinishShot(this.careerRaceManager.aiCars.length);
     this.pitStop.prepareRivalUniforms(this.careerRaceManager.aiCars);
     sectorAt(this.activeCircuit, 0);
     this.careerRaceManager.safety.debris = this.debrisSystem;
@@ -2586,7 +2625,8 @@ export class RacingGameEngine {
   }
 
   public dispose(): void {
-    this.stage?.dispose();
+    this.releasePodium();
+    this.finishShot = undefined;
     this.onRaceShot = undefined;
     this.monacoLight?.dispose();
     this.spray?.dispose();

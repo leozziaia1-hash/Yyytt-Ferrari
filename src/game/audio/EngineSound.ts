@@ -300,7 +300,24 @@ export class EngineSound {
     this.sourceSkid.start(0);
   }
 
+  private fadingFinish = false;
+
+  public fadeFinish(): void {
+    if (!this.masterGain || !this.ctx) return;
+    const gain = this.masterGain.gain;
+    const now = this.ctx.currentTime;
+    gain.cancelScheduledValues(now);
+    gain.setTargetAtTime(0, now, .56);
+    this.fadingFinish = true;
+  }
+
   public resume(): void {
+    if (this.fadingFinish && this.masterGain && this.ctx) {
+      const gain = this.masterGain.gain;
+      gain.cancelScheduledValues(this.ctx.currentTime);
+      gain.setTargetAtTime(this.isMuted ? 0 : 1, this.ctx.currentTime, .02);
+      this.fadingFinish = false;
+    }
     if (!this.isInitialized) {
       this.init();
     }

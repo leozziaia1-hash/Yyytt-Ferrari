@@ -11,7 +11,7 @@
 }
 .race-shot {
   pointer-events: none;
-  animation: race-cut 0.44s ease-out;
+  animation: race-fade 0.42s ease-out both;
 }
 .race-shot header,
 .race-shot button,
@@ -135,7 +135,7 @@
   justify-content: center;
   gap: 1.5dvh;
   background: radial-gradient(at 70% 0%, #1d3044, #090e19 64%);
-  animation: race-cut 0.35s ease-out;
+  animation: race-fade 0.78s ease-in-out both;
 }
 .race-results > * {
   width: min(100%, 760px);
@@ -227,17 +227,229 @@
     min-height: 26px;
   }
 }
-@keyframes race-cut {
-  from {
-    box-shadow: inset 0 0 0 100vmax #04070b;
-  }
-  to {
-    box-shadow: inset 0 0 0 100vmax transparent;
-  }
-}
 @keyframes race-caption {
   from {
     transform: translateX(-1.5rem);
     opacity: 0;
+  }
+}
+
+/* Only move composited layers during the shot changes. */
+@keyframes race-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes race-lift {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes race-feature {
+  from {
+    opacity: 0;
+    transform: translateX(-1rem);
+  }
+  15%,
+  84% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.shot-flag,
+.shot-podium {
+  --bar: clamp(5px, 2.1dvh, 26px);
+  background: linear-gradient(
+    to bottom,
+    #02050b var(--bar),
+    #03071069 var(--bar),
+    transparent 21%,
+    transparent 71%,
+    #030710ce calc(100% - var(--bar)),
+    #02050b calc(100% - var(--bar))
+  );
+}
+.shot-podium header,
+.shot-flag header {
+  margin: var(--bar) 0 0;
+  border: 0;
+  background: linear-gradient(110deg, #050c18ef, #091220a8);
+  border-left: 3px solid currentColor;
+  font-size: clamp(10px, 1vw, 13px);
+  animation: race-lift 0.6s 0.45s both;
+}
+.shot-podium button,
+.shot-flag button,
+.shot-podium .race-caption,
+.shot-flag .race-caption,
+.race-medals {
+  bottom: max(calc(11px + var(--bar)), env(safe-area-inset-bottom));
+}
+.shot-flag .race-caption,
+.shot-podium .race-caption {
+  background: linear-gradient(90deg, #090e1bf0, #090e1b77 75%, transparent);
+  padding: 7px 22px 7px 12px;
+}
+.shot-flag .race-caption {
+  animation-delay: 0.45s;
+}
+.shot-podium .race-caption {
+  animation: race-feature 4s 0.65s both;
+}
+.shot-podium button {
+  animation: race-fade 0.6s 0.68s both;
+}
+.race-medals {
+  display: flex;
+  gap: 4px;
+  position: absolute;
+  left: var(--edge);
+  width: min(600px, calc(100% - 2 * var(--edge) - 164px));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.race-medals li {
+  flex: 0 1 32%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: clamp(5px, 1vw, 14px);
+  padding: 7px clamp(6px, 1.3vw, 16px);
+  border-bottom: 3px solid;
+  background: linear-gradient(110deg, #050a12f7, #0d1828df);
+  animation: race-lift 0.6s 4.65s both;
+}
+.race-medals li:nth-child(2) {
+  animation-delay: 4.81s;
+}
+.race-medals li:nth-child(3) {
+  animation-delay: 4.97s;
+}
+.race-medals b {
+  font-size: clamp(15px, 2vw, 25px);
+  font-weight: 950;
+  font-style: italic;
+}
+.race-medals b,
+.race-rows .medal {
+  color: #ffd78b;
+}
+.race-medals li:nth-child(2) b,
+.race-rows > div:nth-child(2) .medal {
+  color: #d1e0f8;
+}
+.race-medals li:nth-child(3) b,
+.race-rows > div:nth-child(3) .medal {
+  color: #f1ad81;
+}
+.race-medals span,
+.race-medals small,
+.race-winner b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 800;
+  font-size: clamp(12px, 1.4vw, 16px);
+}
+.race-medals small,
+.race-medals em {
+  font-size: 10px;
+  font-weight: 600;
+  color: #ced7e5;
+}
+.race-results header {
+  position: relative;
+  animation: race-lift 0.56s 0.18s both;
+}
+.race-results .race-rows {
+  animation: race-lift 0.6s 0.29s both;
+}
+.race-results footer {
+  animation: race-lift 0.5s 0.4s both;
+}
+.race-winner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #ffda8d;
+  position: absolute;
+  right: 0;
+  bottom: 2px;
+  max-width: 50%;
+}
+.race-winner svg {
+  flex-shrink: 0;
+}
+.race-winner span {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 620px) {
+  .race-winner {
+    position: static;
+    max-width: 100%;
+    margin-top: 5px;
+  }
+  .race-medals {
+    width: calc(100% - 2 * var(--edge));
+  }
+  .shot-podium button {
+    top: calc(var(--bar) + max(14px, env(safe-area-inset-top)));
+    bottom: auto;
+    padding: 0 7px;
+    font-size: 10px;
+    gap: 3px;
+  }
+  .shot-podium header {
+    padding: 0 6px;
+    min-height: 42px;
+    letter-spacing: 0.04em;
+    gap: 4px;
+    font-size: 9px;
+  }
+}
+@media (max-height: 430px) {
+  .race-medals li {
+    padding-block: 4px;
+  }
+  .race-medals small,
+  .race-winner {
+    display: none;
+  }
+  .shot-podium header,
+  .shot-flag header {
+    margin-top: 0;
+  }
+  .shot-flag .race-caption,
+  .shot-podium .race-caption {
+    padding-block: 3px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .race-results > *,
+  .race-results .race-rows,
+  .race-medals li,
+  .race-shot header,
+  .race-shot .race-caption {
+    animation-name: race-fade;
+  }
+  .shot-podium .race-caption {
+    display: none;
+  }
+  .race-medals li:nth-child(n) {
+    animation-delay: 0.5s;
   }
 }

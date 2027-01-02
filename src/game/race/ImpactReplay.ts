@@ -47,8 +47,15 @@ const deformation = [
 
 // Only presentation is rewound. Never integrate a second collision, apply a
 // penalty twice or move the real car through a timing gate during the replay.
-class Motion {
-  samples = new Float64Array(SAMPLES * STRIDE);
+export class ReplayMotion {
+  readonly samples: Float64Array;
+  constructor(private readonly capacity = SAMPLES) {
+    this.samples = new Float64Array(capacity * STRIDE);
+  }
+  jumped(i: number, ph: VehiclePhysics) {
+    const k = i * STRIDE;
+    return (this.samples[k] - ph.position.x) ** 2 + (this.samples[k + 2] - ph.position.z) ** 2 > 25;
+  }
   x = 0;
   y = 0;
   z = 0;
@@ -86,9 +93,9 @@ class Motion {
   }
   pose(index: number, t: number, group: T.Group, id: ICircuitDefinition['id'], drag: number) {
     const a = this.samples;
-    const sub = clamp(t / TICK, 1 - SAMPLES, 0),
+    const sub = clamp(t / TICK, 1 - this.capacity, 0),
       whole = Math.floor(sub);
-    const i = ((index + whole + SAMPLES) % SAMPLES) * STRIDE,
+    const i = ((index + whole + this.capacity) % this.capacity) * STRIDE,
       j = (i + STRIDE) % a.length;
     const u = sub - whole;
     // Only the two cars in the crash settle. Differentiate the same
@@ -120,7 +127,7 @@ class Motion {
 
 export class ImpactReplay {
   readonly camera = new T.PerspectiveCamera(46, 1, 0.06, 420);
-  private cars = Array.from({ length: 20 }, () => new Motion());
+  private cars = Array.from({ length: 20 }, () => new ReplayMotion());
   private previous = {} as DamageState;
   private damage = {} as DamageState;
   private wheelAngles = [0, 0, 0, 0];
@@ -144,7 +151,7 @@ export class ImpactReplay {
   private side = 1;
   private strength = 0;
   private struck?: AICarController;
-  private struckMotion?: Motion;
+  private struckMotion?: ReplayMotion;
   // The retired driver's physics are already stopped. Use the pose and
   // damped velocity at release, without writing back into the race.
   rivalLaunch(ph: VehiclePhysics) {
@@ -172,7 +179,7 @@ export class ImpactReplay {
       )
       .normalize();
   }
-  private launch(m: Motion, position: T.Vector3) {
+  private launch(m: ReplayMotion, position: T.Vector3) {
     const s = Math.sin(m.yaw),
       c = Math.cos(m.yaw),
       k = m.rate;
